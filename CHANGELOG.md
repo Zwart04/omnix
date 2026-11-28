@@ -5,6 +5,13 @@ Notable changes to Omnix. Release notes for every tag are also on the
 
 ## [Unreleased]
 
+### Fixed
+
+- **A quota wall no longer flickers away.** An agent that retries and redraws
+  `working`/`done` stays `quota` until the user sends a new prompt; accepting
+  that prompt clears the stale quota text so the pane returns to `working`.
+  The sidebar and popup no longer flip every few seconds.
+
 ## [0.9.4] - 2026-11-28
 
 ### Fixed
@@ -39,7 +46,7 @@ Notable changes to Omnix. Release notes for every tag are also on the
 
 ### Tests
 
-- `docs/uji-prompt-14/periksa.sh` passes 15/15 (fmt, clippy, 169 Rust tests,
+- `docs/uji-prompt-14/periksa.sh` passes 15/15 (fmt, clippy, 172 Rust tests,
   frontend selftest, PTY protocol mock, branch CLI, home fingerprints).
 - GUI integration under Xvfb: waiting pane stays queued and non-headless;
   `agent send` accepts a real mock reply and rejects a `sleep 60` echo; `--after`

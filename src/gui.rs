@@ -658,8 +658,18 @@ fn accept_pending_send(app: &mut App, key: &str, keep_signal_status: bool) {
         .map(|meta| meta.status.clone())
         .unwrap_or_default();
     if !keep_signal_status {
+        let was_quota = app
+            .panes
+            .get(key)
+            .is_some_and(|meta| meta.status == "quota");
+        if was_quota {
+            // The old quota text stays in the tail and would mark the pane
+            // again on the next redraw. Drop it with the wall.
+            app.pane_quota_reported.remove(key);
+            app.pane_tails.remove(key);
+        }
         if let Some(meta) = app.panes.get_mut(key) {
-            if !matches!(meta.status.as_str(), "approval" | "quota" | "failed") {
+            if !matches!(meta.status.as_str(), "approval" | "failed") {
                 meta.status = "working".into();
                 meta.turn_started = true;
                 meta.last_output_at = crate::control::epoch();
@@ -697,6 +707,23 @@ fn accept_pending_send(app: &mut App, key: &str, keep_signal_status: bool) {
             }
         }),
     );
+}
+
+/// A quota error is a wall, not a transient status: an agent that keeps
+/// retrying and redrawing `working`/`done` must stay `quota` until the user
+/// sends a new prompt. Otherwise the sidebar and popup flip every few seconds.
+fn signal_status(current: &str, signal: &str, turn_started: bool) -> Option<&'static str> {
+    if current == "quota" {
+        return Some("quota");
+    }
+    match signal {
+        "idle" | "done" => Some(if turn_started { "done" } else { "idle" }),
+        "working" => Some("working"),
+        "approval" | "needs-approval" => Some("approval"),
+        "stalled" => Some("stalled"),
+        "quota" => Some("quota"),
+        _ => None,
+    }
 }
 
 /// Readiness, trust, and acceptance are driven by PTY bytes. The fixed timer
@@ -745,28 +772,10 @@ fn process_agent_chunk(
         meta.updated_at = now;
         let old = meta.status.clone();
         if let Some(state) = fresh_signal {
-            let mut starts_turn = false;
-            let next = match state.as_str() {
-                "idle" | "done" => {
-                    if meta.turn_started {
-                        Some("done")
-                    } else {
-                        Some("idle")
-                    }
-                }
-                "working" => {
-                    starts_turn = true;
-                    Some("working")
-                }
-                "approval" | "needs-approval" => Some("approval"),
-                "stalled" => Some("stalled"),
-                "quota" => Some("quota"),
-                _ => None,
-            };
-            if starts_turn {
+            if state == "working" && old != "quota" {
                 meta.turn_started = true;
             }
-            if let Some(next) = next {
+            if let Some(next) = signal_status(&old, &state, meta.turn_started) {
                 meta.status = next.to_string();
             }
         } else if old == "stalled" {
@@ -3586,4 +3595,25 @@ pub fn run() -> Result<()> {
             _ => {}
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::signal_status;
+
+    #[test]
+    fn a_quota_wall_survives_the_agents_retry_loop() {
+        assert_eq!(signal_status("quota", "working", false), Some("quota"));
+        assert_eq!(signal_status("quota", "done", true), Some("quota"));
+        assert_eq!(signal_status("quota", "idle", false), Some("quota"));
+        assert_eq!(signal_status("quota", "approval", false), Some("quota"));
+    }
+
+    #[test]
+    fn ordinary_signals_still_drive_the_status() {
+        assert_eq!(signal_status("working", "done", true), Some("done"));
+        assert_eq!(signal_status("idle", "done", false), Some("idle"));
+        assert_eq!(signal_status("done", "working", true), Some("working"));
+        assert_eq!(signal_status("working", "stalled", true), Some("stalled"));
+    }
 }
