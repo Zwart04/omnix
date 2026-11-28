@@ -1488,12 +1488,14 @@ button.tag:hover {
   flex: none;
   align-items: center;
   gap: 8px;
-  height: 28px;
+  min-width: 0;
+  height: 32px;
   padding: 0 4px 0 10px;
   border-bottom: 1px solid var(--line-soft);
   background: var(--surface);
   color: var(--text-2);
   font-size: 11px;
+  line-height: 1.45;
 }
 
 .pane-split > .pane-term > .pane-head { display: flex; }
@@ -1505,18 +1507,20 @@ button.tag:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 600;
+  line-height: 1.45;
   color: var(--text);
 }
 
 .pane-head-layout {
   flex: none;
-  height: 20px;
-  padding: 0 4px;
+  height: 24px;
+  padding: 0 6px;
   border: 1px solid var(--line-soft);
   border-radius: var(--r-sm);
   background: var(--surface);
   color: var(--text-2);
-  font: 11px var(--sans);
+  font: 11px/1.4 var(--sans);
+  line-height: 1.4;
   cursor: pointer;
 }
 
@@ -2443,9 +2447,9 @@ button.tag:hover {
 }
 
 .modal-sub {
-  margin-top: 4px;
+  margin-top: 6px;
   font-size: 13px;
-  line-height: 1.55;
+  line-height: 1.6;
   color: var(--meta);
 }
 
@@ -2482,6 +2486,7 @@ button.tag:hover {
   margin: 12px 0 4px;
   font-size: 12px;
   font-weight: 600;
+  line-height: 1.4;
   letter-spacing: .02em;
   color: var(--text-2);
 }
@@ -2491,9 +2496,10 @@ button.tag:hover {
 .team-box { width: 720px; }
 
 .team-project {
-  margin: -4px 0 10px;
+  margin: 2px 0 10px;
   overflow: hidden;
   font-size: 11px;
+  line-height: 1.45;
   color: var(--meta);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2600,7 +2606,7 @@ button.tag:hover {
 }
 
 .team-pick-label {
-  font: 10px/1 var(--mono);
+  font: 10px/1.4 var(--mono);
   letter-spacing: .04em;
   text-transform: uppercase;
   color: var(--meta);
@@ -2611,14 +2617,14 @@ button.tag:hover {
   align-items: center;
   gap: 6px;
   width: 100%;
-  height: 30px;
+  height: 32px;
   min-width: 0;
-  padding: 0 8px;
+  padding: 0 9px;
   border: 1px solid var(--line);
   border-radius: var(--r-ctl);
   background: var(--surface-2);
   color: var(--text);
-  font: 12px/1 var(--sans);
+  font: 12px/1.5 var(--sans);
   text-align: left;
   cursor: pointer;
 }
@@ -2637,6 +2643,7 @@ button.tag:hover {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
+  line-height: 1.5;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2645,6 +2652,7 @@ button.tag:hover {
 
 .team-picker-text {
   overflow: hidden;
+  line-height: 1.5;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2659,7 +2667,7 @@ button.tag:hover {
 
 .team-pick .input,
 .team-model-custom,
-.team-role-custom { height: 28px; font-size: 12px; }
+.team-role-custom { height: 30px; font-size: 12px; line-height: 1.4; }
 
 .team-menu {
   position: fixed;
@@ -3677,7 +3685,8 @@ button.tag:hover {
 
 .pane-split {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  /* Auto wraps by available width; there is no four-pane ceiling. */
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
   grid-auto-rows: minmax(0, 1fr);
   flex: 1 1 auto;
   min-width: 0;
@@ -3690,12 +3699,6 @@ button.tag:hover {
   min-width: 0;
   min-height: 0;
   background: var(--bg);
-}
-
-/* Three panes read better as two on top and one wide pane below, unless an
-   explicit column layout makes that last pane a clipped full-width row. */
-.pane-split[data-panes="3"]:not([data-layout="cols"]) > .pane:last-child {
-  grid-column: 1 / -1;
 }
 
 /* Explicit layouts override the auto grid; all panes stay equal-size. */
@@ -3937,7 +3940,7 @@ button.tag:hover {
 
 .usage-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 136px 12px;
+  grid-template-columns: minmax(0, 1fr) 136px auto 12px;
   align-items: center;
   gap: 12px;
   width: 100%;

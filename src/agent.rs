@@ -206,9 +206,9 @@ pub fn profile_of(agent: &str) -> Option<&str> {
     split_agent(agent).and_then(|(_, profile)| profile)
 }
 
-/// The official env var each CLI uses to move its login/config folder. An
-/// agent missing here has no verified isolation knob (Antigravity today), so a
-/// profile only changes args/env and stays on the shared login.
+/// The env var that moves a CLI's login/config folder. An agent missing here
+/// has no verified isolation knob (Antigravity today), so a profile only
+/// changes args/env and stays on the shared login.
 pub fn profile_env_var(agent: &str) -> Option<&'static str> {
     match base_agent(agent) {
         "claude" => Some("CLAUDE_CONFIG_DIR"),
@@ -329,6 +329,8 @@ pub fn profile_rows(root: &Path) -> Vec<serde_json::Value> {
                 "configDir": dir,
                 "shareProjects": cfg.share_projects,
                 "supportsConfig": profile_env_var(base).is_some(),
+                "loginEnv": profile_env_var(base),
+                "isolatesLogin": profile_env_var(base).is_some(),
             }))
         })
         .collect()
@@ -922,6 +924,37 @@ mod tests {
         assert!(cfg.env_list().contains(&("A".into(), "1".into())));
         assert!(cfg.env_list().contains(&("B".into(), "2".into())));
         assert!(cfg.enabled);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn profile_rows_report_only_real_login_isolation() {
+        let root = std::env::temp_dir().join(format!("omnix-profile-rows-{}", std::process::id()));
+        let dir = root.join(".omnix");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("agents.json"),
+            r#"{"codex:akun2":{"label":"Akun 2"},"antigravity:dua":{}}"#,
+        )
+        .unwrap();
+        let rows = profile_rows(&root);
+        let codex = rows
+            .iter()
+            .find(|row| row["name"] == "codex:akun2")
+            .unwrap();
+        assert_eq!(codex["label"], "Akun 2");
+        assert_eq!(codex["loginEnv"], "CODEX_HOME");
+        assert_eq!(codex["isolatesLogin"], true);
+        assert_eq!(codex["supportsConfig"], true);
+        let agy = rows
+            .iter()
+            .find(|row| row["name"] == "antigravity:dua")
+            .unwrap();
+        assert_eq!(agy["label"], "dua");
+        assert!(agy["loginEnv"].is_null());
+        assert_eq!(agy["isolatesLogin"], false);
+        assert_eq!(agy["supportsConfig"], false);
+        assert_eq!(agy["configDir"], "");
         std::fs::remove_dir_all(&root).ok();
     }
 

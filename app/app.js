@@ -523,20 +523,15 @@
     }
   }
 
-  function maxPanes() {
-    return 4;
-  }
-
   /* All panes in a split share one group wrapper; the wrapper is what the
-     workbench shows or hides, so a group can grow past two panes. */
+     workbench shows or hides, so a group can grow without an artificial cap. */
   function updateSplitControls(group) {
     if (!group) return;
-    var full = group.panes.length >= maxPanes();
     for (var i = 0; i < group.panes.length; i++) {
       var pane = group.panes[i];
       if (!pane) continue;
-      if (pane.splitCtl) pane.splitCtl.disabled = full;
-      if (pane.headSplit) pane.headSplit.disabled = full;
+      if (pane.splitCtl) pane.splitCtl.disabled = false;
+      if (pane.headSplit) pane.headSplit.disabled = false;
     }
     if (group.el && group.el.dataset) group.el.dataset.panes = String(group.panes.length);
   }
@@ -706,10 +701,6 @@
     var t = activeTab;
     if (!t || t.kind !== 'terminal') {
       toast('warn', 'Open a terminal before splitting.');
-      return null;
-    }
-    if (t.group && t.group.panes.length >= maxPanes()) {
-      toast('warn', 'Split limit reached: ' + maxPanes() + ' panes.');
       return null;
     }
     var count = t.group ? t.group.panes.length + 1 : 2;
@@ -976,7 +967,7 @@
       activate(tab);
       return splitActive();
     });
-    split.disabled = !!(tab.group && tab.group.panes.length >= maxPanes());
+    split.disabled = false;
     var handoff = paneHeadBtn('pane-head-handoff', 'Hand off to agent', HANDOFF_ICON, function () {
       activate(tab);
       openHandoff(tab.agent && tab.sessionId
@@ -1032,10 +1023,6 @@
     }
     var anchor = opts.split ? activeTab : null;
     if (anchor && (anchor.kind !== 'terminal' || !anchor.el)) anchor = null;
-    if (anchor && anchor.group && anchor.group.panes.length >= maxPanes()) {
-      toast('warn', 'Split limit reached: ' + maxPanes() + ' panes.');
-      return null;
-    }
     var splitWrap = null;
     if (anchor) {
       var group = anchor.group;
@@ -2035,7 +2022,7 @@
     wrap.appendChild(input);
     wrap.appendChild(add);
     wrap.appendChild(el('span', 'set-field-help',
-      'Each profile gets its own login folder; Omnix never reads the token.'));
+      'Claude and Codex profiles get their own login folder; Antigravity profiles share the main login.'));
     return wrap;
   }
 
@@ -2060,7 +2047,7 @@
     main.appendChild(cmd);
 
     var login = button('Login profile', 'btn sm agent-login', function () {
-      openProfileLogin(profile.name, profile.supportsConfig === false);
+      openProfileLogin(profile.name, profile.isolatesLogin === false);
     });
     login.type = 'button';
     login.title = 'Open a terminal signed in as ' + profile.name;
@@ -2139,9 +2126,13 @@
       dirInput = settingsField(details, 'Login folder', profile.configDir || '',
         profile.configDir || '', save,
         'Empty uses ~/.omnix/profiles/' + profile.base + '/' + profile.profile + '.');
+    } else if (profile.loginEnv) {
+      details.appendChild(el('p', 'set-field-help',
+        'Uses ' + profile.loginEnv + '=' + profile.profile +
+        '. Connect that account in the agent Plugins Manager, then click Login profile.'));
     } else {
       details.appendChild(el('p', 'set-field-help',
-        'Antigravity has no official config-folder flag; this profile shares the main login.'));
+        'This agent has no official login-folder flag; its profile shares the main login.'));
     }
     argsInput = settingsField(details, 'Arguments', profile.args || '',
       '--dangerously-skip-permissions', save,
@@ -2193,17 +2184,18 @@
 
   function openProfileLogin(name, shared) {
     closeTabMenu();
+    var profile = (agentSettingsData && Array.isArray(agentSettingsData.profiles))
+      ? agentSettingsData.profiles.filter(function (p) { return p.name === name; })[0]
+      : null;
     createTerminal({
       paneKey: 'login:' + name,
       agent: name,
       cwd: launchCwd(),
-      title: 'Login ' + agentDisplay(agentsInfo.filter(function (a) {
-        return a.name === name;
-      })[0] || name),
+      title: 'Login ' + (profile ? (profile.label || profile.profile) : name),
       login: true
     });
     if (shared) {
-      toast('warn', 'This profile shares the main Antigravity login (no config-folder flag).');
+      toast('warn', 'This profile shares the main login; its args and env still apply.');
     }
     setLast('Login: ' + name);
   }
@@ -3328,8 +3320,11 @@
   function showModal(node) {
     if (!node) return;
     node.hidden = false;
+    var box = node.querySelector('.modal-box');
     var focus = node.querySelector('[data-autofocus], select, input');
     if (focus && focus.focus) focus.focus();
+    /* An old scroll offset or a focus jump must never clip the title copy. */
+    if (box) box.scrollTop = 0;
   }
 
   function hideModal(node) {
@@ -4182,17 +4177,43 @@
     }
   }
 
+  var usageRetryTimer = 0;
+  var usageRetries = 0;
+
+  function usageHasAntigravity() {
+    return (Array.isArray(usageData.agents) ? usageData.agents : []).some(function (agent) {
+      return agent && agent.agent === 'antigravity';
+    });
+  }
+
+  /* `agy` answers in the background. Keep a few spaced reads while the modal is
+     open so Antigravity appears without a second manual refresh; stop as soon
+     as its row exists. */
+  function scheduleUsageRetry() {
+    if (usageRetryTimer) {
+      clearTimeout(usageRetryTimer);
+      usageRetryTimer = 0;
+    }
+    var modal = $('usage-modal');
+    if (!modal || modal.hidden || usageHasAntigravity() || usageRetries >= 4) return;
+    var delay = [1200, 2500, 4500, 7000][usageRetries++];
+    usageRetryTimer = setTimeout(function () {
+      usageRetryTimer = 0;
+      if (!$('usage-modal').hidden) refreshUsage().then(scheduleUsageRetry);
+    }, delay);
+  }
+
   function openUsage() {
     usageMode = 'compact';
+    usageRetries = 0;
     syncUsageTabs();
     renderUsage();
     showModal($('usage-modal'));
-    /* Antigravity is fetched on a worker; a second read picks it up without
-       freezing the modal while `agy` starts. */
-    setTimeout(function () {
-      if (!$('usage-modal').hidden) refreshUsage();
-    }, 2500);
-    return refreshUsage();
+    scheduleUsageRetry();
+    return refreshUsage().then(function (res) {
+      scheduleUsageRetry();
+      return res;
+    });
   }
 
   /* Process memory has its own menu, so the AI quota list stays focused. */
@@ -5044,6 +5065,9 @@
   function paintStatus(node, status, label) {
     if (!node) return;
     node.className = 'work-dot is-' + (status || 'idle');
+    /* The spinner uses an inline rotation. Clear it as soon as the pane is no
+       longer working, or a finished checkmark keeps that stale angle. */
+    if (status !== 'working') node.style.transform = '';
     node.setAttribute('role', 'status');
     node.setAttribute('aria-label', label || 'status');
     node.title = label || '';
@@ -5121,6 +5145,7 @@
     if (!tab || !tab.statusNode) return;
     var label = statusLabel(tab.status || 'idle', 1);
     tab.statusNode.className = 'tab-status is-' + (tab.status || 'idle');
+    if (tab.status !== 'working') tab.statusNode.style.transform = '';
     tab.statusNode.setAttribute('role', 'status');
     tab.statusNode.setAttribute('aria-label', label);
     tab.statusNode.title = label;

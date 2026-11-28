@@ -263,7 +263,8 @@ menjalankan alur login resmi CLI:
 
 - Codex: `codex login`
 - Claude: `claude`, lalu Omnix mengetik `/login` setelah TUI siap
-- Antigravity: `agy`, lalu layar login bawaannya
+- Antigravity: `agy`, lalu layar login bawaannya (login akun utama; profil
+  hanya menerapkan argumen/environment)
 
 Omnix tidak membaca, menyalin, atau menyimpan token. Tab profil diberi badge
 huruf berwarna; badge yang sama muncul di panel Agents dan pilihan handoff.

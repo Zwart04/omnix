@@ -719,13 +719,28 @@ require('./app.js');
   fourPanes[0].value = 'cols';
   fourPanes[0].handlers.change();
   assert.strictEqual(splitWraps[0].dataset.layout, 'cols', 'four panes can stack in columns');
-  assert.ok(byClass('panes', 'pane-float-split').every((b) => b.disabled),
-    'the split control stops at four panes');
+  assert.ok(byClass('panes', 'pane-float-split').every((b) => !b.disabled),
+    'split controls keep working past four panes');
+  byClass('panes', 'pane-float-split')[3].handlers.click({ stopPropagation: noop });
+  await tick();
+  const fifthSpawn = posted[posted.length - 1];
+  assert.strictEqual(fifthSpawn.cmd, 'ptySpawn', 'fifth pane spawns');
+  window.__omnix.reply(fifthSpawn.id, true, '{"paneKey":"tab:5","pid":82}');
+  await tick();
+  assert.strictEqual(splitWraps[0].children.length, 5, 'five panes share one wrapper');
+  assert.strictEqual(splitWraps[0].dataset.panes, '5', 'wrapper records five panes');
+  byClass('panes', 'pane-head-close')[4].handlers.click({ stopPropagation: noop });
+  await tick();
+  const fifthKill = posted[posted.length - 1];
+  assert.strictEqual(fifthKill.cmd, 'ptyKill', 'closing the fifth pane kills its pty');
+  assert.strictEqual(splitWraps[0].children.length, 4, 'four panes remain after the fifth closes');
+  window.__omnix.reply(fifthKill.id, true, '{"ok":true}');
+  await tick();
   byClass('panes', 'pane-head-close')[3].handlers.click({ stopPropagation: noop });
   await tick();
   const fourthKill = posted[posted.length - 1];
   assert.strictEqual(fourthKill.cmd, 'ptyKill', 'closing the fourth pane kills its pty');
-  assert.strictEqual(splitWraps[0].children.length, 3, 'three panes remain after the cap test');
+  assert.strictEqual(splitWraps[0].children.length, 3, 'three panes remain after the fifth closes');
   window.__omnix.reply(fourthKill.id, true, '{"ok":true}');
   await tick();
   const thirdClose = byClass('tabstrip-tabs', 'strip-close')[2];
@@ -1373,6 +1388,12 @@ require('./app.js');
   assert.match(codexWhen.textContent, /resets in/, 'reset countdown is shown');
   const codexPct = all(limits[0], (n) => n.className === 'usage-window-pct')[0];
   assert.strictEqual(codexPct.textContent, '100% used', 'the tightest window wins');
+  const fallback = all(limits[0], (n) => n.className === 'usage-fallback')[0];
+  assert.ok(fallback, 'a full quota exposes the fallback action');
+  assert.strictEqual(limits[0].children[limits[0].children.length - 2], fallback,
+    'fallback sits before the chevron, not in a clipped fourth row');
+  assert.strictEqual(limits[0].children[limits[0].children.length - 1].className, 'usage-chev',
+    'the chevron remains the last column');
   const agPct = all(limits[1], (n) => n.className === 'usage-window-pct')[0];
   assert.strictEqual(agPct.textContent, '1% used', 'antigravity reports remaining quota');
 
