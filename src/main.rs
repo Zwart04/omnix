@@ -3034,6 +3034,7 @@ mod tests {
 
     #[test]
     fn wait_rejects_a_handoff_that_was_never_delivered() {
+        let _env = crate::control::test_env_lock();
         let home = std::env::temp_dir().join(format!("omnix-wait-home-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         unsafe { std::env::set_var("OMNIX_HOME", &home) };

@@ -1692,18 +1692,59 @@ fn close_record_with(mut record: Handoff, force: bool) -> Result<Handoff> {
 mod tests {
     use super::*;
 
-    fn temp_repo(tag: &str) -> PathBuf {
+    /// Keeps `OMNIX_HOME` pointed at the test home and holds the shared env
+    /// lock for the whole test: other modules mutate it on parallel threads,
+    /// and the event path is read through the environment.
+    struct TestRepo {
+        path: PathBuf,
+        home: PathBuf,
+        prev: Option<std::ffi::OsString>,
+        _env: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl std::ops::Deref for TestRepo {
+        type Target = PathBuf;
+
+        fn deref(&self) -> &Self::Target {
+            &self.path
+        }
+    }
+
+    impl AsRef<Path> for TestRepo {
+        fn as_ref(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl TestRepo {
+        fn home(&self) -> &Path {
+            &self.home
+        }
+    }
+
+    impl Drop for TestRepo {
+        fn drop(&mut self) {
+            match self.prev.take() {
+                Some(v) => unsafe { std::env::set_var("OMNIX_HOME", v) },
+                None => unsafe { std::env::remove_var("OMNIX_HOME") },
+            }
+        }
+    }
+
+    fn temp_repo(tag: &str) -> TestRepo {
+        let env = crate::control::test_env_lock();
+        let prev = std::env::var_os("OMNIX_HOME");
         let dir = std::env::temp_dir().join(format!(
             "omnix-handoff-{tag}-{}-{}",
             std::process::id(),
             now()
         ));
-        if std::env::var_os("OMNIX_HOME").is_none() {
-            let home = std::env::temp_dir().join(format!("omnix-test-home-{}", std::process::id()));
-            fs::create_dir_all(&home).unwrap();
-            unsafe { std::env::set_var("OMNIX_HOME", &home) };
-        }
-        let _ = fs::remove_dir_all(&dir);
+        // A test repo is also a test home: ambient OMNIX_HOME may point at a
+        // real smoke home, and event counts must not inherit its old events.
+        let home =
+            std::env::temp_dir().join(format!("omnix-test-home-{}-{}", std::process::id(), now()));
+        let _ = std::fs::remove_dir_all(&home);
+        unsafe { std::env::set_var("OMNIX_HOME", &home) };
         fs::create_dir_all(&dir).unwrap();
         git(&dir, &["init", "-q"]).unwrap();
         fs::write(dir.join("README.md"), "x\n").unwrap();
@@ -1723,7 +1764,12 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success());
-        dir
+        TestRepo {
+            path: dir,
+            home,
+            prev,
+            _env: env,
+        }
     }
 
     #[test]
@@ -2259,8 +2305,8 @@ mod tests {
         let dir = temp_repo("isolated");
         let events = crate::control::events_path();
         assert!(
-            events.starts_with(std::env::temp_dir()),
-            "tests must not write {}",
+            events.starts_with(dir.home()),
+            "tests must use their own home, got {}",
             events.display()
         );
         fs::remove_dir_all(&dir).ok();
@@ -2362,6 +2408,7 @@ mod tests {
 
     #[test]
     fn forget_drops_a_missing_index_entry_and_keeps_the_rest() {
+        let _env = crate::control::test_env_lock();
         let home =
             std::env::temp_dir().join(format!("omnix-index-{}-{}", std::process::id(), now()));
         fs::create_dir_all(home.join(".omnix")).unwrap();

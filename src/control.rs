@@ -18,6 +18,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(test)]
+static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Serializes tests that mutate process-wide environment variables such as
+/// `OMNIX_HOME`; tests run in parallel threads in one process.
+#[cfg(test)]
+pub(crate) fn test_env_lock() -> std::sync::MutexGuard<'static, ()> {
+    TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+}
+
 pub fn epoch() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

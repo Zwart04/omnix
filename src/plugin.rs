@@ -1820,12 +1820,9 @@ if __name__ == "__main__":
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Mutex, MutexGuard};
 
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-    fn env_lock() -> MutexGuard<'static, ()> {
-        ENV_LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        crate::control::test_env_lock()
     }
 
     fn temp(tag: &str) -> PathBuf {
