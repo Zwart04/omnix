@@ -3058,6 +3058,10 @@
 
   function iconKey(name) {
     var k = String(name == null ? '' : name).trim().toLowerCase().replace(/[\s_]+/g, '-');
+    /* A profile (`codex:akun2`) wears its agent's mark; the profile badge
+       next to the label tells the logins apart. */
+    var colon = k.indexOf(':');
+    if (colon > 0) k = k.slice(0, colon);
     if (k === 'opencode2') return 'opencode';
     if (k === 'qwen-code') return 'qwen';
     if (k === 'claude-code') return 'claude';

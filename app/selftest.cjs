@@ -268,7 +268,8 @@ require('./app.js');
 
   window.__omnix.reply(infoReq.id, true,
     '{"version":"0.1.0","root":"/repo","engine":{"lightpanda":true,"version":"9.9"},' +
-    '"agents":[{"name":"codex","bin":"codex"},{"name":"claude","bin":"claude"}],' +
+    '"agents":[{"name":"codex","bin":"codex"},{"name":"claude","bin":"claude"},' +
+    '{"name":"codex:akun2","bin":"codex","label":"Akun 2"}],' +
     '"pluginCommands":[["hello:hello","Hello"]],' +
     '"pluginPanels":[{"plugin":"hello","name":"status","title":"Status"}],' +
     '"setup":{"needed":false,"complete":true,"completedAt":1700000000}}');
@@ -1359,6 +1360,13 @@ require('./app.js');
     String(n.className) === 'menu-item' && all(n, (x) =>
       String(x.className) === 'menu-label' && /claude/i.test(x.textContent || '')).length)[0];
   assert.ok(agentRow, 'detected agent appears in the + menu');
+  const profileRow = all(byId.get('tab-new-menu'), (n) =>
+    String(n.className) === 'menu-item' && all(n, (x) =>
+      String(x.className) === 'menu-label' && x.textContent === 'Codex \u00b7 Akun 2').length)[0];
+  assert.ok(profileRow, 'a login profile is listed under its agent name and label');
+  const profileIcon = all(profileRow, (n) => /^icon\b/.test(String(n.className)))[0];
+  assert.strictEqual(profileIcon.className, 'icon',
+    'a profile wears its agent brand mark, not a letter placeholder');
   agentRow.handlers.click(noop());
   await tick();
   const agentSpawn = posted[posted.length - 1];

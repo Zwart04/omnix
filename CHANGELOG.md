@@ -37,6 +37,9 @@ Notable changes to Omnix. Release notes for every tag are also on the
 
 ### Fixed
 
+- **Login profiles show their agent's icon.** `Codex · Akun 2` and the other
+  profile entries in the `+` menu, tabs, and sidebar drew a letter placeholder
+  because the icon lookup used the whole `agent:profile` name.
 - **A killed or crashed app no longer looks live.** Its leftover
   `control.json` made `omnix doctor` report `control socket live` and sent
   handoffs, gc, and dev decisions to a dead socket; the file is now ignored
