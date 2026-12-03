@@ -670,6 +670,30 @@ pub fn resume_args(agent: &str, session_id: &str) -> Result<Vec<String>> {
     })
 }
 
+/// Quote one word for a POSIX shell. Plain words stay as they are; anything
+/// else is single-quoted, so spaces, `&`, `$`, and backticks in a path such as
+/// `~/Coding AI/Aplikasi & Games` survive a copy-paste.
+pub fn shell_quote(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c));
+    if plain {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+/// `KEY=value` words that point a CLI at its profile folder, for commands a
+/// human copies into a plain shell. Empty for the default login.
+pub fn profile_env_words(root: &Path, agent: &str) -> Vec<String> {
+    profile_env_at(&crate::control::home(), root, agent)
+        .iter()
+        .map(|(key, value)| format!("{key}={}", shell_quote(value)))
+        .collect()
+}
+
 pub fn resume_command(agent: &str, session_id: &str) -> Result<String> {
     let base = launch_cmd(agent).expect("validated above");
     let mut args: Vec<String> = isolation_args(agent)
@@ -678,23 +702,12 @@ pub fn resume_command(agent: &str, session_id: &str) -> Result<String> {
         .collect();
     args.extend(profile_isolation_args(&crate::root(), agent));
     args.extend(resume_args(agent, session_id)?);
-    let shell_word = |word: &str| {
-        if word.is_empty() || word.contains(|c: char| c.is_whitespace() || "'\"$`\\".contains(c)) {
-            format!("{word:?}")
-        } else {
-            word.to_string()
-        }
-    };
     // A copied command runs in a plain shell, so the profile env must travel
     // with it or Codex/Claude/OpenCode resumes read the default login.
-    let env = profile_env_at(&crate::control::home(), &crate::root(), agent)
-        .iter()
-        .map(|(key, value)| format!("{key}={}", shell_word(value)))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let env = profile_env_words(&crate::root(), agent).join(" ");
     let rendered = args
         .iter()
-        .map(|arg| shell_word(arg))
+        .map(|arg| shell_quote(arg))
         .collect::<Vec<_>>()
         .join(" ");
     Ok(if env.is_empty() {

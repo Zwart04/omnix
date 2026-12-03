@@ -35,6 +35,13 @@ Notable changes to Omnix. Release notes for every tag are also on the
 
 ### Fixed
 
+- **A killed or crashed app no longer looks live.** Its leftover
+  `control.json` made `omnix doctor` report `control socket live` and sent
+  handoffs, gc, and dev decisions to a dead socket; the file is now ignored
+  when the recorded app process is gone.
+- **Handoff launch previews paste safely.** The folder is shell-quoted (paths
+  like `Coding AI/Aplikasi & Games` broke the old `cd`), profile handoffs carry
+  their env (`CODEX_HOME=…`), and an OMP profile shows `omp --profile <name>`.
 - **`cargo test` no longer leaves folders in /tmp.** Test scratch folders are
   removed when each test ends.
 - **The GUI deep probe (`OMNIX_GUI_PROBE=deep`) finds history cards again**

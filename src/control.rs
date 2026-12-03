@@ -466,6 +466,14 @@ pub struct ControlInfo {
 
 pub fn read_control(dir: &Path) -> Option<ControlInfo> {
     let value: Value = serde_json::from_slice(&fs::read(control_file(dir)).ok()?).ok()?;
+    // A killed or crashed app never runs its cleanup, so the file outlives it.
+    // Without this check every CLI would think a GUI is up and route panes,
+    // handoffs, and gc decisions to a dead socket.
+    if let Some(pid) = value.get("pid").and_then(Value::as_u64) {
+        if !crate::procs::alive(pid as u32) {
+            return None;
+        }
+    }
     Some(ControlInfo {
         port: value.get("port").and_then(Value::as_u64)? as u16,
         token: value.get("token").and_then(Value::as_str)?.to_string(),
@@ -766,6 +774,33 @@ mod tests {
         });
         assert!(closed, "listener must close after drop");
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_control_file_from_a_dead_app_is_ignored() {
+        let dir = TestDir::new("omnix-control-stale");
+        let write = |pid: Option<u32>| {
+            let mut info = json!({"port": 1, "token": "t", "version": "0.0.0"});
+            if let Some(pid) = pid {
+                info["pid"] = json!(pid);
+            }
+            fs::write(control_file(&dir), info.to_string()).unwrap();
+        };
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        write(Some(dead));
+        assert!(
+            read_control(&dir).is_none(),
+            "a killed app must not look live"
+        );
+        write(Some(std::process::id()));
+        assert!(read_control(&dir).is_some(), "a running app is live");
+        write(None);
+        assert!(
+            read_control(&dir).is_some(),
+            "files from older apps carry no pid"
+        );
     }
 
     #[test]

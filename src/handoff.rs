@@ -1179,9 +1179,8 @@ pub fn format_launch_preview(root: &Path, record: &Handoff) -> String {
         prompt: None,
     };
     let extra = crate::agent::extra_args(&record.agent, &launch).unwrap_or_default();
-    let argv = if crate::control::read_control(&crate::control::runtime_dir()).is_none() {
-        crate::agent::headless_args(&record.agent, &launch, "<brief>").unwrap_or(extra)
-    } else {
+    // An agent without a headless mode (OMP) still needs its profile flags.
+    let pane_argv = |extra: Vec<String>| {
         let mut argv = extra;
         argv.extend(
             crate::agent::isolation_args(&record.agent)
@@ -1191,23 +1190,29 @@ pub fn format_launch_preview(root: &Path, record: &Handoff) -> String {
         argv.extend(crate::agent::profile_isolation_args(root, &record.agent));
         argv
     };
-    let bin = crate::agent::launch_cmd(&record.agent).unwrap_or(&record.agent);
-    let rendered = argv
-        .iter()
-        .map(|arg| {
-            if arg.contains(' ') || arg.is_empty() {
-                format!("{arg:?}")
-            } else {
-                arg.clone()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    if rendered.is_empty() {
-        format!("cd {} && {bin}", record.worktree)
+    let argv = if crate::control::read_control(&crate::control::runtime_dir()).is_none() {
+        crate::agent::headless_args(&record.agent, &launch, "<brief>")
+            .unwrap_or_else(|_| pane_argv(extra))
     } else {
-        format!("cd {} && {bin} {rendered}", record.worktree)
-    }
+        pane_argv(extra)
+    };
+    let bin = crate::agent::launch_cmd(&record.agent).unwrap_or(&record.agent);
+    // The preview is meant to be pasted into a shell: quote the folder and
+    // carry the profile env, or the paste runs on the main login.
+    let mut words = crate::agent::profile_env_words(root, &record.agent);
+    words.push(bin.to_string());
+    words.extend(argv.iter().map(|arg| {
+        if arg == "<brief>" {
+            arg.clone()
+        } else {
+            crate::agent::shell_quote(arg)
+        }
+    }));
+    format!(
+        "cd {} && {}",
+        crate::agent::shell_quote(&record.worktree),
+        words.join(" ")
+    )
 }
 
 /// Machine status view for a headless handoff so `agent status` and `agent wait`
@@ -2304,6 +2309,38 @@ mod tests {
         assert!(line.contains("codex"), "{line}");
         assert!(line.contains("-m gpt-6.2-sol"), "{line}");
         assert!(line.contains("model_reasoning_effort=medium"), "{line}");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn launch_preview_carries_profile_env_and_quotes_the_folder() {
+        let dir = temp_repo("preview-profile");
+        fs::create_dir_all(dir.join(".omnix")).unwrap();
+        fs::write(
+            dir.join(".omnix").join("agents.json"),
+            r#"{"codex:akun2":{},"omp:akun2":{}}"#,
+        )
+        .unwrap();
+        let (mut record, _) = create_with(
+            &dir,
+            CreateOptions {
+                name: "ujiprofil".into(),
+                agent: "codex:akun2".into(),
+                prompt: "do it".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        record.worktree = "/home/u/Coding AI/Aplikasi & Games/x".into();
+        let line = format_launch_preview(&dir, &record);
+        assert!(
+            line.starts_with("cd '/home/u/Coding AI/Aplikasi & Games/x' && CODEX_HOME="),
+            "{line}"
+        );
+        assert!(line.contains(" codex exec "), "{line}");
+        record.agent = "omp:akun2".into();
+        let line = format_launch_preview(&dir, &record);
+        assert!(line.ends_with("&& omp --profile akun2"), "{line}");
         fs::remove_dir_all(&dir).ok();
     }
 
