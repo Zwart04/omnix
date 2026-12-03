@@ -478,17 +478,18 @@ fn resolve_role(role: &str) -> Result<String> {
     if path.is_file() {
         return read_capped(&path, 256 * 1024, "role card");
     }
-    let home = crate::control::home();
-    let candidate = home
-        .join(".claude")
-        .join("skills")
-        .join(role)
-        .join("SKILL.md");
-    if candidate.is_file() {
-        return read_capped(&candidate, 256 * 1024, "role card");
+    let skills = crate::control::home().join(".claude").join("skills");
+    // Role cards are named `peran-<role>`; `--role perbaikan` finds
+    // `peran-perbaikan` too, the same way branch prefixes read the role.
+    for name in [role.to_string(), format!("peran-{role}")] {
+        let candidate = skills.join(&name).join("SKILL.md");
+        if !name.contains(['/', '\\']) && candidate.is_file() {
+            return read_capped(&candidate, 256 * 1024, "role card");
+        }
     }
     bail!(
-        "role '{role}' not found (looked for {} and ~/.claude/skills/{role}/SKILL.md)",
+        "role '{role}' not found (looked for {}, ~/.claude/skills/{role}/SKILL.md, \
+         and ~/.claude/skills/peran-{role}/SKILL.md)",
         path.display()
     )
 }
@@ -2309,6 +2310,22 @@ mod tests {
         assert!(line.contains("codex"), "{line}");
         assert!(line.contains("-m gpt-6.2-sol"), "{line}");
         assert!(line.contains("model_reasoning_effort=medium"), "{line}");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_short_role_name_finds_its_peran_card() {
+        let dir = temp_repo("role-short");
+        let card = dir.home().join(".claude/skills/peran-perbaikan");
+        fs::create_dir_all(&card).unwrap();
+        fs::write(card.join("SKILL.md"), "kartu perbaikan\n").unwrap();
+        assert_eq!(resolve_role("perbaikan").unwrap(), "kartu perbaikan\n");
+        assert_eq!(
+            resolve_role("peran-perbaikan").unwrap(),
+            "kartu perbaikan\n"
+        );
+        let err = resolve_role("tidak-ada").unwrap_err().to_string();
+        assert!(err.contains("peran-tidak-ada"), "{err}");
         fs::remove_dir_all(&dir).ok();
     }
 
