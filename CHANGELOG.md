@@ -3,7 +3,7 @@
 Notable changes to Omnix. Release notes for every tag are also on the
 [releases page](https://github.com/Zwart04/omnix/releases).
 
-## [Unreleased]
+## [0.9.5] - 2026-12-03
 
 ### Changed
 
@@ -103,6 +103,8 @@ Notable changes to Omnix. Release notes for every tag are also on the
   `#tabstrip` and raising only `.win-controls` lets modal and palette
   backdrops cover `#strip-command`, and `paletteOpen()` ignores open requests
   while a dialog is visible.
+- **Updated `cookie` to `0.18.3`.** Resolves the fork-nonce advisory
+  (Dependabot alert #2).
 
 Known behaviour: `omp __omp_worker_daemon` stays alive after Omnix exits
 because `omp` spawns one shared detached per-user daemon across sessions;
