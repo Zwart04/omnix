@@ -2627,6 +2627,16 @@ const DEEP_JS: &str = r#"(function(){
     say('history list', !!list, list ? list.length + ' cards' : 'no cards');
     if (!list) { out.ok = false; window.__omnixDeep = out; return; }
 
+    // The WebGL renderer paints to a canvas, so xterm rows hold no text.
+    // Count PTY bytes at the bridge instead; that works for every renderer.
+    var ptyChunks = 0;
+    var bridge = window.__omnix;
+    var originalEmit = bridge.emit;
+    bridge.emit = function (event, payload) {
+      if (event === 'ptyData') ptyChunks++;
+      return originalEmit.apply(this, arguments);
+    };
+
     var before = document.querySelectorAll('#tabstrip-tabs > *').length;
     // The whole card resumes the session; its only button opens the menu.
     list[0].click();
@@ -2639,11 +2649,8 @@ const DEEP_JS: &str = r#"(function(){
 
     var xterm = await waitFor(function () { return document.querySelector('.pane-term .term-host .xterm') ? 1 : null; }, 8000);
     say('xterm mounted', !!xterm, xterm ? 'xterm' : 'no xterm');
-    var rows = await waitFor(function () {
-      var node = document.querySelector('.pane-term .xterm-rows');
-      return node && node.textContent.trim().length ? node : null;
-    }, 10000);
-    say('pty output rendered', !!rows, rows ? rows.textContent.trim().slice(0, 60) : 'no rows');
+    var rows = await waitFor(function () { return ptyChunks > 0 ? ptyChunks : null; }, 10000);
+    say('pty output arrives', !!rows, ptyChunks + ' chunks');
 
     var tabsBefore = document.querySelectorAll('#tabstrip-tabs > *').length;
     var add = document.getElementById('tab-new');
@@ -2656,12 +2663,21 @@ const DEEP_JS: &str = r#"(function(){
     var urlBar = document.getElementById('browser-url');
     say('browser controls present', !!urlBar, urlBar ? urlBar.placeholder : 'missing');
 
-    var rail = document.querySelectorAll('.panel-btn[data-panel]');
-    var handoffBtn = null;
-    for (var i = 0; i < rail.length; i++) { if (rail[i].dataset.panel === 'handoff') handoffBtn = rail[i]; }
-    if (handoffBtn) handoffBtn.click();
-    var form = await waitFor(function () { return document.getElementById('handoff-form') ? 1 : null; }, 4000);
-    say('handoff panel opens', !!form, form ? 'form' : 'missing');
+    // Handoff is a modal now, reached from the + menu (or a card's menu).
+    if (add) add.click();
+    var items = document.querySelectorAll('#tab-new-menu .menu-item');
+    var handoffItem = null;
+    for (var i = 0; i < items.length; i++) {
+      if (/hand off/i.test(items[i].textContent)) handoffItem = items[i];
+    }
+    if (handoffItem) handoffItem.click();
+    var modal = await waitFor(function () {
+      var node = document.getElementById('handoff-modal');
+      return node && !node.hidden ? node : null;
+    }, 4000);
+    say('handoff dialog opens', !!modal, modal ? 'open' : handoffItem ? 'hidden' : 'no menu item');
+    var closeHandoff = document.getElementById('handoff-close');
+    if (modal && closeHandoff) closeHandoff.click();
 
     var palette = document.getElementById('palette');
     document.dispatchEvent(new KeyboardEvent('keydown', {key: 'k', ctrlKey: true, bubbles: true}));

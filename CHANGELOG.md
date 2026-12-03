@@ -44,8 +44,13 @@ Notable changes to Omnix. Release notes for every tag are also on the
   their env (`CODEX_HOME=…`), and an OMP profile shows `omp --profile <name>`.
 - **`cargo test` no longer leaves folders in /tmp.** Test scratch folders are
   removed when each test ends.
-- **The GUI deep probe (`OMNIX_GUI_PROBE=deep`) finds history cards again**
-  inside their project groups.
+- **The GUI checks pass again on a real window.** The deep probe
+  (`OMNIX_GUI_PROBE=deep`) finds history cards inside their project groups,
+  counts PTY output at the bridge (the WebGL renderer leaves no DOM text), and
+  opens the handoff dialog from the `+` menu. The in-window selftest
+  (`OMNIX_SELFTEST=1`) checks the Browser panel and address field after a
+  `browserNav` event instead of the status line removed in 0.9, and names the
+  element that covers the `+` menu when that check fails.
 - **A quota wall no longer flickers away.** An agent that retries and redraws
   `working`/`done` stays `quota` until the user sends a new prompt; accepting
   that prompt clears the stale quota text so the pane returns to `working`.

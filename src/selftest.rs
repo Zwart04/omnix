@@ -95,12 +95,13 @@ pub const JS: &str = r#"
       const rect = item ? item.getBoundingClientRect() : null;
       const hit = rect ? document.elementFromPoint(rect.left + 10, rect.top + 10) : null;
       const onTop = !!(item && (hit === item || item.contains(hit)));
+      const who = hit ? (hit.id || hit.className || hit.tagName) : (rect ? 'none@' + Math.round(rect.left) + ',' + Math.round(rect.top) : 'noitem');
       menu.hidden = true;
-      return { blur: blur, onTop: onTop };
+      return { blur: blur, onTop: onTop, who: String(who) };
     })();
     const noBlur = !info.payload || info.payload.platform !== 'linux' || layers.blur === 'none';
     record('layers', noBlur && layers.onTop,
-      'tabstrip=' + layers.blur + ' menuHit=' + layers.onTop);
+      'tabstrip=' + layers.blur + ' menuHit=' + layers.onTop + (layers.onTop ? '' : ' hit=' + layers.who));
 
     const status = await ask('status', {});
     record('status', status.ok && typeof status.payload.sessions === 'number',
@@ -157,11 +158,24 @@ pub const JS: &str = r#"
 
     const navUrl = 'https://example.com/omnix-nav';
     window.__omnix.emit('browserNav', JSON.stringify({ url: navUrl, open: true }));
-    await new Promise((r) => setTimeout(r, 1500));
-    const navStatus = ((document.getElementById('status-last') || {}).textContent || '');
-    const navPane = document.querySelector('.pane[data-kind="browser"]');
-    record('browserNav', navStatus.indexOf(navUrl) >= 0,
-      'status=' + navStatus + ' pane=' + (navPane ? (navPane.hidden ? 'hidden' : 'visible') : 'missing'));
+    /* The status line that used to echo the URL was removed with the usage
+       strip (933c9c2); prove the event instead through what it drives: the
+       Browser panel is shown and its address field holds the new URL. */
+    const navStart = Date.now();
+    const navState = () => {
+      const pane = document.querySelector('.pane[data-kind="browser"]');
+      const input = document.getElementById('browser-url');
+      return { pane: pane ? (pane.hidden ? 'hidden' : 'visible') : 'missing', url: input ? input.value : '' };
+    };
+    while ((navState().pane !== 'visible' || navState().url !== navUrl) && Date.now() - navStart < 5000) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    await new Promise((r) => setTimeout(r, 300));
+    const nav = navState();
+    const navToasts = Array.from(document.querySelectorAll('#toasts .toast-error, #toasts .toast-warn'))
+      .map((t) => t.textContent);
+    record('browserNav', nav.pane === 'visible' && nav.url === navUrl && navToasts.length === 0,
+      'pane=' + nav.pane + ' url=' + nav.url + (navToasts.length ? ' toasts=' + navToasts.join(' | ') : ''));
     const navClosed = await ask('browserClose', {});
     record('browserNavClose', navClosed.ok === true, JSON.stringify(navClosed.payload));
 
