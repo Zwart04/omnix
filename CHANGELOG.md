@@ -46,6 +46,10 @@ Notable changes to Omnix. Release notes for every tag are also on the
   yet. Press Rescan." It now says no title or folder matches the query and
   offers **Search inside messages**, which runs the full-text index in the
   Search panel (the same as pressing Enter in the sidebar search).
+- **A handoff brief reaches an agent that stays silent.** The queued brief
+  was typed only when new output arrived after the pane had looked ready for
+  5 seconds, so an agent that drew its prompt once and went quiet never got
+  its task. The 1 s tick now re-checks every queued brief.
 - **`--role perbaikan` finds the `peran-perbaikan` card.** Role cards live in
   `~/.claude/skills/peran-<role>/SKILL.md`; the short name used for branch
   prefixes now resolves to them too, instead of failing with "role not found".

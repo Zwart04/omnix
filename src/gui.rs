@@ -790,41 +790,63 @@ fn process_agent_chunk(
     }
     maybe_accept_pending_send(app, key, text, signal_present, working_signal);
 
-    if app.pending_prompts.contains_key(key) {
-        let tail = app.pane_tails.get(key).cloned().unwrap_or_default();
-        if crate::control::needs_trust_answer(&tail) && !app.prompt_trust_answered.contains(key) {
-            app.prompt_trust_answered.insert(key.to_string());
-            app.prompt_ready_since.remove(key);
-            if let Some(session) = app.ptys.get_mut(key) {
-                use std::io::Write;
-                let _ = session.writer.write_all(b"\r");
-                let _ = session.writer.flush();
-            }
-            return;
+    deliver_pending_prompt(app, key, tx, proxy);
+}
+
+/// Seconds a pane must look ready before a queued brief is typed.
+const PROMPT_SETTLE_SECS: u64 = 5;
+
+/// Judged from the moment the pane first looked ready, not from its last
+/// output: a silent agent settles on the clock alone.
+fn prompt_settled(ready_since: u64, now: u64) -> bool {
+    now.saturating_sub(ready_since) >= PROMPT_SETTLE_SECS
+}
+
+/// Types a queued handoff brief once the pane has looked ready for 5 s.
+/// Runs on every output chunk and on the 1 s tick, so an agent that draws
+/// its prompt once and then stays silent still receives the brief.
+fn deliver_pending_prompt(
+    app: &mut App,
+    key: &str,
+    tx: &Sender<Msg>,
+    proxy: &EventLoopProxy<UserEvent>,
+) {
+    if !app.pending_prompts.contains_key(key) {
+        return;
+    }
+    let tail = app.pane_tails.get(key).cloned().unwrap_or_default();
+    if crate::control::needs_trust_answer(&tail) && !app.prompt_trust_answered.contains(key) {
+        app.prompt_trust_answered.insert(key.to_string());
+        app.prompt_ready_since.remove(key);
+        if let Some(session) = app.ptys.get_mut(key) {
+            use std::io::Write;
+            let _ = session.writer.write_all(b"\r");
+            let _ = session.writer.flush();
         }
-        if crate::control::agent_ready(&tail) {
-            let now = crate::control::epoch();
-            let since = *app.prompt_ready_since.entry(key.to_string()).or_insert(now);
-            // Codex can draw an empty composer before its trust modal and needs
-            // a few seconds after the modal closes before it accepts a paste.
-            if now.saturating_sub(since) >= 5 {
-                app.prompt_ready_since.remove(key);
-                if let Some(prompt) = app.pending_prompts.remove(key) {
-                    let token = send_token();
-                    if let Err(err) =
-                        write_agent_input(app, key, &prompt, "handoff-prompt", token, tx, proxy)
-                    {
-                        emit(
-                            &app.ui,
-                            "toast",
-                            &json!({"level": "error", "message": format!("Prompt not written: {err}")}),
-                        );
-                    }
+        return;
+    }
+    if crate::control::agent_ready(&tail) {
+        let now = crate::control::epoch();
+        let since = *app.prompt_ready_since.entry(key.to_string()).or_insert(now);
+        // Codex can draw an empty composer before its trust modal and needs
+        // a few seconds after the modal closes before it accepts a paste.
+        if prompt_settled(since, now) {
+            app.prompt_ready_since.remove(key);
+            if let Some(prompt) = app.pending_prompts.remove(key) {
+                let token = send_token();
+                if let Err(err) =
+                    write_agent_input(app, key, &prompt, "handoff-prompt", token, tx, proxy)
+                {
+                    emit(
+                        &app.ui,
+                        "toast",
+                        &json!({"level": "error", "message": format!("Prompt not written: {err}")}),
+                    );
                 }
             }
-        } else {
-            app.prompt_ready_since.remove(key);
         }
+    } else {
+        app.prompt_ready_since.remove(key);
     }
 }
 
@@ -3102,6 +3124,10 @@ fn drain(app: &mut App, rx: &Receiver<Msg>, tx: &Sender<Msg>, proxy: &EventLoopP
                 for (key, old, meta) in stalled {
                     publish_status(app, &key, &meta, &old, "stalled");
                 }
+                let waiting: Vec<String> = app.pending_prompts.keys().cloned().collect();
+                for key in waiting {
+                    deliver_pending_prompt(app, &key, tx, proxy);
+                }
                 let expired: Vec<String> = app
                     .pending_sends
                     .iter()
@@ -3615,7 +3641,21 @@ pub fn run() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::signal_status;
+    use super::{PROMPT_SETTLE_SECS, prompt_settled, signal_status};
+
+    #[test]
+    fn a_ready_pane_settles_on_the_clock_without_new_output() {
+        // The 1 s tick re-checks with the same `ready_since`; nothing has to
+        // be printed for the brief to become due.
+        let since = 1_000;
+        assert!(!prompt_settled(since, since));
+        assert!(!prompt_settled(since, since + PROMPT_SETTLE_SECS - 1));
+        assert!(prompt_settled(since, since + PROMPT_SETTLE_SECS));
+        assert!(
+            !prompt_settled(since, since - 1),
+            "a clock step back never fires early"
+        );
+    }
 
     #[test]
     fn a_quota_wall_survives_the_agents_retry_loop() {
