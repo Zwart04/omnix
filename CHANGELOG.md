@@ -46,6 +46,11 @@ Notable changes to Omnix. Release notes for every tag are also on the
   yet. Press Rescan." It now says no title or folder matches the query and
   offers **Search inside messages**, which runs the full-text index in the
   Search panel (the same as pressing Enter in the sidebar search).
+- **Codex usage no longer sticks at "5h: 100% used".** Codex only rewrites
+  its rate-limit snapshot while it runs, so after a full 5-hour window the
+  last snapshot kept reporting 100% used (with no reset time) long after the
+  window reset, and `usage --check` / handoff quota gates treated Codex as
+  exhausted. A window whose reset time has passed now reads as 0% used.
 - **`omnix plugin search` explains a missing catalog.** The public catalog
   repository (`Zwart04/omnix-plugins`) is not published yet, so search showed
   a raw `status code 404`. It now says the catalog is not published and points

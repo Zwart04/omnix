@@ -47,7 +47,8 @@ pub fn parse_codex_line(line: &str) -> Option<(Vec<Window>, Option<String>)> {
             if let Some(secs) = win.get("resets_in_seconds").and_then(Value::as_i64) {
                 (secs, false)
             } else if let Some(at) = win.get("resets_at").and_then(Value::as_i64) {
-                ((at - now).max(0), true)
+                // Negative means the window already rolled over.
+                (at - now, true)
             } else {
                 (0, false)
             };
@@ -143,16 +144,21 @@ pub fn codex_quota_at(config: &Path) -> Option<Value> {
             "agent": "codex",
             "plan": plan,
             "windows": windows.iter().map(|w| {
-                let reset = if w.absolute_reset {
-                    w.resets_in_seconds.max(0)
+                let remaining = if w.absolute_reset {
+                    w.resets_in_seconds
                 } else {
-                    (w.resets_in_seconds - age).max(0)
+                    w.resets_in_seconds - age
                 };
+                // The snapshot is only rewritten when Codex runs. Once its
+                // reset time has passed the window is fresh again, so the
+                // old "100% used" must not keep blocking handoffs.
+                let known = w.absolute_reset || w.resets_in_seconds > 0;
+                let rolled = known && remaining <= 0;
                 json!({
                     "kind": w.kind,
                     "label": w.label,
-                    "usedPercent": w.used_percent,
-                    "resetsInSeconds": reset,
+                    "usedPercent": if rolled { 0.0 } else { w.used_percent },
+                    "resetsInSeconds": remaining.max(0),
                     "windowMinutes": w.window_minutes,
                 })
             }).collect::<Vec<_>>(),
@@ -1469,6 +1475,24 @@ mod tests {
         assert!(unknown.iter().any(|name| name == "codex"));
         assert!(unknown.iter().any(|name| name == "claude"));
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn a_codex_window_past_its_reset_reads_as_fresh() {
+        let dir = crate::control::TestDir::new("omnix-usage-rolled");
+        let sessions = dir.join("sessions").join("2026");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let past = unix_now() - 3600;
+        let future = unix_now() + 86400;
+        let line = format!(
+            r#"{{"payload":{{"rate_limits":{{"primary":{{"used_percent":100.0,"window_minutes":300,"resets_at":{past}}},"secondary":{{"used_percent":16.0,"window_minutes":10080,"resets_at":{future}}}}}}}}}"#
+        );
+        std::fs::write(sessions.join("rollout-x.jsonl"), format!("{line}\n")).unwrap();
+        let quota = codex_quota_at(&dir).expect("quota");
+        let windows = quota["windows"].as_array().unwrap();
+        assert_eq!(windows[0]["usedPercent"], 0.0, "{quota}");
+        assert_eq!(windows[0]["resetsInSeconds"], 0);
+        assert_eq!(windows[1]["usedPercent"], 16.0, "{quota}");
     }
 
     #[test]
