@@ -1206,6 +1206,7 @@
       publishPane(tab);
       renderWorkers();
       focusTerm(tab);
+      noteCheckout(tab.cwd);
       return tab;
     }
 
@@ -1231,9 +1232,33 @@
       if (res.pid != null) setLast('Terminal started (PID ' + res.pid + ')');
       publishPane(tab);
       renderWorkers();
+      noteCheckout(tab.cwd);
     });
 
     return tab;
+  }
+
+  /* A pane can open in a worktree made after the sidebar last read `.git`
+     (Resume in Worktree, a CLI handoff, Move to worktree). Re-read the
+     project list once so the new checkout gets its own row instead of the
+     agent landing under the primary folder. */
+  var checkoutTimer = null;
+  function noteCheckout(cwd) {
+    if (!cwd) return;
+    var owner = projectForPath(cwd);
+    var p = null;
+    for (var i = 0; i < savedProjects.length; i++) {
+      if (savedProjects[i] && normPath(savedProjects[i].path) === owner) p = savedProjects[i];
+    }
+    var trees = p && Array.isArray(p.worktrees) ? p.worktrees : [];
+    if (!trees.length) return;
+    var tree = worktreeFor(trees, cwd);
+    if (tree && (!tree.primary || normPath(cwd) === normPath(tree.path))) return;
+    if (checkoutTimer) clearTimeout(checkoutTimer);
+    checkoutTimer = setTimeout(guard(function () {
+      checkoutTimer = null;
+      return refreshProjects();
+    }), 300);
   }
 
   /* The new agent TUI must be in raw mode before the brief can be typed in.

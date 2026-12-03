@@ -24,6 +24,10 @@ Notable changes to Omnix. Release notes for every tag are also on the
   every linked `git worktree`, read from `.git` without spawning `git`), and
   running agents hang under the checkout they work in. A project with a running
   agent opens by default; a worktree row opens a terminal in that worktree.
+  A pane that opens in a worktree created after the sidebar last looked
+  (Resume in Worktree, a CLI handoff, Move to worktree) re-reads the list, so
+  the new checkout gets its own row instead of the agent landing under the
+  primary folder.
   A session only saved for resume gets a hollow mark and does not light its
   checkout's dot or unfold the project, so green always means running.
 - **Session history cards follow Orca.** Flat cards split by a hairline: title,

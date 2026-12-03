@@ -1260,6 +1260,42 @@ require('./app.js');
   assert.ok(String(treeRows[1].className).includes('has-agents'),
     'a terminal in a sibling worktree folder still belongs to its project');
 
+  // a pane that opens in a worktree made after the last read re-reads .git
+  const beforeWorker = posted.length;
+  window.__omnix.emit('paneOpen', JSON.stringify({
+    paneKey: 'hw:codex:late', agent: 'codex', title: 'late',
+    cwd: '/home/you/code/newrepo/.omnix/worktrees/fix-late'
+  }));
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  const lateProjects = posted.slice(beforeWorker).find((r) => r.cmd === 'projects');
+  assert.ok(lateProjects, 'an unlisted checkout refreshes the project list');
+  window.__omnix.reply(lateProjects.id, true, JSON.stringify({
+    projects: [
+      { path: '/home/you/code/omnix', name: 'omnix' },
+      { path: '/home/you/code/omnix/packages/tools', name: 'omnix' },
+      { path: '/home/you/code/newrepo', name: 'newrepo', worktrees: [
+        { path: '/home/you/code/newrepo', branch: 'main', primary: true },
+        { path: '/home/you/code/newrepo/.omnix/worktrees/fix-late', branch: 'fix/late', primary: false },
+        { path: '/home/you/code/newrepo-feat', branch: 'feat', primary: false }
+      ] }
+    ]
+  }));
+  const lateStats = posted.slice(beforeWorker).find((r) => r.cmd === 'historyProjects');
+  if (lateStats) window.__omnix.reply(lateStats.id, true, JSON.stringify({ projects: [] }));
+  await tick();
+  treeRows = all(newrepoWrap(), (n) => /^wt-row/.test(String(n.className)));
+  const lateRow = treeRows.find((r) =>
+    all(r, (n) => n.className === 'wt-branch')[0].textContent === 'fix/late');
+  assert.ok(lateRow, 'the new worktree gets its own row');
+  assert.ok(String(lateRow.className).includes('has-agents'), 'and the agent hangs under it');
+  const beforeKnown = posted.length;
+  window.__omnix.emit('paneOpen', JSON.stringify({
+    paneKey: 'hw:codex:known', agent: 'codex', title: 'known', cwd: '/home/you/code/newrepo-feat'
+  }));
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.ok(!posted.slice(beforeKnown).some((r) => r.cmd === 'projects'),
+    'a listed checkout does not re-read the project list');
+
   // duplicate basenames name their parent, and nested projects own separate tabs
   const projRows = byClass('workspace-list', 'proj-row');
   const labels = projRows.map((n) => all(n, (x) => String(x.className) === 'ws-name')[0].textContent);
