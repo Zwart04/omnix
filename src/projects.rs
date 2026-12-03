@@ -70,6 +70,97 @@ pub fn remove(root: &Path, path: &str) -> Result<Vec<Project>> {
     Ok(list)
 }
 
+/// One checkout of a project: the main folder or a linked `git worktree`.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Worktree {
+    pub path: String,
+    pub branch: String,
+    pub primary: bool,
+}
+
+/// Linked worktrees beyond this are rare and would crowd the sidebar.
+const MAX_WORKTREES: usize = 24;
+
+/// `ref: refs/heads/main` -> `main`; a detached HEAD shows its short hash.
+fn head_branch(git_dir: &Path) -> String {
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).unwrap_or_default();
+    let head = head.trim();
+    if let Some(name) = head.strip_prefix("ref: ") {
+        return name.strip_prefix("refs/heads/").unwrap_or(name).to_string();
+    }
+    head.chars().take(7).collect()
+}
+
+/// The checkouts of a project, read straight from `.git` so the sidebar never
+/// spawns `git`. A folder that is not a repository has none; a linked worktree
+/// added as its own project lists only itself.
+pub fn worktrees(project: &Path) -> Vec<Worktree> {
+    let dot_git = project.join(".git");
+    if dot_git.is_file() {
+        let Some(git_dir) = std::fs::read_to_string(&dot_git)
+            .ok()
+            .and_then(|text| text.trim().strip_prefix("gitdir: ").map(PathBuf::from))
+        else {
+            return Vec::new();
+        };
+        let git_dir = if git_dir.is_relative() {
+            project.join(git_dir)
+        } else {
+            git_dir
+        };
+        return vec![Worktree {
+            path: project.to_string_lossy().into_owned(),
+            branch: head_branch(&git_dir),
+            primary: true,
+        }];
+    }
+    if !dot_git.is_dir() {
+        return Vec::new();
+    }
+    let mut out = vec![Worktree {
+        path: project.to_string_lossy().into_owned(),
+        branch: head_branch(&dot_git),
+        primary: true,
+    }];
+    let Ok(entries) = std::fs::read_dir(dot_git.join("worktrees")) else {
+        return out;
+    };
+    let mut linked: Vec<Worktree> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let meta = entry.path();
+            let gitdir = std::fs::read_to_string(meta.join("gitdir")).ok()?;
+            // gitdir points at `<worktree>/.git`; a pruned one is skipped.
+            let checkout = Path::new(gitdir.trim()).parent()?.to_path_buf();
+            if !checkout.is_dir() {
+                return None;
+            }
+            Some(Worktree {
+                path: checkout.to_string_lossy().into_owned(),
+                branch: head_branch(&meta),
+                primary: false,
+            })
+        })
+        .collect();
+    linked.sort_by(|a, b| a.branch.cmp(&b.branch));
+    linked.truncate(MAX_WORKTREES);
+    out.extend(linked);
+    out
+}
+
+/// Saved projects with their checkouts, for the sidebar.
+pub fn rows(list: &[Project]) -> Vec<serde_json::Value> {
+    list.iter()
+        .map(|p| {
+            serde_json::json!({
+                "path": p.path,
+                "name": p.name,
+                "worktrees": worktrees(Path::new(&p.path)),
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,6 +187,53 @@ mod tests {
 
         let list = remove(&root, &list[0].path).unwrap();
         assert!(list.is_empty(), "remove drops it from the store");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn worktrees_come_from_the_git_folder() {
+        let root = temp_root("wt");
+        let main = root.join("repo");
+        let git = main.join(".git");
+        std::fs::create_dir_all(git.join("worktrees").join("feat")).unwrap();
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let linked = root.join("repo-feat");
+        std::fs::create_dir_all(&linked).unwrap();
+        let meta = git.join("worktrees").join("feat");
+        std::fs::write(meta.join("HEAD"), "ref: refs/heads/feature/x\n").unwrap();
+        std::fs::write(
+            meta.join("gitdir"),
+            format!("{}\n", linked.join(".git").display()),
+        )
+        .unwrap();
+        std::fs::write(linked.join(".git"), format!("gitdir: {}\n", meta.display())).unwrap();
+        // A pruned worktree whose folder is gone stays out of the list.
+        let gone = git.join("worktrees").join("gone");
+        std::fs::create_dir_all(&gone).unwrap();
+        std::fs::write(
+            gone.join("gitdir"),
+            root.join("missing/.git").to_string_lossy().as_bytes(),
+        )
+        .unwrap();
+
+        let list = worktrees(&main);
+        assert_eq!(list.len(), 2, "{list:?}");
+        assert_eq!(list[0].branch, "main");
+        assert!(list[0].primary);
+        assert_eq!(list[1].branch, "feature/x");
+        assert_eq!(list[1].path, linked.to_string_lossy());
+        assert!(!list[1].primary);
+
+        let own = worktrees(&linked);
+        assert_eq!(own.len(), 1, "a linked worktree added alone lists itself");
+        assert_eq!(own[0].branch, "feature/x");
+
+        std::fs::write(meta.join("HEAD"), "0123456789abcdef\n").unwrap();
+        assert_eq!(worktrees(&main)[1].branch, "0123456");
+        assert!(
+            worktrees(&root).is_empty(),
+            "plain folders have no checkouts"
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 

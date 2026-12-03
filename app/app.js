@@ -5018,13 +5018,71 @@
   function projectForPath(path) {
     var cwd = normPath(path);
     var best = null;
+    var bestLen = -1;
     for (var i = 0; i < savedProjects.length; i++) {
-      var p = savedProjects[i] && savedProjects[i].path;
-      if (!p || !pathMatches(cwd, p)) continue;
-      var key = normPath(p);
-      if (!best || key.length > best.length) best = key;
+      var p = savedProjects[i];
+      if (!p || !p.path) continue;
+      /* A linked worktree usually sits beside the main folder, so match its
+         own path too and credit the project that owns it. */
+      var roots = [p.path];
+      var trees = Array.isArray(p.worktrees) ? p.worktrees : [];
+      for (var w = 0; w < trees.length; w++) {
+        if (trees[w] && trees[w].path) roots.push(trees[w].path);
+      }
+      for (var r = 0; r < roots.length; r++) {
+        if (!pathMatches(cwd, roots[r])) continue;
+        var len = normPath(roots[r]).length;
+        if (len > bestLen) {
+          bestLen = len;
+          best = normPath(p.path);
+        }
+      }
     }
     return best || cwd;
+  }
+
+  /* Two-letter mark per project, tinted by a hue derived from its name, like
+     the avatars in Orca's workspace list. */
+  function projectInitials(name) {
+    var words = String(name || '?').split(/[^A-Za-z0-9]+/).filter(Boolean);
+    if (!words.length) return '?';
+    if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+    return (words[0][0] + words[1][0]).toUpperCase();
+  }
+
+  function projectHue(name) {
+    var text = String(name || '');
+    var hash = 0;
+    for (var i = 0; i < text.length; i++) hash = (hash * 31 + text.charCodeAt(i)) | 0;
+    return Math.abs(hash) % 360;
+  }
+
+  /* The checkout (main folder or linked worktree) that holds a path. */
+  function worktreeFor(trees, path) {
+    var best = null;
+    for (var i = 0; i < trees.length; i++) {
+      if (!pathMatches(path, trees[i].path)) continue;
+      if (!best || normPath(trees[i].path).length > normPath(best.path).length) best = trees[i];
+    }
+    return best;
+  }
+
+  function openWorktree(p, tree, name) {
+    if (!tree || tree.primary) return openProject(p);
+    var scope = normScope(p.path);
+    var scopeChanged = scope !== activeScope;
+    activeScope = scope;
+    for (var i = 0; i < tabs.length; i++) {
+      if (tabs[i].kind === 'terminal' && normPath(tabs[i].cwd || appRoot) === normPath(tree.path)) {
+        activate(tabs[i]);
+        if (scopeChanged) renderProjects(savedProjects);
+        return null;
+      }
+    }
+    lastLaunchCwd = tree.path;
+    createTerminal({ title: name + ' \u00b7 ' + (tree.branch || baseName(tree.path)), cwd: tree.path, scope: scope });
+    if (scopeChanged) renderProjects(savedProjects);
+    return null;
   }
 
   function liveTabsAt(path) {
@@ -5304,7 +5362,7 @@
       var sessions = ws && Array.isArray(ws.sessions) ? ws.sessions : [];
       var name = disambiguatedName(p.name || stat.name || baseName(p.path), p.path, savedProjects);
       let key = normPath(p.path);
-      var expanded = !!projExpanded[key];
+      var trees = Array.isArray(p.worktrees) ? p.worktrees : [];
       var live = liveTabsAt(p.path);
       var marks = statusTabsAt(p.path);
       var headless = headlessAt(p.path);
@@ -5324,7 +5382,11 @@
         });
       }
 
-      hasKids = running.length > 0 || headless.length > 0;
+      hasKids = running.length > 0 || headless.length > 0 || trees.length > 0;
+      /* Open by default while an agent runs there; the user's choice wins. */
+      var expanded = Object.prototype.hasOwnProperty.call(projExpanded, key)
+        ? !!projExpanded[key]
+        : (running.length > 0 || headless.length > 0);
       var busyHeadless = headless.some(function (row) {
         return row.state === 'working' || row.state === 'stalled';
       });
@@ -5347,13 +5409,16 @@
         chev.title = expanded ? 'Hide sessions' : 'Show sessions';
         chev.addEventListener('click', guard(function (ev) {
           if (ev && ev.stopPropagation) ev.stopPropagation();
-          projExpanded[key] = !projExpanded[key];
+          projExpanded[key] = !expanded;
           saveProjExpanded();
           renderProjects(savedProjects);
         }));
       }
       row.appendChild(chev);
-      row.appendChild(iconNode('folder', 'proj-icon'));
+      var avatar = el('span', 'proj-avatar', projectInitials(name));
+      avatar.setAttribute('aria-hidden', 'true');
+      avatar.style.setProperty('--hue', String(projectHue(name)));
+      row.appendChild(avatar);
 
       var body = el('div', 'proj-body');
       var top = el('div', 'proj-top');
@@ -5394,12 +5459,12 @@
         if (ev.key === 'Enter' || ev.key === ' ') {
           ev.preventDefault();
           openProject(p);
-        } else if (ev.key === 'ArrowRight' && hasKids && !projExpanded[key]) {
+        } else if (ev.key === 'ArrowRight' && hasKids && !expanded) {
           ev.preventDefault();
           projExpanded[key] = true;
           saveProjExpanded();
           renderProjects(savedProjects);
-        } else if (ev.key === 'ArrowLeft' && projExpanded[key]) {
+        } else if (ev.key === 'ArrowLeft' && expanded) {
           ev.preventDefault();
           projExpanded[key] = false;
           saveProjExpanded();
@@ -5411,36 +5476,34 @@
       if (hasKids) {
         var kids = el('div', 'proj-kids');
         kids.hidden = !expanded;
-        if (ws && ws.branch) kids.appendChild(el('div', 'proj-branch', ws.branch));
+        /* Orca layout: each checkout is a row (branch, primary mark), and the
+           agents running in it hang underneath. A plain folder has no
+           checkouts, so its agents list directly. */
+        var buckets = trees.map(function (tree) { return { tree: tree, rows: [] }; });
+        var loose = [];
+        var place = function (cwd, node) {
+          var tree = trees.length ? (worktreeFor(trees, cwd) || trees[0]) : null;
+          for (var b = 0; b < buckets.length; b++) {
+            if (buckets[b].tree === tree) { buckets[b].rows.push(node); return; }
+          }
+          loose.push(node);
+        };
         for (var s = 0; s < running.length; s++) {
-          (function (session) {
-            var liveTab = byPaneKey(session.paneKey);
-            var line = el('button', 'sess-row');
-            line.type = 'button';
-            line.title = session.live ? 'Running in this window'
-              : (session.resumeCommand || session.sessionId || '');
-            line.appendChild(iconNode(session.agent));
-            var label = session.live
-              ? (session.title || agentLabel(session.agent))
-              : agentLabel(session.agent) + ' ' + shortId(session.sessionId);
-            line.appendChild(el('span', 'inv-title', label));
-            if (liveTab && liveTab.spawned && !liveTab.exited) {
-              line.appendChild(trackBusy(
-                workingGlyph(statusLabel(liveTab.status, 1), liveTab.status),
-                function () { return liveTab ? [liveTab] : []; }
-              ));
-            }
-            line.appendChild(el('span', 'proj-time', relTime(session.saved_at)));
-            line.addEventListener('click', guard(function () {
-              if (session.live && liveTab) activate(liveTab);
-              else resumeSession(session);
-            }));
-            kids.appendChild(line);
-          })(running[s]);
+          place(running[s].cwd || p.path, agentLine(running[s]));
         }
         for (var h = 0; h < headless.length; h++) {
-          kids.appendChild(headlessRow(headless[h]));
+          place(headless[h].cwd || p.path, headlessRow(headless[h]));
         }
+        for (var t = 0; t < buckets.length; t++) {
+          kids.appendChild(worktreeRow(p, name, buckets[t].tree, buckets[t].rows.length));
+          if (buckets[t].rows.length) {
+            var agents = el('div', 'wt-agents');
+            for (var a = 0; a < buckets[t].rows.length; a++) agents.appendChild(buckets[t].rows[a]);
+            kids.appendChild(agents);
+          }
+        }
+        if (!trees.length && ws && ws.branch) kids.appendChild(el('div', 'proj-branch', ws.branch));
+        for (var n = 0; n < loose.length; n++) kids.appendChild(loose[n]);
         wrap.appendChild(kids);
       }
 
@@ -5449,6 +5512,49 @@
     if (projFilter && !shownRows) {
       box.appendChild(el('p', 'side-empty', 'No projects match.'));
     }
+  }
+
+  function agentLine(session) {
+    var liveTab = byPaneKey(session.paneKey);
+    var line = el('button', 'sess-row');
+    line.type = 'button';
+    line.title = session.live ? 'Running in this window'
+      : (session.resumeCommand || session.sessionId || '');
+    if (liveTab && liveTab.spawned && !liveTab.exited) {
+      line.appendChild(trackBusy(
+        workingGlyph(statusLabel(liveTab.status, 1), liveTab.status),
+        function () { return liveTab ? [liveTab] : []; }
+      ));
+    } else {
+      line.appendChild(el('span', 'work-dot is-idle'));
+    }
+    line.appendChild(iconNode(session.agent));
+    var label = session.live
+      ? (session.title || agentLabel(session.agent))
+      : agentLabel(session.agent) + ' ' + shortId(session.sessionId);
+    line.appendChild(el('span', 'inv-title', label));
+    line.appendChild(el('span', 'proj-time', relTime(session.saved_at)));
+    line.addEventListener('click', guard(function () {
+      if (session.live && liveTab) activate(liveTab);
+      else resumeSession(session);
+    }));
+    return line;
+  }
+
+  function worktreeRow(p, name, tree, agentCount) {
+    var row = el('button', 'wt-row' + (agentCount ? ' has-agents' : ''));
+    row.type = 'button';
+    row.setAttribute('aria-label', 'Open a terminal in ' + (tree.branch || baseName(tree.path)) +
+      (tree.primary ? ' (primary checkout)' : '') + ' — ' + tree.path);
+    row.appendChild(el('span', 'wt-dot'));
+    row.appendChild(el('span', 'wt-branch', tree.branch || baseName(tree.path)));
+    if (tree.primary) {
+      row.appendChild(el('span', 'wt-tag', 'primary'));
+    } else if (baseName(tree.path) !== tree.branch) {
+      row.appendChild(el('span', 'wt-folder', baseName(tree.path)));
+    }
+    row.addEventListener('click', guard(function () { return openWorktree(p, tree, name); }));
+    return row;
   }
 
   /* Live pty state drives the animated marks; a rebuild is cheap and preserves
@@ -6059,21 +6165,13 @@
     card.setAttribute('aria-label', 'Resume ' + titleText + ' from ' + (s.agent || 'agent'));
 
     var head = el('div', 'sess-head');
-    head.appendChild(iconNode(s.agent));
     var title = el('span', 'sess-title', titleText);
     title.title = titleText;
     head.appendChild(title);
 
+    /* Orca card: the title keeps the width, and every resume/handoff path
+       lives in the one overflow menu. */
     var actions = el('div', 'sess-actions');
-    actions.appendChild(sessionAction('branch', 'Resume in Worktree', function () {
-      return resumeInWorktree(s);
-    }));
-    actions.appendChild(sessionAction('chat', 'Resume in New Chat', function () {
-      return openSession(s);
-    }));
-    actions.appendChild(sessionAction('handoff', 'Hand off to agent', function () {
-      return openHandoff(s);
-    }));
     var more = sessionAction('more', 'More actions', function () {
       openSessionMenu(more, s);
     });
@@ -6088,29 +6186,36 @@
       card.appendChild(el('div', 'sess-preview', preview));
     }
 
+    /* One meta row like Orca's: the agent mark, size, age, then model and a
+       non-default branch, which give way first when the panel is narrow. The
+       full details stay in the card tooltip. */
+    var agentName = agentDisplay(s.agent) || s.agent || '?';
     var meta = el('div', 'sess-meta');
-    meta.appendChild(el('span', 'sess-provider', agentDisplay(s.agent) || s.agent || '?'));
+    var mark = iconNode(s.agent, 'sess-provider');
+    mark.removeAttribute('aria-hidden');
+    mark.setAttribute('role', 'img');
+    mark.setAttribute('aria-label', agentName);
+    meta.appendChild(mark);
     var msgs = Number(s.messageCount) || 0;
     meta.appendChild(el('span', null, fmtNum(msgs) + (msgs === 1 ? ' msg' : ' msgs')));
-    meta.appendChild(el('span', null, relTime(s.updatedAt) || 'unknown'));
-    card.appendChild(meta);
-
-    if (s.model || s.branch) {
-      var foot = el('div', 'sess-foot');
-      if (s.model) {
-        var model = el('span', 'sess-model', shortModel(s.model));
-        model.title = s.model;
-        foot.appendChild(model);
-      }
-      if (s.branch) {
-        var branch = el('span', 'sess-branch');
-        branch.innerHTML = ICONS.branch;
-        branch.appendChild(el('span', null, s.branch));
-        branch.title = s.branch;
-        foot.appendChild(branch);
-      }
-      card.appendChild(foot);
+    meta.appendChild(el('span', 'sess-age', relTime(s.updatedAt) || 'unknown'));
+    if (s.model) {
+      var model = el('span', 'sess-model', shortModel(s.model));
+      model.title = s.model;
+      meta.appendChild(model);
     }
+    if (s.branch && s.branch !== 'main' && s.branch !== 'master') {
+      var branch = el('span', 'sess-branch');
+      branch.innerHTML = ICONS.branch;
+      branch.appendChild(el('span', null, s.branch));
+      branch.title = s.branch;
+      meta.appendChild(branch);
+    }
+    card.appendChild(meta);
+    /* Details go to assistive tech, not a native tooltip: WebKitGTK draws
+       those in a separate X window that can swallow the next click. */
+    card.setAttribute('aria-label', 'Resume ' + titleText + ' \u2014 ' +
+      [agentName, s.model, s.branch, s.cwd].filter(Boolean).join(', '));
 
     card.addEventListener('click', guard(function (ev) {
       if (ev.target && ev.target.closest && ev.target.closest('.sess-actions')) return;

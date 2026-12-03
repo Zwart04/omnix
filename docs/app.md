@@ -295,6 +295,15 @@ login, percakapan, dan cache sendiri. Flag ini tidak tercantum di `agy --help`;
 kalau versi baru menghapusnya, profil kembali berbagi login utama. Omnix tidak
 memalsukan `HOME` dan tidak membaca token.
 
+**Efek samping profil OpenCode (perilaku yang diketahui).** Profil OpenCode
+memindahkan empat root `XDG_*`, dan environment itu ikut ke perintah yang
+dijalankan agent di dalamnya. Alat lain yang memakai XDG ikut membaca config
+dari folder profil. Contoh: `gh` mencari `$XDG_CONFIG_HOME/gh`, jadi di dalam
+profil OpenCode `gh` terlihat belum login. Jalankan `gh auth login` sekali di
+dalam profil itu, atau isi `GH_CONFIG_DIR` dengan path absolut ke
+`~/.config/gh` di environment profil (Settings → Agents) supaya `gh` tetap
+memakai login utama.
+
 ## Isi jendela
 
 Menurut kontrak `docs/gui.md`, jendela Omnix adalah satu WebView UI ditambah N
@@ -323,10 +332,15 @@ dituju:
   Grup itu hanya berisi folder yang kamu pin lewat `+ Project`; indexed history
   hanya memperkaya baris yang path-nya cocok. Nama project atau grup history
   yang kembar menambah nama folder induk (`omnix · packages`); bila masih
-  kembar, dipakai path lengkap. Baris project satu baris; klik
-  membuka terminal di folder itu, twisty membuka branch dan daftar sesi agent
-  yang dilacak, dan status pty: dot hijau saat hidup, spinner saat pane masih
-  mencetak output. Tab baru
+  kembar, dipakai path lengkap. Baris project satu baris dengan avatar dua
+  huruf berwarna (warna dari nama project), seperti daftar workspace Orca;
+  klik membuka terminal di folder itu. Twisty membuka daftar checkout: folder
+  utama bertanda `primary` lalu tiap `git worktree` (dibaca langsung dari
+  `.git`, tanpa menjalankan `git`). Agent yang berjalan tampil di bawah
+  checkout tempat ia bekerja, dengan status pty: dot hijau saat hidup, spinner
+  saat pane masih mencetak output. Project yang punya agent hidup terbuka
+  otomatis; pilihan buka/tutup dari kamu tetap disimpan. Klik baris worktree
+  membuka terminal di worktree itu. Tab baru
   dan agent dari menu `+` mewarisi folder tab aktif, bukan home directory. `+ Project`
   memakai dialog folder bawaan OS, bukan file browser milik Omnix: GTK
   `FileChooserNative` di Linux, `FolderBrowserDialog` di Windows, `osascript
@@ -334,8 +348,11 @@ dituju:
 - **Panel Agents** — indexed history per project: segmented control
   `Workspace | Project | All`, search, status scan, sort `Last updated`, dan
   grup project yang bisa dilipat dengan count. Tombol header: collapse semua
-  grup, filter agent, rescan. Kartu sesi bisa di-resume (klik) atau di-handoff
-  (tombol panah). Panel mengikuti state terakhir yang disimpan; data sesi ada
+  grup, filter agent, rescan. Kartu sesi bergaya Orca: judul, cuplikan dua
+  baris, dan satu baris meta (ikon agent, jumlah pesan, umur, model, branch
+  bila bukan `main`/`master`). Klik kartu me-resume sesi; tombol `⋯` (muncul
+  saat hover) berisi Resume in Worktree, Resume in New Chat, Hand off, salin
+  perintah/ID/path, dan Delete. Panel mengikuti state terakhir yang disimpan; data sesi ada
   di `~/.omnix/history.sqlite`, jadi tetap ada setelah restart.
 - **Area konten** — xterm untuk tab terminal; WebView konten hanya dibuat saat
   tab browser aktif dan ditutup saat tab lain dipilih. Tiap pane terminal punya

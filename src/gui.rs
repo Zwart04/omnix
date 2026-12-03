@@ -1476,7 +1476,7 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
             return;
         }
         "projects" => Ok(json!({
-            "projects": projects::load(&app.root),
+            "projects": projects::rows(&projects::load(&app.root)),
             "path": projects::store_path(&app.root).to_string_lossy(),
         })),
         "projectAdd" => (|| {
@@ -1484,11 +1484,11 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
             if path.len() > 4096 {
                 return Err(anyhow!("project path is too long"));
             }
-            Ok(json!({ "projects": projects::add(&app.root, &path)? }))
+            Ok(json!({ "projects": projects::rows(&projects::add(&app.root, &path)?) }))
         })(),
         "projectRemove" => (|| {
             let path = as_str(&args, "path").ok_or_else(|| anyhow!("path is required"))?;
-            Ok(json!({ "projects": projects::remove(&app.root, &path)? }))
+            Ok(json!({ "projects": projects::rows(&projects::remove(&app.root, &path)?) }))
         })(),
         "pickFolder" => (|| {
             // Native folder chooser: GTK portal on Linux, the system dialog on
@@ -2621,15 +2621,15 @@ const DEEP_JS: &str = r#"(function(){
       })();
     });
   }
-  var cards = function () { return document.querySelectorAll('#history-list > .sess'); };
+  var cards = function () { return document.querySelectorAll('#history-list .hist-sessions > .sess'); };
   (async function () {
     var list = await waitFor(function () { return cards().length > 0 ? cards() : null; }, 30000);
     say('history list', !!list, list ? list.length + ' cards' : 'no cards');
     if (!list) { out.ok = false; window.__omnixDeep = out; return; }
 
     var before = document.querySelectorAll('#tabstrip-tabs > *').length;
-    var resume = list[0].querySelector('.sess-resume') || list[0].querySelector('.sess-main');
-    if (resume) resume.click();
+    // The whole card resumes the session; its only button opens the menu.
+    list[0].click();
     var termPane = await waitFor(function () {
       return document.querySelectorAll('#tabstrip-tabs > *').length > before &&
         document.querySelector('.pane-term') ? document.querySelector('.pane-term') : null;
@@ -2693,13 +2693,13 @@ fn probe(ui: &WebView, url: &str) {
         side:(document.getElementById('sidebar')||{}).offsetWidth||0,\
         right:(document.getElementById('agents-panel')||{}).offsetWidth||0,\
         tabstrip:(document.getElementById('tabstrip')||{}).offsetHeight||0,\
-        tabs:q('#tabstrip-tabs > *'),cards:q('#history-list > *'),\
+        tabs:q('#tabstrip-tabs > *'),groups:q('#history-list > .hist-group'),cards:q('#history-list .sess'),\
         projects:q('#workspace-list > *'),agents:q('#history-agents > *'),\
         historyCount:((document.getElementById('history-count')||{}).textContent||'').trim(),\
         historyMeta:((document.getElementById('history-meta')||{}).textContent||'').trim(),\
         historyState:h?(h.className||''):'missing',\
         deep:window.__omnixDeep?JSON.stringify(window.__omnixDeep):'pending',\
-        firstCard:((document.querySelector('#history-list > *')||{}).textContent||'').trim().slice(0,90),\
+        firstCard:((document.querySelector('#history-list .sess')||{}).textContent||'').trim().slice(0,90),\
         visible:Array.from(document.querySelectorAll('button')).filter(function(b){return b.offsetParent}).length});}catch(e){return JSON.stringify({error:String(e)})}})()";
     let url = url.to_string();
     let _ = ui.evaluate_script_with_callback(js, move |result| {

@@ -20,7 +20,9 @@ function fakeEl(tag) {
     id: '',
     dataset: {},
     attrs: {},
-    style: {},
+    style: Object.defineProperty({}, 'setProperty', {
+      value(name, value) { this[name] = String(value); },
+    }),
     handlers: {},
     parentNode: null,
     classList: {
@@ -314,9 +316,10 @@ require('./app.js');
     'projects sorted by indexed updatedAt desc');
   assert.strictEqual(all(bootRows[1], (n) => n.className === 'ws-name')[0].textContent, 'omnix',
     'older project second');
-  const bootIcons = byClass('workspace-list', 'icon');
-  assert.strictEqual(bootIcons.length, 2, 'one folder mark per saved project');
-  assert.ok(bootIcons.every((n) => /^<svg viewBox=/.test(n.innerHTML || '')), 'icons are inline SVGs');
+  const bootAvatars = byClass('workspace-list', 'proj-avatar');
+  assert.deepStrictEqual(bootAvatars.map((n) => n.textContent), ['DA', 'OM'],
+    'one initials avatar per saved project');
+  assert.ok(bootAvatars.every((n) => /^\d+$/.test(n.style['--hue'])), 'avatar hue comes from the name');
   // one workspace title, editable and collapsible; history only decorates projects
   assert.strictEqual(byId.get('side-workspace').textContent, 'repo', 'sidebar names the root');
   byId.get('workspace-collapse').handlers.click(noop);
@@ -354,14 +357,22 @@ require('./app.js');
   await tick();
   assert.strictEqual(byClass('workspace-list', 'proj-row').length, 2,
     'unpinned tracked folders never join the sidebar');
-  const projChev = byClass('workspace-list', 'proj-chev')
+  let projChev = byClass('workspace-list', 'proj-chev')
     .find((n) => !n.classList.contains('is-empty'));
   assert.ok(projChev, 'tracked sessions expose a twisty');
-  projChev.handlers.click({ stopPropagation: noop });
+  assert.strictEqual(byClass('workspace-list', 'proj-kids')[0].hidden, false,
+    'a project with a running agent opens by default');
   assert.strictEqual(byClass('workspace-list', 'proj-branch')[0].textContent, 'main',
     'expanded project shows its branch');
   assert.strictEqual(byClass('workspace-list', 'sess-row').length, 1,
     'project expands into its tracked session');
+  projChev.handlers.click({ stopPropagation: noop });
+  assert.strictEqual(byClass('workspace-list', 'proj-kids')[0].hidden, true, 'twisty collapses');
+  assert.strictEqual(
+    JSON.parse(window.localStorage.getItem('omnix.projExpanded'))['/home/you/code/omnix'],
+    false, 'collapsed project state persists');
+  projChev = byClass('workspace-list', 'proj-chev').find((n) => !n.classList.contains('is-empty'));
+  projChev.handlers.click({ stopPropagation: noop });
   assert.strictEqual(
     JSON.parse(window.localStorage.getItem('omnix.projExpanded'))['/home/you/code/omnix'],
     true, 'expanded project state persists');
@@ -506,15 +517,24 @@ require('./app.js');
   const cards = byClass('history-list', 'sess');
   assert.strictEqual(cards.length, 3, 'one card per session');
   const metaRow = all(cards[0], (n) => n.className === 'sess-meta')[0];
-  assert.deepStrictEqual(metaRow.children.map((c) => c.textContent),
-    ['Claude Code', '299 msgs', '7m ago'], 'card meta row');
-  const foot = all(cards[0], (n) => n.className === 'sess-foot')[0];
-  assert.ok(foot, 'card has a model/branch footer');
-  assert.strictEqual(all(foot, (n) => n.className === 'sess-model')[0].textContent, 'opus-4',
-    'model name is shortened to its last segment');
-  const branchChip = all(foot, (n) => n.className === 'sess-branch')[0];
-  assert.strictEqual(all(branchChip, (n) => n !== branchChip && n.tagName === 'span')[0].textContent,
-    'master', 'branch chip carries the branch');
+  assert.ok(String(metaRow.children[0].className).includes('sess-provider'),
+    'the meta row opens with the agent mark');
+  assert.strictEqual(metaRow.children[0].getAttribute('aria-label'), 'Claude Code',
+    'the agent mark is named for screen readers');
+  assert.deepStrictEqual(metaRow.children.slice(1, 4).map((c) => c.textContent),
+    ['299 msgs', '7m ago', 'opus-4'], 'one meta row: size, age, then the short model name');
+  assert.strictEqual(all(metaRow, (n) => n.className === 'sess-model')[0].title, 'claude/opus-4',
+    'full model id stays in the tooltip');
+  assert.strictEqual(all(metaRow, (n) => n.className === 'sess-branch').length, 0,
+    'the default branch is not repeated on every card');
+  for (const part of ['Claude Code', 'claude/opus-4', 'master', '/repo']) {
+    assert.ok(String(cards[0].getAttribute('aria-label')).includes(part), 'card label carries ' + part);
+  }
+  assert.strictEqual(all(cards[0], (n) => n.className === 'sess-foot').length, 0,
+    'no second footer row');
+  assert.deepStrictEqual(all(cards[0], (n) => /^sess-act /.test(String(n.className)))
+    .map((n) => n.className), ['sess-act sess-act-more'],
+    'the card keeps one overflow button; resume and handoff live in its menu');
 
 
   // ---- scope chip sends the right scope ----
@@ -1163,7 +1183,10 @@ require('./app.js');
     projects: [
       { path: '/home/you/code/omnix', name: 'omnix' },
       { path: '/home/you/code/omnix/packages/tools', name: 'omnix' },
-      { path: '/home/you/code/newrepo', name: 'newrepo' }
+      { path: '/home/you/code/newrepo', name: 'newrepo', worktrees: [
+        { path: '/home/you/code/newrepo', branch: 'main', primary: true },
+        { path: '/home/you/code/newrepo-feat', branch: 'feat', primary: false }
+      ] }
     ]
   }));
   await tick();
@@ -1184,6 +1207,33 @@ require('./app.js');
     '{"scope":"project","root":"/repo","total":0,"sessions":[]}');
   await tick();
   assert.strictEqual(byClass('workspace-list', 'proj-row').length, 3, 'new row is listed');
+
+  // a git project lists its checkouts, and agents hang under the right one
+  function newrepoWrap() {
+    return byClass('workspace-list', 'proj').find((w) => {
+      const row = all(w, (n) => String(n.className).split(/\s+/).includes('proj-row'))[0];
+      return row && String(row.attrs['aria-label'] || '').endsWith(' \u2014 /home/you/code/newrepo');
+    });
+  }
+  let treeRows = all(newrepoWrap(), (n) => /^wt-row/.test(String(n.className)));
+  assert.deepStrictEqual(treeRows.map((r) => all(r, (n) => n.className === 'wt-branch')[0].textContent),
+    ['main', 'feat'], 'primary checkout first, then linked worktrees');
+  assert.strictEqual(all(treeRows[0], (n) => n.className === 'wt-tag')[0].textContent, 'primary',
+    'the main folder is marked primary');
+  assert.strictEqual(all(treeRows[1], (n) => n.className === 'wt-folder')[0].textContent, 'newrepo-feat',
+    'a linked worktree names its folder');
+  assert.ok(String(treeRows[0].className).includes('has-agents'), 'the new terminal runs in main');
+  const beforeFeat = posted.length;
+  treeRows[1].handlers.click(noop());
+  await tick();
+  const featSpawn = posted.slice(beforeFeat).find((r) => r.cmd === 'ptySpawn');
+  assert.ok(featSpawn, 'a worktree row opens a terminal');
+  assert.strictEqual(featSpawn.args.cwd, '/home/you/code/newrepo-feat', 'in that worktree');
+  window.__omnix.reply(featSpawn.id, true, '{"paneKey":"tab:feat","pid":92}');
+  await tick();
+  treeRows = all(newrepoWrap(), (n) => /^wt-row/.test(String(n.className)));
+  assert.ok(String(treeRows[1].className).includes('has-agents'),
+    'a terminal in a sibling worktree folder still belongs to its project');
 
   // duplicate basenames name their parent, and nested projects own separate tabs
   const projRows = byClass('workspace-list', 'proj-row');

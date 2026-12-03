@@ -14,6 +14,20 @@ Notable changes to Omnix. Release notes for every tag are also on the
   OMP uses its native `--profile`. Profile resume, copied resume commands, and
   headless launches pass the same isolation env and flags, and `Login profile`
   is wired for OpenCode and OMP.
+  Known behaviour: because an OpenCode profile moves the XDG roots, tools the
+  agent runs inside that profile also read their config there. `gh`, for
+  example, looks for `$XDG_CONFIG_HOME/gh` and shows as logged out unless you
+  log in again inside the profile or set `GH_CONFIG_DIR` to the absolute path
+  of `~/.config/gh` in the profile env.
+- **Sidebar follows Orca's workspace list.** Each project shows a tinted
+  two-letter avatar; expanding it lists its checkouts (the primary folder and
+  every linked `git worktree`, read from `.git` without spawning `git`), and
+  running agents hang under the checkout they work in. A project with a running
+  agent opens by default; a worktree row opens a terminal in that worktree.
+- **Session history cards follow Orca.** Flat cards split by a hairline: title,
+  a two-line snippet, and one meta row (agent mark, messages, age, model, and a
+  non-default branch). Resume, worktree, and handoff actions moved into the
+  card's single overflow menu, so titles keep their width.
 - **History indexes each OpenCode profile's own database.** Sessions are
   stored under the profile name (`opencode:akun2`); OpenCode child sessions
   (sub-tasks with a parent) stay out of the list, and rows OpenCode itself
@@ -21,6 +35,10 @@ Notable changes to Omnix. Release notes for every tag are also on the
 
 ### Fixed
 
+- **`cargo test` no longer leaves folders in /tmp.** Test scratch folders are
+  removed when each test ends.
+- **The GUI deep probe (`OMNIX_GUI_PROBE=deep`) finds history cards again**
+  inside their project groups.
 - **A quota wall no longer flickers away.** An agent that retries and redraws
   `working`/`done` stays `quota` until the user sends a new prompt; accepting
   that prompt clears the stale quota text so the pane returns to `working`.

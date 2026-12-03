@@ -690,6 +690,93 @@ body.is-resizing * { cursor: col-resize !important; user-select: none !important
 .proj.is-active .ws-name { color: var(--text); }
 .proj.is-active .proj-icon { opacity: 1; }
 
+.proj-avatar {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: hsl(var(--hue, 210) 55% 55% / .2);
+  color: hsl(var(--hue, 210) 70% 75%);
+  font: 600 10px/1 var(--sans);
+  letter-spacing: .02em;
+}
+
+@media (prefers-color-scheme: light) {
+  .proj-avatar {
+    background: hsl(var(--hue, 210) 60% 50% / .14);
+    color: hsl(var(--hue, 210) 55% 34%);
+  }
+}
+
+/* One checkout of the project: branch, then `primary` or its folder. */
+.wt-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 26px;
+  padding: 0 8px 0 6px;
+  border: 0;
+  border-radius: var(--r-ctl);
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.wt-row:hover { background: var(--hover); color: var(--text); }
+
+.wt-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--line);
+}
+
+.wt-row.has-agents .wt-dot { background: var(--good); }
+
+.wt-branch {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.wt-folder { flex: 0 10 auto; min-width: 0; }
+
+.wt-tag,
+.wt-folder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 10.5px/1.4 var(--mono);
+  color: var(--meta);
+}
+
+.wt-tag {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+}
+
+.wt-agents {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-left: 9px;
+  padding-left: 6px;
+  border-left: 1px solid var(--line-soft);
+}
+
+.wt-agents .sess-row { height: 28px; }
+
 .proj-icon {
   display: grid;
   place-items: center;
@@ -702,6 +789,7 @@ body.is-resizing * { cursor: col-resize !important; user-select: none !important
 .proj-icon svg { width: 16px; height: 16px; }
 
 .proj-row:hover .proj-icon { color: var(--folder); opacity: 1; }
+.proj.is-active .proj-avatar { box-shadow: inset 0 0 0 1px hsl(var(--hue, 210) 60% 55% / .45); }
 
 .proj-body {
   display: flex;
@@ -3238,24 +3326,25 @@ button.tag:hover {
 .hist-sessions {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 2px 0 0;
+  padding: 0 0 4px;
 }
 
+/* Orca-style card: flat rows split by a hairline, not boxed tiles. */
 .sess {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
-  border: 1px solid var(--line-soft);
-  border-radius: var(--r-ctl);
-  background: var(--surface);
+  gap: 4px;
+  padding: 8px 8px 9px;
+  border-bottom: 1px solid var(--line-soft);
+  border-radius: 0;
   cursor: pointer;
-  transition: background-color 120ms ease-out, border-color 120ms ease-out;
+  transition: background-color 120ms ease-out;
 }
 
+.sess:last-child { border-bottom: 0; }
+
 .sess:hover,
-.sess:focus-within { border-color: var(--line); background: var(--surface-2); }
+.sess:focus-within { background: var(--hover); }
 
 .sess:focus-visible {
   outline: 2px solid var(--accent);
@@ -3264,23 +3353,22 @@ button.tag:hover {
 
 .sess-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 6px;
   min-width: 0;
+  height: 22px;
 }
 
 .sess-head .icon {
   flex: none;
   width: 16px;
   height: 16px;
-  margin-top: 2px;
   color: var(--meta);
 }
 
 .sess-title {
   flex: 1 1 auto;
   min-width: 0;
-  padding-top: 2px;
   font-size: 13px;
   font-weight: 600;
   line-height: 1.35;
@@ -3294,19 +3382,25 @@ button.tag:hover {
   display: flex;
   flex: none;
   gap: 1px;
-  margin: -2px -4px 0 0;
-  opacity: .6;
+  margin-right: -4px;
+  opacity: 0;
   transition: opacity 120ms ease-out;
 }
 
 .sess:hover .sess-actions,
-.sess:focus-within .sess-actions { opacity: 1; }
+.sess:focus-within .sess-actions,
+.sess-act[aria-expanded="true"] { opacity: 1; }
+
+/* Touch screens have no hover: keep the menu button visible there. */
+@media (hover: none) {
+  .sess-actions { opacity: .7; }
+}
 
 .sess-act {
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   padding: 0;
   border: 1px solid transparent;
   border-radius: var(--r-ctl);
@@ -3338,6 +3432,7 @@ button.tag:hover {
 .sess-meta {
   display: flex;
   align-items: center;
+  min-width: 0;
   font: 11px/1.4 var(--mono);
   color: var(--meta);
   overflow: hidden;
@@ -3350,6 +3445,10 @@ button.tag:hover {
   text-overflow: ellipsis;
 }
 
+/* Model and branch shrink before the agent, size, and age do. */
+.sess-meta > .sess-model { flex: 0 1 auto; min-width: 24px; }
+.sess-meta > .sess-branch { flex: 0 2 auto; min-width: 32px; }
+
 .sess-meta > span + span::before {
   content: "\00b7";
   margin: 0 5px;
@@ -3359,40 +3458,20 @@ button.tag:hover {
 
 .sess-meta .sess-provider {
   flex: none;
-  font-family: var(--sans);
-  font-weight: 500;
-  color: var(--text-2);
+  width: 13px;
+  height: 13px;
 }
 
-.sess-foot {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font: 11px/1.4 var(--mono);
-  color: var(--meta);
-}
-
-.sess-foot .sess-model {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-2);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+/* The agent mark needs no separator dot after the leading icon. */
+.sess-meta > .sess-provider + span::before { content: none; }
+.sess-meta > .sess-provider { margin-right: 6px; }
 
 .sess-branch {
   display: inline-flex;
-  flex: none;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
-  max-width: 100%;
-  padding: 2px 6px;
-  border-radius: var(--r-sm);
-  background: var(--surface-2);
-  color: var(--text-2);
+  color: var(--meta);
 }
 
 .sess-branch svg { flex: none; width: 11px; height: 11px; }
