@@ -5386,7 +5386,7 @@
       /* Open by default while an agent runs there; the user's choice wins. */
       var expanded = Object.prototype.hasOwnProperty.call(projExpanded, key)
         ? !!projExpanded[key]
-        : (running.length > 0 || headless.length > 0);
+        : (live.length > 0 || headless.length > 0);
       var busyHeadless = headless.some(function (row) {
         return row.state === 'working' || row.state === 'stalled';
       });
@@ -5479,23 +5479,31 @@
         /* Orca layout: each checkout is a row (branch, primary mark), and the
            agents running in it hang underneath. A plain folder has no
            checkouts, so its agents list directly. */
-        var buckets = trees.map(function (tree) { return { tree: tree, rows: [] }; });
+        var buckets = trees.map(function (tree) { return { tree: tree, rows: [], live: 0 }; });
         var loose = [];
-        var place = function (cwd, node) {
+        /* `alive` lights the checkout's dot; a session saved for resume is
+           listed under it but does not count as a running agent. */
+        var place = function (cwd, node, alive) {
           var tree = trees.length ? (worktreeFor(trees, cwd) || trees[0]) : null;
           for (var b = 0; b < buckets.length; b++) {
-            if (buckets[b].tree === tree) { buckets[b].rows.push(node); return; }
+            if (buckets[b].tree === tree) {
+              buckets[b].rows.push(node);
+              if (alive) buckets[b].live++;
+              return;
+            }
           }
           loose.push(node);
         };
         for (var s = 0; s < running.length; s++) {
-          place(running[s].cwd || p.path, agentLine(running[s]));
+          place(running[s].cwd || p.path, agentLine(running[s]), sessionRunning(running[s]));
         }
         for (var h = 0; h < headless.length; h++) {
-          place(headless[h].cwd || p.path, headlessRow(headless[h]));
+          var hs = headless[h].uiStatus || headless[h].state || 'working';
+          place(headless[h].cwd || p.path, headlessRow(headless[h]),
+            hs === 'working' || hs === 'stalled' || hs === 'approval' || hs === 'queued');
         }
         for (var t = 0; t < buckets.length; t++) {
-          kids.appendChild(worktreeRow(p, name, buckets[t].tree, buckets[t].rows.length));
+          kids.appendChild(worktreeRow(p, name, buckets[t].tree, buckets[t].live));
           if (buckets[t].rows.length) {
             var agents = el('div', 'wt-agents');
             for (var a = 0; a < buckets[t].rows.length; a++) agents.appendChild(buckets[t].rows[a]);
@@ -5514,19 +5522,29 @@
     }
   }
 
+  function sessionRunning(session) {
+    var tab = byPaneKey(session.paneKey);
+    return !!(tab && tab.spawned && !tab.exited);
+  }
+
   function agentLine(session) {
     var liveTab = byPaneKey(session.paneKey);
     var line = el('button', 'sess-row');
     line.type = 'button';
     line.title = session.live ? 'Running in this window'
       : (session.resumeCommand || session.sessionId || '');
-    if (liveTab && liveTab.spawned && !liveTab.exited) {
+    if (sessionRunning(session)) {
       line.appendChild(trackBusy(
         workingGlyph(statusLabel(liveTab.status, 1), liveTab.status),
         function () { return liveTab ? [liveTab] : []; }
       ));
     } else {
-      line.appendChild(el('span', 'work-dot is-idle'));
+      /* Saved for resume, not running: a hollow mark, never the green one. */
+      var mark = el('span', 'work-dot is-saved');
+      mark.setAttribute('role', 'img');
+      mark.setAttribute('aria-label', 'Saved, not running');
+      line.appendChild(mark);
+      line.classList.add('is-saved');
     }
     line.appendChild(iconNode(session.agent));
     var label = session.live

@@ -863,6 +863,14 @@ body.is-resizing * { cursor: col-resize !important; user-select: none !important
 
 .work-dot.is-idle { opacity: .55; }
 
+/* A session saved for resume is not running: hollow, never green. */
+.work-dot.is-saved {
+  background: transparent;
+  border: 1.5px solid var(--line-strong);
+}
+
+.sess-row.is-saved .inv-title { color: var(--meta); }
+
 .work-dot.is-working,
 .tab-status.is-working {
   background: transparent;

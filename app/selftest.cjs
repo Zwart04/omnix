@@ -360,12 +360,20 @@ require('./app.js');
   let projChev = byClass('workspace-list', 'proj-chev')
     .find((n) => !n.classList.contains('is-empty'));
   assert.ok(projChev, 'tracked sessions expose a twisty');
-  assert.strictEqual(byClass('workspace-list', 'proj-kids')[0].hidden, false,
-    'a project with a running agent opens by default');
+  assert.strictEqual(byClass('workspace-list', 'proj-kids')[0].hidden, true,
+    'a session saved for resume alone does not unfold the project');
+  projChev.handlers.click({ stopPropagation: noop });
+  assert.strictEqual(byClass('workspace-list', 'proj-kids')[0].hidden, false, 'twisty expands');
   assert.strictEqual(byClass('workspace-list', 'proj-branch')[0].textContent, 'main',
     'expanded project shows its branch');
-  assert.strictEqual(byClass('workspace-list', 'sess-row').length, 1,
-    'project expands into its tracked session');
+  const savedRows = byClass('workspace-list', 'sess-row');
+  assert.strictEqual(savedRows.length, 1, 'project expands into its tracked session');
+  assert.ok(savedRows[0].classList.contains('is-saved'), 'a saved session is marked as not running');
+  const savedMark = all(savedRows[0], (n) => /work-dot/.test(String(n.className)))[0];
+  assert.strictEqual(savedMark.className, 'work-dot is-saved',
+    'a saved session gets the hollow mark, not the green running dot');
+  assert.strictEqual(savedMark.attrs['aria-label'], 'Saved, not running');
+  projChev = byClass('workspace-list', 'proj-chev').find((n) => !n.classList.contains('is-empty'));
   projChev.handlers.click({ stopPropagation: noop });
   assert.strictEqual(byClass('workspace-list', 'proj-kids')[0].hidden, true, 'twisty collapses');
   assert.strictEqual(
