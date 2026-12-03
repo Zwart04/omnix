@@ -171,17 +171,8 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    fn temp_dir() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "omnix-ws-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir() -> crate::control::TestDir {
+        crate::control::TestDir::new("omnix-ws")
     }
 
     #[test]

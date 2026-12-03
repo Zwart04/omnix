@@ -329,6 +329,7 @@ mod tests {
         assert_eq!(saved, team);
         assert_eq!(load_at(&dir).unwrap(), team);
         assert_eq!(find_root(&dir), Some(dir.canonicalize().unwrap()));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -337,6 +338,7 @@ mod tests {
         let team = load_at(&dir).unwrap();
         assert!(team.members.is_empty());
         assert!(resolve(&team, "claude", "sonnet").unwrap().is_none());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -3080,5 +3080,6 @@ mod tests {
         working.outcome = "working".into();
         assert!(!wait_rejected(&working));
         let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

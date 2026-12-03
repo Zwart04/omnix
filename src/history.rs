@@ -1027,17 +1027,8 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "omnix-test-{tag}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir(tag: &str) -> crate::control::TestDir {
+        crate::control::TestDir::new(&format!("omnix-test-{tag}"))
     }
 
     #[test]
@@ -1227,6 +1218,8 @@ mod tests {
         }
         assert_eq!(count(&conn, None, Some("C:\\repo"), None).unwrap(), 2);
         assert_eq!(count(&conn, None, Some("C:\\other"), None).unwrap(), 0);
+        drop(conn);
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

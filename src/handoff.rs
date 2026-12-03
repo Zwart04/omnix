@@ -1730,6 +1730,7 @@ mod tests {
 
     impl Drop for TestRepo {
         fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.home);
             match self.prev.take() {
                 Some(v) => unsafe { std::env::set_var("OMNIX_HOME", v) },
                 None => unsafe { std::env::remove_var("OMNIX_HOME") },

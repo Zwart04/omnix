@@ -820,5 +820,6 @@ mod tests {
         stop(&root, "Web").unwrap();
         assert!(crate::locks::list(&root).is_empty());
         let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&home);
     }
 }
