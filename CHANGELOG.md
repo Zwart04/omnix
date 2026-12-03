@@ -5,6 +5,20 @@ Notable changes to Omnix. Release notes for every tag are also on the
 
 ## [Unreleased]
 
+### Changed
+
+- **Every agent profile now gets its own login.** OpenCode profiles move all
+  four XDG roots (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`,
+  `XDG_CACHE_HOME`) and run `--standalone` instead of attaching to the shared
+  background server; Antigravity uses `--gemini_dir` with file token storage;
+  OMP uses its native `--profile`. Profile resume, copied resume commands, and
+  headless launches pass the same isolation env and flags, and `Login profile`
+  is wired for OpenCode and OMP.
+- **History indexes each OpenCode profile's own database.** Sessions are
+  stored under the profile name (`opencode:akun2`); OpenCode child sessions
+  (sub-tasks with a parent) stay out of the list, and rows OpenCode itself
+  deleted are pruned on the next scan.
+
 ### Fixed
 
 - **A quota wall no longer flickers away.** An agent that retries and redraws

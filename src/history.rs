@@ -547,6 +547,27 @@ pub fn remove_session(conn: &Connection, agent: &str, session_id: &str) -> Resul
     Ok(true)
 }
 
+/// Drop indexed sessions that the source database no longer has, including
+/// child sessions and rows removed from OpenCode itself.
+pub fn prune_opencode(conn: &Connection, agent: &str, keep: &HashSet<String>) -> Result<usize> {
+    let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
+    let mut stale = Vec::new();
+    {
+        let mut stmt = conn.prepare("SELECT session_id FROM sessions WHERE agent = ?1")?;
+        let rows = stmt.query_map([agent], |row| row.get::<_, String>(0))?;
+        for row in rows {
+            let session_id = row?;
+            if !keep.contains(&session_id.as_str()) {
+                stale.push(session_id);
+            }
+        }
+    }
+    for session_id in &stale {
+        remove_session(conn, agent, session_id)?;
+    }
+    Ok(stale.len())
+}
+
 #[derive(Debug)]
 pub struct ProjectRow {
     pub path: String,

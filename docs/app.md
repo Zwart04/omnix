@@ -231,9 +231,9 @@ bebas. Tidak ada paywall dan tidak ada fitur yang dikunci.
 ## Akun agent (profil)
 
 Satu CLI bisa punya beberapa akun. Tulis nama agent diikuti profil:
-`codex:akun2`, `claude:akun2`, `antigravity:akun2`. Nama profil hanya huruf
-kecil, angka, dan tanda hubung, 1–48 karakter. Tanpa titik dua, perilakunya
-sama seperti sebelumnya.
+`codex:akun2`, `claude:akun2`, `opencode:akun2`, `antigravity:akun2`,
+`omp:akun2`. Nama profil hanya huruf kecil, angka, dan tanda hubung, 1–48
+karakter. Tanpa titik dua, perilakunya sama seperti sebelumnya.
 
 Contoh dua akun Codex berjalan bersamaan, masing-masing dengan login sendiri:
 
@@ -246,16 +246,24 @@ omnix handoff tugas-b --repo ~/proyek --prompt "Baca brief ini" \
 ```
 
 Codex menerima `CODEX_HOME` berbeda, Claude menerima `CLAUDE_CONFIG_DIR`
-berbeda. Folder default:
+berbeda, OpenCode menerima `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`,
+dan `XDG_CACHE_HOME` berbeda (sengaja tanpa `OPENCODE_CONFIG_DIR`, karena
+variabel itu menimpa jalur config XDG), Antigravity menerima
+`--gemini_dir` berbeda, dan OMP memakai profil native `omp --profile` yang
+menyimpan auth, sesi, setting, dan cache sendiri. Folder default:
 
 ```
 ~/.omnix/profiles/codex/akun2
 ~/.omnix/profiles/claude/akun2
+~/.omnix/profiles/opencode/akun2
+~/.omnix/profiles/antigravity/akun2
+~/.omp/profiles/akun2/agent
 ```
 
 Folder itu bisa diganti per profil lewat field `Login folder` di Settings atau
-`configDir` di `.omnix/agents.json`. Profil mewarisi argumen dan environment
-agent dasarnya; argumen/environment profil ditambahkan setelahnya.
+`configDir` di `.omnix/agents.json`, kecuali OMP yang layout-nya milik CLI.
+Profil mewarisi argumen dan environment agent dasarnya; argumen/environment
+profil ditambahkan setelahnya.
 
 Login dari GUI: Settings → Agents → `Add account profile`, lalu tombol
 `Login profile`. Omnix membuka terminal dengan environment profil dan
@@ -263,24 +271,29 @@ menjalankan alur login resmi CLI:
 
 - Codex: `codex login`
 - Claude: `claude`, lalu Omnix mengetik `/login` setelah TUI siap
-- Antigravity: `agy`, lalu layar login bawaannya (login akun utama; profil
-  hanya menerapkan argumen/environment)
+- OpenCode: `opencode --standalone auth login` (server pribadi, bukan service
+  latar global, supaya kredensial tidak jatuh ke profil akun utama)
+- Antigravity: `agy --gemini_dir <folder-profil>`, lalu layar login bawaannya
+- OMP: `omp --profile <profil> login`, lalu pilih provider di layar interaktif
 
 Omnix tidak membaca, menyalin, atau menyimpan token. Tab profil diberi badge
 huruf berwarna; badge yang sama muncul di panel Agents dan pilihan handoff.
 `omnix usage --json` menampilkan kuota per profil, dan `omnix history scan`
 mengindeks transkrip tiap folder profil dengan nama `agent` berisi
-`codex:akun2`.
+`codex:akun2` atau `opencode:akun2`.
 
 Claude membagikan aturan lewat symlink: `~/.claude/skills` dan
 `~/.claude/CLAUDE.md` ditautkan ke folder profil. Memori project
 (`projects/`) terpisah secara default; centang `Share project memory` untuk
 menautkannya ke akun utama.
 
-**Batasan Antigravity.** `agy` belum punya flag/env resmi untuk memindah folder
-config, jadi profil `antigravity:nama` hanya mengubah argumen/environment dan
-tetap memakai login utama. Omnix tidak memalsukan `HOME`; Settings menampilkan
-peringatan ini. Jangan menganggap profil Antigravity terisolasi.
+**Antigravity.** `agy` memindahkan seluruh folder config-nya lewat flag
+tersembunyi `--gemini_dir` (terverifikasi di 1.5.22), dan profil juga mendapat
+`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` supaya token disimpan sebagai file di folder
+itu, bukan di keyring bersama. Hasilnya profil `antigravity:nama` mendapat
+login, percakapan, dan cache sendiri. Flag ini tidak tercantum di `agy --help`;
+kalau versi baru menghapusnya, profil kembali berbagi login utama. Omnix tidak
+memalsukan `HOME` dan tidak membaca token.
 
 ## Isi jendela
 
@@ -773,7 +786,8 @@ membuka jendela.
 - Profil agent sudah diuji end-to-end lewat CLI dengan dua akun Codex palsu;
   klik `Add account profile`, `Login profile`, badge, dan dialog Settings belum
   diuji otomatis di jendela sungguhan.
-- Profil Antigravity belum terisolasi karena `agy` tidak punya knob config resmi.
+- Profil Antigravity bergantung pada flag tersembunyi `agy --gemini_dir`; kalau
+  versi `agy` menghapusnya, profil kembali berbagi login utama.
 - Panel Docs hanya menampilkan tutorial statis, belum dokumentasi kontekstual.
 - Client CDP penuh untuk `click/fill/snapshot` belum ada; kontrak harness ada di
   `harness/`.

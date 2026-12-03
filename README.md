@@ -337,18 +337,21 @@ Yang sudah jalan dan dites di repo ini:
   flag dikenal tidak diberi tebakan. Deteksi mencari `PATH` lalu direktori
   install per-user (`~/.opencode/bin`, `~/.local/bin`, `~/.bun/bin`,
   `~/.cargo/bin`, nvm, npm global).
-- **Profil akun agent.** Nama seperti `codex:akun2` atau `claude:akun2` memberi
-  akun kedua dengan login dan folder config sendiri (`CODEX_HOME` /
-  `CLAUDE_CONFIG_DIR` di bawah `~/.omnix/profiles/`). Tambah dari Settings →
-  Agents, klik `Login profile` untuk membuka alur login resmi CLI, dan dua akun
-  Codex bisa jalan bersamaan lewat `omnix handoff ... --agent codex:akun2 --run`
-  dan `--agent codex:akun3 --run`. Tab dan panel Agents menampilkan badge huruf
-  berwarna per profil; `omnix usage --json` melaporkan kuota per profil;
-  transkrip tiap profil ikut di-index dengan nama profilnya. Profil Claude
-  menautkan `skills` dan `CLAUDE.md` dari akun utama lewat symlink. Antigravity
-  belum punya knob config resmi, jadi profilnya berbagi login utama dan UI
-  memberi peringatan; Omnix tidak memalsukan `HOME`. Token tidak pernah dibaca
-  atau disimpan.
+- **Profil akun agent.** Nama seperti `codex:akun2`, `claude:akun2`,
+  `opencode:akun2`, atau `omp:akun2` memberi akun kedua dengan login dan
+  folder config sendiri (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`,
+  empat root `XDG_*`, atau flag native `omp --profile` dengan state
+  di `~/.omp/profiles/<profil>/agent`). Tambah dari Settings → Agents, klik `Login profile`
+  untuk membuka alur login resmi CLI, dan dua akun Codex bisa jalan bersamaan
+  lewat `omnix handoff ... --agent codex:akun2 --run` dan `--agent codex:akun3
+  --run`. Tab dan panel Agents menampilkan badge huruf berwarna per profil;
+  `omnix usage --json` melaporkan kuota per profil; transkrip tiap profil ikut
+  di-index dengan nama profilnya. Profil Claude menautkan `skills` dan
+  `CLAUDE.md` dari akun utama lewat symlink. Antigravity memakai flag
+  tersembunyi `agy --gemini_dir` (terverifikasi di 1.5.22) plus
+  `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, jadi token tidak jatuh ke keyring
+  bersama; Omnix tidak memalsukan `HOME`. Token tidak pernah dibaca atau
+  disimpan.
 - **Wizard pertama kali** (`src/setup.rs`): empat langkah, state di
   `.omnix/setup.json`, tombol **Browse**, skip, dan pengaturan agent awal.
   Muncul hanya kalau belum ada setup dan belum ada project; bisa dijalankan

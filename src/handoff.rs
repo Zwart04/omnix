@@ -1182,9 +1182,15 @@ pub fn format_launch_preview(root: &Path, record: &Handoff) -> String {
     let argv = if crate::control::read_control(&crate::control::runtime_dir()).is_none() {
         crate::agent::headless_args(&record.agent, &launch, "<brief>").unwrap_or(extra)
     } else {
-        extra
+        let mut argv = extra;
+        argv.extend(
+            crate::agent::isolation_args(&record.agent)
+                .iter()
+                .map(|arg| arg.to_string()),
+        );
+        argv.extend(crate::agent::profile_isolation_args(root, &record.agent));
+        argv
     };
-    let _ = root;
     let bin = crate::agent::launch_cmd(&record.agent).unwrap_or(&record.agent);
     let rendered = argv
         .iter()

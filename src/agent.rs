@@ -206,15 +206,70 @@ pub fn profile_of(agent: &str) -> Option<&str> {
     split_agent(agent).and_then(|(_, profile)| profile)
 }
 
-/// The env var that moves a CLI's login/config folder. An agent missing here
-/// has no verified isolation knob (Antigravity today), so a profile only
-/// changes args/env and stays on the shared login.
-pub fn profile_env_var(agent: &str) -> Option<&'static str> {
+/// Env vars that move a CLI's login/config folder. Antigravity also needs
+/// `--gemini_dir` on argv: its env var forces the token out of the shared
+/// keyring, while the flag moves the config folder. OpenCode splits config,
+/// data, state, and cache, so a profile moves all four XDG roots or it keeps
+/// reading the main login. `OPENCODE_CONFIG_DIR` is left alone: it overrides
+/// the XDG config path, and setting both splits one profile's config across
+/// two folders. OMP has no env var that moves auth: `--profile` does it.
+pub fn profile_envs(agent: &str) -> &'static [&'static str] {
     match base_agent(agent) {
-        "claude" => Some("CLAUDE_CONFIG_DIR"),
-        "codex" => Some("CODEX_HOME"),
-        _ => None,
+        "claude" => &["CLAUDE_CONFIG_DIR"],
+        "codex" => &["CODEX_HOME"],
+        "antigravity" => &["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"],
+        "opencode" | "opencode2" => &[
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
+        ],
+        _ => &[],
     }
+}
+
+/// Each XDG var is a base folder and OpenCode appends its own `opencode`
+/// subfolder (verified with `opencode debug paths` on 2.4.3). Give each its
+/// own base so no two profiles share one.
+fn profile_env_value(dir: &Path, var: &str) -> PathBuf {
+    match var {
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" => PathBuf::from("1"),
+        "XDG_CONFIG_HOME" => dir.join("config"),
+        "XDG_DATA_HOME" => dir.join("data"),
+        "XDG_STATE_HOME" => dir.join("state"),
+        "XDG_CACHE_HOME" => dir.join("cache"),
+        _ => dir.to_path_buf(),
+    }
+}
+
+/// First env var for display; OMP isolates through `--profile` and has none.
+pub fn profile_env_var(agent: &str) -> Option<&'static str> {
+    profile_envs(agent).first().copied()
+}
+
+/// True when a profile can move the CLI's own login folder.
+pub fn isolates_login(agent: &str) -> bool {
+    profile_env_var(agent).is_some() || (base_agent(agent) == "omp" && profile_of(agent).is_some())
+}
+
+/// argv that moves a profile onto its own login folder. Antigravity's env only
+/// keeps the token out of the keyring, so every launch carries `--gemini_dir`.
+/// OMP's native `--profile` moves auth, sessions, settings, and caches at once.
+pub fn profile_isolation_args_at(home: &Path, root: &Path, agent: &str) -> Vec<String> {
+    let Some(profile) = profile_of(agent) else {
+        return Vec::new();
+    };
+    match base_agent(agent) {
+        "omp" => vec!["--profile".into(), profile.to_string()],
+        "antigravity" => profile_dir_at(home, root, agent)
+            .map(|dir| vec!["--gemini_dir".into(), dir.to_string_lossy().into_owned()])
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+pub fn profile_isolation_args(root: &Path, agent: &str) -> Vec<String> {
+    profile_isolation_args_at(&crate::control::home(), root, agent)
 }
 
 fn expand_dir(value: &str, home: &Path) -> Option<PathBuf> {
@@ -241,7 +296,18 @@ fn expand_dir(value: &str, home: &Path) -> Option<PathBuf> {
 pub fn profile_dir_at(home: &Path, root: &Path, agent: &str) -> Option<PathBuf> {
     let (base, profile) = split_agent(agent)?;
     let profile = profile?;
-    profile_env_var(base)?;
+    if base == "omp" {
+        // Native profile: OMP owns this layout, so no custom folder.
+        return Some(
+            home.join(".omp")
+                .join("profiles")
+                .join(profile)
+                .join("agent"),
+        );
+    }
+    if !isolates_login(base) {
+        return None;
+    }
     let cfg = load_settings(root).remove(agent).unwrap_or_default();
     Some(expand_dir(&cfg.config_dir, home).unwrap_or_else(|| {
         home.join(".omnix")
@@ -268,17 +334,41 @@ fn link_shared(target: &Path, link: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Env that points a CLI at its profile folder, without touching the disk.
+fn profile_env_at(home: &Path, root: &Path, agent: &str) -> Vec<(String, String)> {
+    let Some((base, Some(_profile))) = split_agent(agent) else {
+        return Vec::new();
+    };
+    let vars = profile_envs(base);
+    if vars.is_empty() {
+        return Vec::new();
+    }
+    let dir = profile_dir_at(home, root, agent).expect("profile var implies a dir");
+    vars.iter()
+        .map(|var| {
+            let value = profile_env_value(&dir, var);
+            (var.to_string(), value.to_string_lossy().into_owned())
+        })
+        .collect()
+}
+
 /// Create the profile folder and the Claude rule symlinks, then return the env
 /// that points the CLI at it. Tokens are never read or copied.
 pub fn prepare_profile_at(home: &Path, root: &Path, agent: &str) -> Result<Vec<(String, String)>> {
     let Some((base, Some(_profile))) = split_agent(agent) else {
         return Ok(Vec::new());
     };
-    let Some(var) = profile_env_var(base) else {
+    let vars = profile_envs(base);
+    if vars.is_empty() {
         return Ok(Vec::new());
-    };
+    }
     let dir = profile_dir_at(home, root, agent).expect("profile var implies a dir");
     std::fs::create_dir_all(&dir)?;
+    if matches!(base, "opencode" | "opencode2") {
+        for var in vars {
+            std::fs::create_dir_all(profile_env_value(&dir, var))?;
+        }
+    }
     if base == "claude" {
         let shared = home.join(".claude");
         link_shared(&shared.join("skills"), &dir.join("skills"))?;
@@ -291,7 +381,7 @@ pub fn prepare_profile_at(home: &Path, root: &Path, agent: &str) -> Result<Vec<(
             std::fs::create_dir_all(&projects)?;
         }
     }
-    Ok(vec![(var.to_string(), dir.to_string_lossy().into_owned())])
+    Ok(profile_env_at(home, root, agent))
 }
 
 pub fn prepare_profile(root: &Path, agent: &str) -> Result<Vec<(String, String)>> {
@@ -328,9 +418,10 @@ pub fn profile_rows(root: &Path) -> Vec<serde_json::Value> {
                 "env": cfg.env,
                 "configDir": dir,
                 "shareProjects": cfg.share_projects,
-                "supportsConfig": profile_env_var(base).is_some(),
-                "loginEnv": profile_env_var(base),
-                "isolatesLogin": profile_env_var(base).is_some(),
+                "supportsConfig": profile_env_var(name).is_some(),
+                "loginEnv": profile_env_var(name),
+                "isolatesLogin": isolates_login(name),
+                "nativeProfile": base == "omp",
             }))
         })
         .collect()
@@ -379,8 +470,21 @@ pub fn login_parts(agent: &str) -> Result<(Vec<String>, bool)> {
         "codex" => (vec!["login".to_string()], false),
         "claude" => (Vec::new(), true),
         "antigravity" => (Vec::new(), false),
-        _ => bail!("sign-in is only wired for codex, claude, and antigravity"),
+        "opencode" | "opencode2" => (vec!["auth".into(), "login".into()], false),
+        "omp" => (vec!["login".to_string()], false),
+        _ => bail!("sign-in is only wired for codex, claude, antigravity, opencode, and omp"),
     })
+}
+
+/// OpenCode profiles must not attach to the user's background server: that
+/// service runs with the main login and would reuse its auth and sessions.
+/// `--standalone` gives every profile its own server and database.
+pub fn isolation_args(agent: &str) -> &'static [&'static str] {
+    if profile_of(agent).is_some() && matches!(base_agent(agent), "opencode" | "opencode2") {
+        &["--standalone"]
+    } else {
+        &[]
+    }
 }
 
 pub fn launch_cmd(agent: &str) -> Option<&'static str> {
@@ -568,8 +672,36 @@ pub fn resume_args(agent: &str, session_id: &str) -> Result<Vec<String>> {
 
 pub fn resume_command(agent: &str, session_id: &str) -> Result<String> {
     let base = launch_cmd(agent).expect("validated above");
-    let args = resume_args(agent, session_id)?;
-    Ok(format!("{base} {}", args.join(" ")))
+    let mut args: Vec<String> = isolation_args(agent)
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+    args.extend(profile_isolation_args(&crate::root(), agent));
+    args.extend(resume_args(agent, session_id)?);
+    let shell_word = |word: &str| {
+        if word.is_empty() || word.contains(|c: char| c.is_whitespace() || "'\"$`\\".contains(c)) {
+            format!("{word:?}")
+        } else {
+            word.to_string()
+        }
+    };
+    // A copied command runs in a plain shell, so the profile env must travel
+    // with it or Codex/Claude/OpenCode resumes read the default login.
+    let env = profile_env_at(&crate::control::home(), &crate::root(), agent)
+        .iter()
+        .map(|(key, value)| format!("{key}={}", shell_word(value)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let rendered = args
+        .iter()
+        .map(|arg| shell_word(arg))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Ok(if env.is_empty() {
+        format!("{base} {rendered}")
+    } else {
+        format!("{env} {base} {rendered}")
+    })
 }
 
 /// A UUID v4 generated in-process so Omnix never shells out to `uuidgen`,
@@ -784,7 +916,8 @@ pub fn headless_args(agent: &str, options: &LaunchOptions, brief: &str) -> Resul
         bail!("headless brief must be at most 200000 characters");
     }
     let extra = extra_args(agent, options)?;
-    let mut out = match base_agent(agent) {
+    let mut out = profile_isolation_args(&crate::root(), agent);
+    out.extend(match base_agent(agent) {
         "codex" => vec![
             "exec".to_string(),
             "--dangerously-bypass-approvals-and-sandbox".to_string(),
@@ -807,9 +940,17 @@ pub fn headless_args(agent: &str, options: &LaunchOptions, brief: &str) -> Resul
             "--output-format".to_string(),
             "text".to_string(),
         ],
-        "opencode" | "opencode2" => vec!["run".to_string(), brief.to_string()],
+        "opencode" | "opencode2" => {
+            let mut args = isolation_args(agent)
+                .iter()
+                .map(|a| a.to_string())
+                .collect::<Vec<_>>();
+            args.push("run".into());
+            args.push(brief.to_string());
+            args
+        }
         other => bail!("{other} has no verified headless mode; open a pane instead"),
-    };
+    });
     out.extend(extra);
     if base_agent(agent) == "codex" {
         out.push(brief.to_string());
@@ -861,6 +1002,8 @@ pub fn spawn(agent: &str, session_id: Option<&str>, cwd: &str) -> Result<Child> 
     for (key, value) in prepare_profile(&crate::root(), agent)? {
         cmd.env(key, value);
     }
+    cmd.args(isolation_args(agent));
+    cmd.args(profile_isolation_args(&crate::root(), agent));
     if let Some(id) = session_id {
         cmd.args(resume_args(agent, id)?);
     }
@@ -886,6 +1029,22 @@ mod tests {
             resume_command("opencode", "ses_1").unwrap(),
             "opencode --session ses_1"
         );
+        let opencode = resume_command("opencode:akun2", "ses_1").unwrap();
+        assert!(
+            opencode.starts_with("XDG_CONFIG_HOME=") && opencode.contains("XDG_CACHE_HOME="),
+            "profile env missing: {opencode}"
+        );
+        assert!(
+            !opencode.contains("OPENCODE_CONFIG_DIR"),
+            "OPENCODE_CONFIG_DIR would override the XDG config path: {opencode}"
+        );
+        assert!(opencode.ends_with("opencode --standalone --session ses_1"));
+        let codex = resume_command("codex:akun2", "s1").unwrap();
+        assert!(
+            codex.starts_with("CODEX_HOME="),
+            "profile env missing: {codex}"
+        );
+        assert!(codex.ends_with("codex resume s1"));
         assert_eq!(
             resume_command("claude", "u-1").unwrap(),
             "claude --resume u-1"
@@ -934,7 +1093,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("agents.json"),
-            r#"{"codex:akun2":{"label":"Akun 2"},"antigravity:dua":{}}"#,
+            r#"{"codex:akun2":{"label":"Akun 2"},"antigravity:dua":{},"omp:akun2":{}}"#,
         )
         .unwrap();
         let rows = profile_rows(&root);
@@ -951,10 +1110,30 @@ mod tests {
             .find(|row| row["name"] == "antigravity:dua")
             .unwrap();
         assert_eq!(agy["label"], "dua");
-        assert!(agy["loginEnv"].is_null());
-        assert_eq!(agy["isolatesLogin"], false);
-        assert_eq!(agy["supportsConfig"], false);
-        assert_eq!(agy["configDir"], "");
+        assert_eq!(agy["loginEnv"], "AGY_CLI_FORCE_FILE_TOKEN_STORAGE");
+        assert_eq!(agy["isolatesLogin"], true);
+        assert_eq!(agy["supportsConfig"], true);
+        assert!(
+            agy["configDir"]
+                .as_str()
+                .unwrap()
+                .ends_with("antigravity/dua"),
+            "configDir was {}",
+            agy["configDir"]
+        );
+        let omp = rows.iter().find(|row| row["name"] == "omp:akun2").unwrap();
+        assert_eq!(omp["isolatesLogin"], true);
+        assert_eq!(omp["supportsConfig"], false);
+        assert_eq!(omp["nativeProfile"], true);
+        assert_eq!(omp["loginEnv"], serde_json::Value::Null);
+        assert!(
+            omp["configDir"]
+                .as_str()
+                .unwrap()
+                .ends_with(".omp/profiles/akun2/agent"),
+            "configDir was {}",
+            omp["configDir"]
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -992,15 +1171,106 @@ mod tests {
     }
 
     #[test]
-    fn profile_requires_a_supported_isolation_var() {
+    fn opencode_profile_moves_each_xdg_root() {
+        let base = std::env::temp_dir().join(format!("omnix-profile-oc-{}", std::process::id()));
+        let home = base.join("home");
+        let root = base.join("repo");
+        std::fs::create_dir_all(root.join(".omnix")).unwrap();
+        std::fs::write(
+            root.join(".omnix").join("agents.json"),
+            r#"{"opencode:akun2":{"label":"Akun 2"}}"#,
+        )
+        .unwrap();
+        let env = prepare_profile_at(&home, &root, "opencode:akun2").unwrap();
+        let dir = profile_dir_at(&home, &root, "opencode:akun2").unwrap();
+        let value = |key: &str| {
+            env.iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+                .unwrap()
+        };
+        assert!(
+            env.iter().all(|(name, _)| name != "OPENCODE_CONFIG_DIR"),
+            "OPENCODE_CONFIG_DIR would override the XDG config path"
+        );
+        assert_eq!(
+            value("XDG_CONFIG_HOME"),
+            dir.join("config").to_string_lossy()
+        );
+        assert_eq!(value("XDG_DATA_HOME"), dir.join("data").to_string_lossy());
+        assert_eq!(value("XDG_STATE_HOME"), dir.join("state").to_string_lossy());
+        assert_eq!(value("XDG_CACHE_HOME"), dir.join("cache").to_string_lossy());
+        assert!(dir.join("config").is_dir());
+        assert!(dir.join("data").is_dir());
+        assert!(dir.join("state").is_dir());
+        assert!(dir.join("cache").is_dir());
+        assert_eq!(isolation_args("opencode:akun2"), ["--standalone"]);
+        assert!(isolation_args("opencode").is_empty());
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn antigravity_profile_moves_gemini_dir() {
         let base = std::env::temp_dir().join(format!("omnix-profile-agy-{}", std::process::id()));
         std::fs::create_dir_all(base.join(".omnix")).unwrap();
+        std::fs::write(
+            base.join(".omnix").join("agents.json"),
+            r#"{"antigravity:akun2":{}}"#,
+        )
+        .unwrap();
+        let dir = profile_dir_at(&base, &base, "antigravity:akun2").unwrap();
+        assert_eq!(
+            prepare_profile_at(&base, &base, "antigravity:akun2").unwrap(),
+            vec![(
+                "AGY_CLI_FORCE_FILE_TOKEN_STORAGE".to_string(),
+                "1".to_string()
+            )],
+            "prepare must move the token out of the shared keyring"
+        );
+        assert!(dir.is_dir(), "prepare must create {}", dir.display());
+        assert!(dir.ends_with("antigravity/akun2"));
+        assert_eq!(
+            profile_isolation_args_at(&base, &base, "antigravity:akun2"),
+            vec![
+                "--gemini_dir".to_string(),
+                dir.to_string_lossy().into_owned()
+            ]
+        );
+        assert!(profile_isolation_args_at(&base, &base, "antigravity").is_empty());
+        assert!(profile_isolation_args_at(&base, &base, "codex:akun2").is_empty());
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn omp_profile_uses_the_native_flag() {
+        let base = std::env::temp_dir().join(format!("omnix-profile-omp-{}", std::process::id()));
+        let home = base.join("home");
+        let root = base.join("repo");
+        std::fs::create_dir_all(root.join(".omnix")).unwrap();
+        std::fs::write(
+            root.join(".omnix").join("agents.json"),
+            r#"{"omp:akun2":{"label":"Akun 2"}}"#,
+        )
+        .unwrap();
+        let dir = profile_dir_at(&home, &root, "omp:akun2").unwrap();
+        assert_eq!(
+            dir,
+            home.join(".omp")
+                .join("profiles")
+                .join("akun2")
+                .join("agent")
+        );
+        assert!(isolates_login("omp:akun2"));
         assert!(
-            prepare_profile_at(&base, &base, "antigravity:akun2")
+            prepare_profile_at(&home, &root, "omp:akun2")
                 .unwrap()
                 .is_empty()
         );
-        assert!(profile_dir_at(&base, &base, "antigravity:akun2").is_none());
+        assert_eq!(
+            profile_isolation_args_at(&home, &root, "omp:akun2"),
+            vec!["--profile".to_string(), "akun2".to_string()]
+        );
+        assert!(profile_isolation_args_at(&home, &root, "omp").is_empty());
         std::fs::remove_dir_all(&base).ok();
     }
 
@@ -1177,6 +1447,18 @@ mod tests {
                 "--allowedTools",
                 "Bash(omnix handoff report *)",
             ]
+        );
+        assert_eq!(
+            headless_args("opencode:akun2", &opts, "do it").unwrap(),
+            vec!["--standalone", "run", "do it"]
+        );
+        assert_eq!(
+            login_parts("opencode:akun2").unwrap(),
+            (vec!["auth".to_string(), "login".to_string()], false)
+        );
+        assert_eq!(
+            login_parts("omp:akun2").unwrap(),
+            (vec!["login".to_string()], false)
         );
         assert!(headless_args("omp", &opts, "do it").is_err());
         assert!(headless_args("codex", &opts, " ").is_err());

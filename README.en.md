@@ -326,17 +326,19 @@ Working and tested in this repository:
   `gemini`/`qwen-code`, `copilot`); unknown CLIs get no guessed flag. Detection
   checks `PATH`, then per-user install dirs (`~/.opencode/bin`, `~/.local/bin`,
   `~/.bun/bin`, `~/.cargo/bin`, nvm, npm global).
-- **Agent account profiles.** Names like `codex:akun2` or `claude:akun2` get a
-  second account with its own login and config folder (`CODEX_HOME` /
-  `CLAUDE_CONFIG_DIR` under `~/.omnix/profiles/`). Add one in Settings → Agents,
-  click `Login profile` to run the CLI's official login, and run two Codex
-  accounts at once with `omnix handoff ... --agent codex:akun2 --run` and
-  `--agent codex:akun3 --run`. Tabs and the Agents panel show a letter badge per
-  profile; `omnix usage --json` reports quota per profile; each profile's
-  transcript is indexed under its name. Claude profiles symlink `skills` and
-  `CLAUDE.md` from the main account. Antigravity has no official config knob, so
-  its profile shares the main login and the UI warns; Omnix never fakes `HOME`.
-  Tokens are never read or stored.
+- **Agent account profiles.** Names like `codex:akun2`, `claude:akun2`,
+  `opencode:akun2`, or `omp:akun2` get a second account with its own login and
+  config folder (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`,
+  the four `XDG_*` roots, or the native `omp --profile` flag with state
+  under `~/.omp/profiles/<profile>/agent`). Add one in Settings → Agents, click `Login profile` to
+  run the CLI's official login, and run two Codex accounts at once with `omnix
+  handoff ... --agent codex:akun2 --run` and `--agent codex:akun3 --run`. Tabs
+  and the Agents panel show a letter badge per profile; `omnix usage --json`
+  reports quota per profile; each profile's transcript is indexed under its
+  name. Claude profiles symlink `skills` and `CLAUDE.md` from the main account.
+  Antigravity uses its hidden `agy --gemini_dir` flag (verified on 1.5.22) plus
+  `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, so its token cannot land in the shared
+  keyring; Omnix never fakes `HOME`. Tokens are never read or stored.
 - **First-run wizard** (`src/setup.rs`): four steps, state in
   `.omnix/setup.json`, a **Browse** button, skip, and initial agent toggles. It
   appears only when there is no setup record and no project, and can be replayed

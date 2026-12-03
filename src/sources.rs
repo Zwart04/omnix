@@ -107,6 +107,32 @@ fn roots_for(root: &Path) -> Vec<(String, PathBuf, bool)> {
     out
 }
 
+/// OpenCode profiles keep their own config, data, and state folders, so each
+/// has its own database. The base login is always first.
+fn opencode_dbs(root: &Path) -> Vec<(String, PathBuf)> {
+    let mut out = vec![("opencode".to_string(), opencode_db())];
+    for row in crate::agent::profile_rows(root) {
+        let Some(name) = row.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        if row.get("enabled").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let base = row.get("base").and_then(Value::as_str).unwrap_or("");
+        if !matches!(base, "opencode" | "opencode2") {
+            continue;
+        }
+        let Some(dir) = crate::agent::profile_dir_at(&crate::control::home(), root, name) else {
+            continue;
+        };
+        let db = dir.join("data").join("opencode").join("opencode.db");
+        if !out.iter().any(|(_, seen)| seen == &db) {
+            out.push((name.to_string(), db));
+        }
+    }
+    out
+}
+
 /// Roots that actually exist, for the GUI's "scanned N files" line.
 pub fn roots(root: &Path) -> Vec<(String, PathBuf)> {
     let mut out = Vec::new();
@@ -115,9 +141,10 @@ pub fn roots(root: &Path) -> Vec<(String, PathBuf)> {
             out.push((agent, path));
         }
     }
-    let db = opencode_db();
-    if db.exists() {
-        out.push(("opencode".to_string(), db));
+    for (agent, db) in opencode_dbs(root) {
+        if db.exists() && !out.iter().any(|(_, seen)| seen == &db) {
+            out.push((agent, db));
+        }
     }
     out
 }
@@ -401,20 +428,28 @@ struct OpencodeMeta {
     id: String,
     cwd: Option<String>,
     updated_at: i64,
+    parent_id: Option<String>,
 }
 
 /// OpenCode keeps everything in SQLite; read-only, never write that database.
-fn opencode_scan(conn: &mut Connection, db: &Path, report: &mut ScanReport) -> Result<()> {
+fn opencode_scan(
+    conn: &mut Connection,
+    db: &Path,
+    agent: &str,
+    report: &mut ScanReport,
+) -> Result<()> {
     let src = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .context("open opencode.db read-only")?;
 
-    let mut meta_stmt = src.prepare("SELECT id, directory, time_updated FROM session_v2")?;
+    let mut meta_stmt =
+        src.prepare("SELECT id, directory, time_updated, parent_id FROM session_v2")?;
     let metas: Vec<OpencodeMeta> = meta_stmt
         .query_map([], |row| {
             Ok(OpencodeMeta {
                 id: row.get(0)?,
                 cwd: row.get(1)?,
                 updated_at: row.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                parent_id: row.get(3)?,
             })
         })?
         .filter_map(Result::ok)
@@ -426,8 +461,20 @@ fn opencode_scan(conn: &mut Connection, db: &Path, report: &mut ScanReport) -> R
          WHERE session_id = ?1 AND type IN ('user','assistant') ORDER BY seq",
     )?;
 
+    let mut ids: Vec<String> = Vec::with_capacity(metas.len());
     for meta in metas {
-        let key = format!("opencode://{}", meta.id);
+        ids.push(meta.id.clone());
+        if meta.parent_id.is_some() {
+            // Child sessions belong to a parent task; keep them out of the
+            // history list and drop any row an older scan indexed.
+            history::remove_session(conn, agent, &meta.id)?;
+            continue;
+        }
+        let key = if agent == "opencode" {
+            format!("opencode://{}", meta.id)
+        } else {
+            format!("{agent}://{}", meta.id)
+        };
         let updated_at = meta.updated_at / 1000;
         if is_fresh(conn, &key, updated_at) {
             report.unchanged += 1;
@@ -486,7 +533,7 @@ fn opencode_scan(conn: &mut Connection, db: &Path, report: &mut ScanReport) -> R
             continue;
         }
         let parsed = Parsed {
-            agent: "opencode".into(),
+            agent: agent.to_string(),
             session_id: meta.id,
             cwd: meta.cwd,
             updated_at,
@@ -498,6 +545,8 @@ fn opencode_scan(conn: &mut Connection, db: &Path, report: &mut ScanReport) -> R
         };
         store(conn, &key, parsed, report)?;
     }
+    let keep: HashSet<String> = ids.into_iter().collect();
+    report.pruned += history::prune_opencode(conn, agent, &keep)?;
     Ok(())
 }
 
@@ -505,7 +554,7 @@ fn is_fresh(conn: &Connection, key: &str, updated_at: i64) -> bool {
     /* OpenCode stores the model on each assistant message, not in its session
     row. Older indexes were written before we read it, so a row without a
     model is refreshed once instead of being treated as complete. */
-    let needs_model = key.starts_with("opencode://");
+    let needs_model = is_opencode_key(key);
     conn.query_row(
         "SELECT updated_at, model FROM sessions WHERE file_path = ?1 AND message_count > 0",
         [key],
@@ -513,6 +562,13 @@ fn is_fresh(conn: &Connection, key: &str, updated_at: i64) -> bool {
     )
     .map(|(stored, model)| stored == updated_at && (!needs_model || model.is_some()))
     .unwrap_or(false)
+}
+
+fn is_opencode_key(key: &str) -> bool {
+    matches!(
+        key.split("://").next().unwrap_or("").split(':').next(),
+        Some("opencode" | "opencode2")
+    )
 }
 
 fn store(conn: &mut Connection, key: &str, parsed: Parsed, report: &mut ScanReport) -> Result<()> {
@@ -635,11 +691,13 @@ pub fn scan(conn: &mut Connection, settings_root: &Path) -> Result<ScanReport> {
 
     backfill_usage(conn, &files, &codex_roots)?;
 
-    let db = opencode_db();
-    if db.exists() {
+    for (agent, db) in opencode_dbs(settings_root) {
+        if !db.exists() {
+            continue;
+        }
         // schema drift must not take the JSONL sources down with it
-        if let Err(err) = opencode_scan(conn, &db, &mut report) {
-            eprintln!("scan: opencode {}: {err:#}", db.display());
+        if let Err(err) = opencode_scan(conn, &db, &agent, &mut report) {
+            eprintln!("scan: {agent} {}: {err:#}", db.display());
             report.skipped += 1;
         }
     }
@@ -653,8 +711,39 @@ pub fn scan(conn: &mut Connection, settings_root: &Path) -> Result<ScanReport> {
         }
     }
     let agent_refs: Vec<&str> = agents.iter().map(String::as_str).collect();
-    report.pruned = history::prune_missing(conn, &agent_refs, &keep)?;
+    report.pruned += history::prune_missing(conn, &agent_refs, &keep)?;
     history::maintain(conn)?;
 
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_opencode_key, opencode_dbs};
+
+    #[test]
+    fn opencode_keys_need_a_model_even_with_a_profile() {
+        assert!(is_opencode_key("opencode://ses_1"));
+        assert!(is_opencode_key("opencode:akun2://ses_1"));
+        assert!(is_opencode_key("opencode2://ses_1"));
+        assert!(!is_opencode_key("claude:akun2://session.jsonl"));
+        assert!(!is_opencode_key("codex://session.jsonl"));
+    }
+
+    #[test]
+    fn opencode_profile_gets_its_own_database() {
+        let base = std::env::temp_dir().join(format!("omnix-sources-oc-{}", std::process::id()));
+        std::fs::create_dir_all(base.join(".omnix")).unwrap();
+        std::fs::write(
+            base.join(".omnix").join("agents.json"),
+            r#"{"opencode:akun2":{"label":"Akun 2"}}"#,
+        )
+        .unwrap();
+        let dbs = opencode_dbs(&base);
+        assert!(dbs.iter().any(|(agent, db)| {
+            agent == "opencode:akun2"
+                && db.ends_with("profiles/opencode/akun2/data/opencode/opencode.db")
+        }));
+        std::fs::remove_dir_all(&base).ok();
+    }
 }

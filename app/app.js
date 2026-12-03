@@ -2022,7 +2022,7 @@
     wrap.appendChild(input);
     wrap.appendChild(add);
     wrap.appendChild(el('span', 'set-field-help',
-      'Claude and Codex profiles get their own login folder; Antigravity profiles share the main login.'));
+      'Claude, Codex, OpenCode, OMP, and Antigravity profiles get their own login folder.'));
     return wrap;
   }
 
@@ -2126,6 +2126,11 @@
       dirInput = settingsField(details, 'Login folder', profile.configDir || '',
         profile.configDir || '', save,
         'Empty uses ~/.omnix/profiles/' + profile.base + '/' + profile.profile + '.');
+    } else if (profile.nativeProfile) {
+      details.appendChild(el('p', 'set-field-help',
+        'Uses ' + profile.base + ' --profile ' + profile.profile +
+        '; auth, sessions, settings, and caches live in ' +
+        (profile.configDir || '~/.omp/profiles/' + profile.profile) + '.'));
     } else if (profile.loginEnv) {
       details.appendChild(el('p', 'set-field-help',
         'Uses ' + profile.loginEnv + '=' + profile.profile +

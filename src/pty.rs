@@ -235,6 +235,12 @@ pub fn agent_argv_at(
         bail!("agent '{name}' is disabled in Settings / Agents");
     }
     let mut argv = cfg.arg_list();
+    argv.extend(
+        crate::agent::isolation_args(name)
+            .iter()
+            .map(|a| a.to_string()),
+    );
+    argv.extend(crate::agent::profile_isolation_args_at(home, root, name));
     let mut env = cfg.env_list();
     if let Some(profile) = crate::plugin::agent_profile(name) {
         argv.extend(profile.args);
@@ -302,6 +308,12 @@ pub fn spawn_login(root: &Path, name: &str, cwd: &Path) -> Result<(Spawned, Opti
         .or_else(|| crate::agent::launch_cmd(name).map(std::path::PathBuf::from))
         .with_context(|| format!("unknown agent '{name}'"))?;
     let mut cmd = CommandBuilder::new(bin);
+    for arg in crate::agent::isolation_args(name) {
+        cmd.arg(arg);
+    }
+    for arg in crate::agent::profile_isolation_args(root, name) {
+        cmd.arg(arg);
+    }
     for arg in args {
         cmd.arg(arg);
     }
@@ -325,6 +337,12 @@ pub fn spawn(shell: Option<&str>, cwd: &Path, agent: Option<(&str, &str)>) -> Re
                 .or_else(|| crate::agent::launch_cmd(name).map(std::path::PathBuf::from))
                 .with_context(|| format!("unknown agent '{name}'"))?;
             let mut cmd = CommandBuilder::new(bin);
+            for arg in crate::agent::isolation_args(name) {
+                cmd.arg(arg);
+            }
+            for arg in crate::agent::profile_isolation_args(&crate::root(), name) {
+                cmd.arg(arg);
+            }
             for arg in crate::agent::resume_args(name, session)? {
                 cmd.arg(arg);
             }
