@@ -191,12 +191,7 @@ pub fn task(options: TaskOptions) -> Result<(handoff::Handoff, PathBuf)> {
             &crate::control::runtime_dir(),
             json!({"cmd": "spawnHandoff", "record": record}),
         )?;
-        let pane = reply
-            .get("paneKey")
-            .and_then(Value::as_str)
-            .unwrap_or("?")
-            .to_string();
-        handoff::mark_delivered(&mut record, &pane)?;
+        let _ = handoff::record_spawned(&mut record, &reply)?;
     }
     Ok((record, path))
 }

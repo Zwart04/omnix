@@ -794,6 +794,36 @@ fn quota_block(
     }
 }
 
+/// Active non-orchestrator agent workers visible in `state.panes`.
+/// Plain terminal shells (`agent == ""`), orchestrators, and read-only log
+/// panes must not steal parallel worker slots.
+fn active_worker_count(panes: &[Value]) -> usize {
+    panes
+        .iter()
+        .filter(|pane| {
+            let is_agent = !pane
+                .get("agent")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .is_empty();
+            let is_orchestrator = pane
+                .get("orchestrator")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let read_only = pane
+                .get("readOnly")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let busy = matches!(
+                pane.get("state").and_then(Value::as_str),
+                Some("working" | "needs-approval")
+            );
+            is_agent && !is_orchestrator && !read_only && busy
+        })
+        .count()
+}
+
 /// Cheap, invoked-only gate: read live panes from the app, then decide whether
 /// to spawn now or queue the handoff. No background runner. A CLI handoff may
 /// run with the app closed, so a missing control socket skips the pane gate
@@ -802,36 +832,29 @@ fn run_gate(
     agent: &str,
     model: Option<&str>,
     max_parallel: usize,
+    skip_parallel: bool,
     live_usage: bool,
 ) -> Result<Option<String>> {
-    let state = control::request(&control::runtime_dir(), json!({"cmd": "state"})).ok();
-    if let Some(state) = &state {
-        let active = state
-            .get("panes")
-            .and_then(Value::as_array)
-            .map(|panes| {
-                panes
-                    .iter()
-                    .filter(|pane| {
-                        matches!(
-                            pane.get("state").and_then(Value::as_str),
-                            Some("working" | "needs-approval")
-                        )
-                    })
-                    .count()
-            })
-            .unwrap_or(0);
-        if active >= max_parallel {
-            return Ok(Some(format!(
-                "{active} worker(s) active (max {max_parallel})"
-            )));
-        }
-        if state
-            .pointer("/memory/over")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            return Ok(Some("AI memory budget is full".into()));
+    if !skip_parallel {
+        let state = control::request(&control::runtime_dir(), json!({"cmd": "state"})).ok();
+        if let Some(state) = &state {
+            let active = state
+                .get("panes")
+                .and_then(Value::as_array)
+                .map(|panes| active_worker_count(panes))
+                .unwrap_or(0);
+            if active >= max_parallel {
+                return Ok(Some(format!(
+                    "{active} worker(s) active (max {max_parallel})"
+                )));
+            }
+            if state
+                .pointer("/memory/over")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                return Ok(Some("AI memory budget is full".into()));
+            }
         }
     }
     let stop = env::var("OMNIX_QUOTA_STOP")
@@ -993,12 +1016,21 @@ fn cmd_handoff(args: &[String]) -> Result<()> {
             } else {
                 None
             };
+            let repo_arg = value(args, "--repo").map(PathBuf::from).or_else(|| {
+                if handoff::main_repo(&root()).is_ok() {
+                    None
+                } else {
+                    env::current_dir()
+                        .ok()
+                        .filter(|cwd| handoff::main_repo(cwd).is_ok())
+                }
+            });
             let mut options = handoff::CreateOptions {
                 name: name.clone(),
                 agent: value(args, "--agent").unwrap_or_else(|| "codex".into()),
                 prompt: value(args, "--prompt").unwrap_or_default(),
                 prompt_file: value(args, "--prompt-file").map(PathBuf::from),
-                repo: value(args, "--repo").map(PathBuf::from),
+                repo: repo_arg,
                 base: value(args, "--base"),
                 branch: value(args, "--branch"),
                 worktree_dir: value(args, "--worktree-dir").map(PathBuf::from),
@@ -1075,6 +1107,7 @@ fn cmd_handoff(args: &[String]) -> Result<()> {
                     &options.agent,
                     options.model.as_deref(),
                     max_parallel,
+                    options.orchestrator,
                     false,
                 )? {
                     let chosen = crate::fallback::get(&root(), &options.agent)
@@ -1149,12 +1182,7 @@ fn cmd_handoff(args: &[String]) -> Result<()> {
                             "record": record,
                         }),
                     )?;
-                    let pane = reply
-                        .get("paneKey")
-                        .and_then(Value::as_str)
-                        .unwrap_or("?")
-                        .to_string();
-                    handoff::mark_delivered(&mut record, &pane)?;
+                    let pane = handoff::record_spawned(&mut record, &reply)?;
                     println!("pane:    {pane}");
                 }
             }
@@ -3030,6 +3058,19 @@ mod tests {
             version_text(),
             format!("omnix {}", env!("CARGO_PKG_VERSION"))
         );
+    }
+
+    #[test]
+    fn active_worker_count_ignores_orchestrator_and_plain_shells() {
+        let panes = vec![
+            json!({"paneKey": "tab:1", "agent": "", "orchestrator": false, "state": "working"}),
+            json!({"paneKey": "ho:boss", "agent": "claude", "orchestrator": true, "state": "working"}),
+            json!({"paneKey": "log:old", "agent": "", "readOnly": true, "state": "working"}),
+            json!({"paneKey": "ho:w1", "agent": "codex", "orchestrator": false, "state": "working"}),
+            json!({"paneKey": "ho:w2", "agent": "codex", "orchestrator": false, "state": "turn-done"}),
+            json!({"paneKey": "ho:w3", "agent": "codex", "orchestrator": false, "state": "needs-approval"}),
+        ];
+        assert_eq!(active_worker_count(&panes), 2);
     }
 
     #[test]

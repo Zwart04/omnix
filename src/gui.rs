@@ -204,6 +204,7 @@ struct App {
     pane_tails: HashMap<String, String>,
     pane_quota_reported: HashSet<String>,
     pending_prompts: HashMap<String, String>,
+    handoff_repos: HashMap<String, PathBuf>,
     prompt_trust_answered: HashSet<String>,
     prompt_ready_since: HashMap<String, u64>,
     pending_sends: HashMap<String, PendingSend>,
@@ -320,6 +321,12 @@ fn emit(ui: &WebView, event: &str, payload: &Value) {
         js_escape(&body)
     );
     let _ = ui.evaluate_script(&js);
+}
+
+fn emit_opt(ui: Option<&WebView>, event: &str, payload: &Value) {
+    if let Some(ui) = ui {
+        emit(ui, event, payload);
+    }
 }
 
 fn reply(ui: &WebView, id: u64, result: Result<Value>) {
@@ -515,9 +522,13 @@ fn native_pick_folder(_app: &App, _start: Option<PathBuf>) -> Result<Option<Stri
     Ok(None)
 }
 
-fn persist_panes(app: &App) {
-    let rows: Vec<Value> = app.panes.iter().map(|(key, meta)| meta.json(key)).collect();
+fn persist_panes_map(panes: &BTreeMap<String, PaneMeta>) {
+    let rows: Vec<Value> = panes.iter().map(|(key, meta)| meta.json(key)).collect();
     let _ = crate::control::write_panes(&crate::control::runtime_dir(), &rows);
+}
+
+fn persist_panes(app: &App) {
+    persist_panes_map(&app.panes);
 }
 
 fn find_pane_key(app: &App, target: &str) -> Option<String> {
@@ -547,6 +558,75 @@ fn send_token() -> String {
     )
 }
 
+struct DeliveryState<'a> {
+    ptys: &'a mut HashMap<String, pty::Pty>,
+    panes: &'a mut BTreeMap<String, PaneMeta>,
+    pane_tails: &'a mut HashMap<String, String>,
+    pane_quota_reported: &'a mut HashSet<String>,
+    pending_prompts: &'a mut HashMap<String, String>,
+    handoff_repos: &'a mut HashMap<String, PathBuf>,
+    prompt_trust_answered: &'a mut HashSet<String>,
+    prompt_ready_since: &'a mut HashMap<String, u64>,
+    pending_sends: &'a mut HashMap<String, PendingSend>,
+    signal_buf: &'a mut HashMap<String, String>,
+    last_signal: &'a mut HashMap<String, String>,
+    ui: Option<&'a WebView>,
+    scheduler: Option<(&'a Sender<Msg>, &'a EventLoopProxy<UserEvent>)>,
+}
+
+impl App {
+    fn delivery<'a>(
+        &'a mut self,
+        tx: &'a Sender<Msg>,
+        proxy: &'a EventLoopProxy<UserEvent>,
+    ) -> DeliveryState<'a> {
+        DeliveryState {
+            ptys: &mut self.ptys,
+            panes: &mut self.panes,
+            pane_tails: &mut self.pane_tails,
+            pane_quota_reported: &mut self.pane_quota_reported,
+            pending_prompts: &mut self.pending_prompts,
+            handoff_repos: &mut self.handoff_repos,
+            prompt_trust_answered: &mut self.prompt_trust_answered,
+            prompt_ready_since: &mut self.prompt_ready_since,
+            pending_sends: &mut self.pending_sends,
+            signal_buf: &mut self.signal_buf,
+            last_signal: &mut self.last_signal,
+            ui: Some(&self.ui),
+            scheduler: Some((tx, proxy)),
+        }
+    }
+}
+
+fn clear_pane_delivery_state(app: &mut App, key: &str) {
+    app.pane_procs.remove(key);
+    app.pane_tails.remove(key);
+    app.pane_quota_reported.remove(key);
+    app.pending_prompts.remove(key);
+    app.handoff_repos.remove(key);
+    app.prompt_trust_answered.remove(key);
+    app.pending_sends.remove(key);
+    app.waiting_handoffs.remove(key);
+    app.prompt_ready_since.remove(key);
+    app.signal_buf.remove(key);
+    app.last_signal.remove(key);
+}
+
+fn publish_status_state(
+    state: &DeliveryState<'_>,
+    key: &str,
+    meta: &PaneMeta,
+    old: &str,
+    new: &str,
+) {
+    if old == new {
+        return;
+    }
+    log_state_map(state.ptys, key, meta, old, new);
+    emit_opt(state.ui, "paneState", &meta.json(key));
+    persist_panes_map(state.panes);
+}
+
 fn publish_status(app: &App, key: &str, meta: &PaneMeta, old: &str, new: &str) {
     if old == new {
         return;
@@ -571,21 +651,19 @@ fn schedule_enter(key: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<UserEvent>
 /// Write the paste (and only the paste), then press Enter in a second write.
 /// A strict TUI treats a paste terminator followed by CR in one read as paste
 /// content and leaves the brief in its composer.
-fn write_agent_input(
-    app: &mut App,
+fn write_agent_input_state(
+    state: &mut DeliveryState<'_>,
     key: &str,
     text: &str,
     kind: &'static str,
     token: String,
-    tx: &Sender<Msg>,
-    proxy: &EventLoopProxy<UserEvent>,
 ) -> Result<()> {
-    let handoff = app
+    let handoff = state
         .panes
         .get(key)
         .map(|meta| meta.handoff.clone())
         .unwrap_or_default();
-    let session = app
+    let session = state
         .ptys
         .get_mut(key)
         .ok_or_else(|| anyhow!("pane '{key}' has no live process"))?;
@@ -597,7 +675,7 @@ fn write_agent_input(
     };
     session.writer.write_all(paste.as_bytes())?;
     session.writer.flush()?;
-    app.pending_sends.insert(
+    state.pending_sends.insert(
         key.to_string(),
         PendingSend {
             token,
@@ -610,8 +688,85 @@ fn write_agent_input(
             seen: String::new(),
         },
     );
-    schedule_enter(key, tx, proxy);
+    if let Some((tx, proxy)) = state.scheduler {
+        schedule_enter(key, tx, proxy);
+    }
     Ok(())
+}
+
+fn write_agent_input(
+    app: &mut App,
+    key: &str,
+    text: &str,
+    kind: &'static str,
+    token: String,
+    tx: &Sender<Msg>,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> Result<()> {
+    let mut state = app.delivery(tx, proxy);
+    write_agent_input_state(&mut state, key, text, kind, token)
+}
+
+fn send_pending_enter_state(state: &mut DeliveryState<'_>, key: &str, now: u64) -> bool {
+    let mut failed = false;
+    let mut entered = false;
+    if let Some(pending) = state.pending_sends.get_mut(key) {
+        if pending.entered_at == 0 {
+            if let Some(session) = state.ptys.get_mut(key) {
+                use std::io::Write;
+                if session.writer.write_all(b"\r").is_ok() && session.writer.flush().is_ok() {
+                    pending.entered_at = now;
+                    entered = true;
+                } else {
+                    failed = true;
+                }
+            } else {
+                failed = true;
+            }
+        }
+    }
+    if failed {
+        state.pending_sends.remove(key);
+    }
+    entered
+}
+
+fn expire_pending_sends_state(state: &mut DeliveryState<'_>, now: u64) {
+    let expired: Vec<String> = state
+        .pending_sends
+        .iter()
+        .filter(|(_, pending)| {
+            pending.entered_at > 0 && now.saturating_sub(pending.entered_at) >= 4
+        })
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in expired {
+        if let Some(pending) = state.pending_sends.remove(&key) {
+            let kind = if pending.kind == "handoff-prompt" {
+                "handoff-prompt-not-accepted"
+            } else {
+                "agent-message-not-accepted"
+            };
+            crate::control::event(
+                kind,
+                json!({
+                    "pane": key,
+                    "handoff": pending.handoff,
+                    "sendId": pending.token,
+                    "accepted": false,
+                    "reason": "no output after Enter within 4s",
+                }),
+            );
+            emit_opt(
+                state.ui,
+                "toast",
+                &json!({
+                    "level": "warn",
+                    "message": "Message not accepted by the agent (no output after Enter)"
+                }),
+            );
+        }
+    }
 }
 
 fn plain_echo(text: &str) -> String {
@@ -623,14 +778,15 @@ fn plain_echo(text: &str) -> String {
 /// A PTY in canonical mode echoes the paste back even when the child never
 /// reads stdin (`sleep 60`). Echo alone is not a started turn: require output
 /// that goes beyond both the visible body and the raw paste wire.
-fn maybe_accept_pending_send(
-    app: &mut App,
+fn maybe_accept_pending_send_state(
+    state: &mut DeliveryState<'_>,
     key: &str,
     text: &str,
     signal_present: bool,
     working_signal: bool,
+    now: u64,
 ) {
-    let proven = if let Some(pending) = app.pending_sends.get_mut(key) {
+    let proven = if let Some(pending) = state.pending_sends.get_mut(key) {
         if pending.entered_at == 0 {
             false
         } else {
@@ -644,41 +800,57 @@ fn maybe_accept_pending_send(
         false
     };
     if proven {
-        accept_pending_send(app, key, signal_present);
+        accept_pending_send_state(state, key, signal_present, now);
     }
 }
 
-fn accept_pending_send(app: &mut App, key: &str, keep_signal_status: bool) {
-    let Some(pending) = app.pending_sends.remove(key) else {
+fn confirm_handoff_delivery(handoff_name: &str, repo: Option<&Path>, pane_key: &str) {
+    if handoff_name.is_empty() {
+        return;
+    }
+    let found = crate::handoff::find_any(handoff_name)
+        .or_else(|| repo.and_then(|root| crate::handoff::find_in(root, handoff_name)));
+    if let Some(mut record) = found {
+        let _ = crate::handoff::mark_delivered(&mut record, pane_key);
+    }
+}
+
+fn accept_pending_send_state(
+    state: &mut DeliveryState<'_>,
+    key: &str,
+    keep_signal_status: bool,
+    now: u64,
+) {
+    let Some(pending) = state.pending_sends.remove(key) else {
         return;
     };
-    let old = app
+    let old = state
         .panes
         .get(key)
         .map(|meta| meta.status.clone())
         .unwrap_or_default();
     if !keep_signal_status {
-        let was_quota = app
+        let was_quota = state
             .panes
             .get(key)
             .is_some_and(|meta| meta.status == "quota");
         if was_quota {
             // The old quota text stays in the tail and would mark the pane
             // again on the next redraw. Drop it with the wall.
-            app.pane_quota_reported.remove(key);
-            app.pane_tails.remove(key);
+            state.pane_quota_reported.remove(key);
+            state.pane_tails.remove(key);
         }
-        if let Some(meta) = app.panes.get_mut(key) {
+        if let Some(meta) = state.panes.get_mut(key) {
             if !matches!(meta.status.as_str(), "approval" | "failed") {
                 meta.status = "working".into();
                 meta.turn_started = true;
-                meta.last_output_at = crate::control::epoch();
-                meta.updated_at = crate::control::epoch();
+                meta.last_output_at = now;
+                meta.updated_at = now;
             }
         }
     }
-    if let Some(meta) = app.panes.get(key).cloned() {
-        publish_status(app, key, &meta, &old, &meta.status);
+    if let Some(meta) = state.panes.get(key).cloned() {
+        publish_status_state(state, key, &meta, &old, &meta.status);
     }
     let kind = if pending.kind == "handoff-prompt" {
         "handoff-prompt-sent"
@@ -695,8 +867,12 @@ fn accept_pending_send(app: &mut App, key: &str, keep_signal_status: bool) {
             "accepted": true,
         }),
     );
-    emit(
-        &app.ui,
+    if pending.kind == "handoff-prompt" {
+        let repo = state.handoff_repos.get(key).map(PathBuf::as_path);
+        confirm_handoff_delivery(&pending.handoff, repo, key);
+    }
+    emit_opt(
+        state.ui,
         "toast",
         &json!({
             "level": "ok",
@@ -726,56 +902,75 @@ fn signal_status(current: &str, signal: &str, turn_started: bool) -> Option<&'st
     }
 }
 
-/// Readiness, trust, and acceptance are driven by PTY bytes. The fixed timer
-/// remains only as a fallback for TUIs that never draw a composer marker.
-fn process_agent_chunk(
-    app: &mut App,
+fn push_rolling_window(buf: &mut String, text: &str) {
+    buf.push_str(text);
+    if buf.len() > 8192 {
+        let drop_to = buf.len() - 4096;
+        if let Some(index) = buf
+            .char_indices()
+            .find(|(index, _)| *index >= drop_to)
+            .map(|(index, _)| index)
+        {
+            buf.drain(..index);
+        }
+    }
+}
+
+/// Update session id and prompt-readiness tail for every agent pane (including
+/// `--orchestrator` panes so their initial brief prompt settles on time).
+fn record_agent_tail(
+    panes: &mut BTreeMap<String, PaneMeta>,
+    pane_tails: &mut HashMap<String, String>,
     key: &str,
     text: &str,
-    tx: &Sender<Msg>,
-    proxy: &EventLoopProxy<UserEvent>,
-) {
-    let now = crate::control::epoch();
-    {
-        let buffer = app.signal_buf.entry(key.to_string()).or_default();
-        buffer.push_str(text);
-        if buffer.len() > 8192 {
-            let drop_to = buffer.len() - 4096;
-            if let Some(index) = buffer
-                .char_indices()
-                .find(|(index, _)| *index >= drop_to)
-                .map(|(index, _)| index)
-            {
-                buffer.drain(..index);
+) -> (bool, bool) {
+    let mut is_agent = false;
+    let mut session_updated = false;
+    if let Some(meta) = panes.get_mut(key) {
+        is_agent = !meta.agent.trim().is_empty();
+        if is_agent && meta.session_id.is_empty() {
+            if let Some(sid) = crate::agent::extract_session_id(text) {
+                meta.session_id = sid;
+                session_updated = true;
             }
         }
     }
-    let parsed = app
+    if is_agent {
+        push_rolling_window(pane_tails.entry(key.to_string()).or_default(), text);
+    }
+    (is_agent, session_updated)
+}
+
+/// Readiness, trust, and acceptance are driven by PTY bytes. The fixed timer
+/// remains only as a fallback for TUIs that never draw a composer marker.
+fn process_agent_chunk_state(state: &mut DeliveryState<'_>, key: &str, text: &str, now: u64) {
+    push_rolling_window(state.signal_buf.entry(key.to_string()).or_default(), text);
+    let parsed = state
         .signal_buf
         .get(key)
         .and_then(|buffer| crate::control::agent_signal(buffer));
     let fresh_signal = parsed.and_then(|signal| {
-        if app.last_signal.get(key) == Some(&signal.state) {
+        if state.last_signal.get(key) == Some(&signal.state) {
             None
         } else {
             Some(signal.state)
         }
     });
-    if let Some(state) = fresh_signal.clone() {
-        app.last_signal.insert(key.to_string(), state);
+    if let Some(next_state) = fresh_signal.clone() {
+        state.last_signal.insert(key.to_string(), next_state);
     }
     let signal_present = fresh_signal.is_some();
     let working_signal = fresh_signal.as_deref() == Some("working");
     let mut transition = None;
-    if let Some(meta) = app.panes.get_mut(key) {
+    if let Some(meta) = state.panes.get_mut(key) {
         meta.last_output_at = now;
         meta.updated_at = now;
         let old = meta.status.clone();
-        if let Some(state) = fresh_signal {
-            if state == "working" && old != "quota" {
+        if let Some(next_signal) = fresh_signal {
+            if next_signal == "working" && old != "quota" {
                 meta.turn_started = true;
             }
-            if let Some(next) = signal_status(&old, &state, meta.turn_started) {
+            if let Some(next) = signal_status(&old, &next_signal, meta.turn_started) {
                 meta.status = next.to_string();
             }
         } else if old == "stalled" {
@@ -786,11 +981,22 @@ fn process_agent_chunk(
         }
     }
     if let Some((meta, old)) = transition {
-        publish_status(app, key, &meta, &old, &meta.status);
+        publish_status_state(state, key, &meta, &old, &meta.status);
     }
-    maybe_accept_pending_send(app, key, text, signal_present, working_signal);
+    maybe_accept_pending_send_state(state, key, text, signal_present, working_signal, now);
 
-    deliver_pending_prompt(app, key, tx, proxy);
+    deliver_pending_prompt_state(state, key, now);
+}
+
+fn process_agent_chunk(
+    app: &mut App,
+    key: &str,
+    text: &str,
+    tx: &Sender<Msg>,
+    proxy: &EventLoopProxy<UserEvent>,
+) {
+    let mut state = app.delivery(tx, proxy);
+    process_agent_chunk_state(&mut state, key, text, crate::control::epoch());
 }
 
 /// Seconds a pane must look ready before a queued brief is typed.
@@ -805,20 +1011,15 @@ fn prompt_settled(ready_since: u64, now: u64) -> bool {
 /// Types a queued handoff brief once the pane has looked ready for 5 s.
 /// Runs on every output chunk and on the 1 s tick, so an agent that draws
 /// its prompt once and then stays silent still receives the brief.
-fn deliver_pending_prompt(
-    app: &mut App,
-    key: &str,
-    tx: &Sender<Msg>,
-    proxy: &EventLoopProxy<UserEvent>,
-) {
-    if !app.pending_prompts.contains_key(key) {
+fn deliver_pending_prompt_state(state: &mut DeliveryState<'_>, key: &str, now: u64) {
+    if !state.pending_prompts.contains_key(key) {
         return;
     }
-    let tail = app.pane_tails.get(key).cloned().unwrap_or_default();
-    if crate::control::needs_trust_answer(&tail) && !app.prompt_trust_answered.contains(key) {
-        app.prompt_trust_answered.insert(key.to_string());
-        app.prompt_ready_since.remove(key);
-        if let Some(session) = app.ptys.get_mut(key) {
+    let tail = state.pane_tails.get(key).cloned().unwrap_or_default();
+    if crate::control::needs_trust_answer(&tail) && !state.prompt_trust_answered.contains(key) {
+        state.prompt_trust_answered.insert(key.to_string());
+        state.prompt_ready_since.remove(key);
+        if let Some(session) = state.ptys.get_mut(key) {
             use std::io::Write;
             let _ = session.writer.write_all(b"\r");
             let _ = session.writer.flush();
@@ -826,19 +1027,21 @@ fn deliver_pending_prompt(
         return;
     }
     if crate::control::agent_ready(&tail) {
-        let now = crate::control::epoch();
-        let since = *app.prompt_ready_since.entry(key.to_string()).or_insert(now);
+        let since = *state
+            .prompt_ready_since
+            .entry(key.to_string())
+            .or_insert(now);
         // Codex can draw an empty composer before its trust modal and needs
         // a few seconds after the modal closes before it accepts a paste.
         if prompt_settled(since, now) {
-            app.prompt_ready_since.remove(key);
-            if let Some(prompt) = app.pending_prompts.remove(key) {
+            state.prompt_ready_since.remove(key);
+            if let Some(prompt) = state.pending_prompts.remove(key) {
                 let token = send_token();
                 if let Err(err) =
-                    write_agent_input(app, key, &prompt, "handoff-prompt", token, tx, proxy)
+                    write_agent_input_state(state, key, &prompt, "handoff-prompt", token)
                 {
-                    emit(
-                        &app.ui,
+                    emit_opt(
+                        state.ui,
                         "toast",
                         &json!({"level": "error", "message": format!("Prompt not written: {err}")}),
                     );
@@ -846,8 +1049,18 @@ fn deliver_pending_prompt(
             }
         }
     } else {
-        app.prompt_ready_since.remove(key);
+        state.prompt_ready_since.remove(key);
     }
+}
+
+fn deliver_pending_prompt(
+    app: &mut App,
+    key: &str,
+    tx: &Sender<Msg>,
+    proxy: &EventLoopProxy<UserEvent>,
+) {
+    let mut state = app.delivery(tx, proxy);
+    deliver_pending_prompt_state(&mut state, key, crate::control::epoch());
 }
 
 fn attach_reader(
@@ -969,6 +1182,8 @@ fn start_handoff_agent(
         updated_at: now,
     };
     app.panes.insert(key.to_string(), meta.clone());
+    app.handoff_repos
+        .insert(key.to_string(), PathBuf::from(&record.repo));
     if let Ok(text) = std::fs::read_to_string(&record.brief) {
         if text.len() <= 256 * 1024 {
             app.pending_prompts.insert(key.to_string(), text);
@@ -1078,7 +1293,13 @@ fn spawn_handoff_waiting(
     }))
 }
 
-fn log_state(app: &App, key: &str, meta: &PaneMeta, old: &str, new: &str) {
+fn log_state_map(
+    ptys: &HashMap<String, pty::Pty>,
+    key: &str,
+    meta: &PaneMeta,
+    old: &str,
+    new: &str,
+) {
     if old == new {
         return;
     }
@@ -1090,7 +1311,7 @@ fn log_state(app: &App, key: &str, meta: &PaneMeta, old: &str, new: &str) {
         "stalled" => "agent-stalled",
         _ => return,
     };
-    let pane = app.ptys.contains_key(key);
+    let pane = ptys.contains_key(key);
     crate::control::event(
         kind,
         json!({
@@ -1117,6 +1338,10 @@ fn log_state(app: &App, key: &str, meta: &PaneMeta, old: &str, new: &str) {
             who,
         );
     }
+}
+
+fn log_state(app: &App, key: &str, meta: &PaneMeta, old: &str, new: &str) {
+    log_state_map(&app.ptys, key, meta, old, new);
 }
 
 fn ai_memory(app: &App) -> Value {
@@ -1734,7 +1959,11 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
                 .into_iter()
                 .find(|record| record.name == name)
                 .ok_or_else(|| anyhow!("task '{name}' not found"))?;
-            crate::handoff::mark_delivered(&mut record, &pane)?;
+            if as_bool(&args, "queued") {
+                crate::handoff::mark_unconfirmed(&mut record, &pane)?;
+            } else {
+                crate::handoff::mark_delivered(&mut record, &pane)?;
+            }
             Ok(json!({ "ok": true, "name": name, "paneKey": pane }))
         })(),
         "devTask" => (|| {
@@ -2097,16 +2326,8 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
             if let Some(mut session) = app.ptys.remove(&key) {
                 let _ = session.child.kill();
             }
-            app.pane_procs.remove(&key);
             app.panes.remove(&key);
-            app.pane_tails.remove(&key);
-            app.pane_quota_reported.remove(&key);
-            app.pending_prompts.remove(&key);
-            app.pending_sends.remove(&key);
-            app.waiting_handoffs.remove(&key);
-            app.prompt_ready_since.remove(&key);
-            app.signal_buf.remove(&key);
-            app.last_signal.remove(&key);
+            clear_pane_delivery_state(app, &key);
             persist_panes(app);
             Ok(json!({ "ok": true }))
         })(),
@@ -2924,17 +3145,8 @@ fn control_request(
             if let Some(mut session) = app.ptys.remove(&key) {
                 let _ = session.child.kill();
             }
-            app.pane_procs.remove(&key);
             app.panes.remove(&key);
-            app.pane_tails.remove(&key);
-            app.pane_quota_reported.remove(&key);
-            app.pending_prompts.remove(&key);
-            app.prompt_trust_answered.remove(&key);
-            app.pending_sends.remove(&key);
-            app.waiting_handoffs.remove(&key);
-            app.prompt_ready_since.remove(&key);
-            app.signal_buf.remove(&key);
-            app.last_signal.remove(&key);
+            clear_pane_delivery_state(app, &key);
             persist_panes(app);
             emit(&app.ui, "paneClosed", &json!({ "paneKey": key.clone() }));
             Ok(json!({ "paneKey": key }))
@@ -2946,6 +3158,27 @@ fn control_request(
         _ => Err(anyhow!("unknown control command '{cmd}'")),
     })();
     control_reply(result)
+}
+
+fn find_orchestrator_pane(
+    panes: &BTreeMap<String, PaneMeta>,
+    ptys: &HashMap<String, pty::Pty>,
+    worker_key: &str,
+    parent_name: &str,
+) -> Option<String> {
+    if !parent_name.is_empty() {
+        if let Some((key, _)) = panes.iter().find(|(k, m)| {
+            *k != worker_key
+                && ptys.contains_key(*k)
+                && (*k == parent_name || m.handoff == parent_name)
+        }) {
+            return Some(key.clone());
+        }
+    }
+    panes
+        .iter()
+        .find(|(k, m)| *k != worker_key && ptys.contains_key(*k) && m.orchestrator)
+        .map(|(k, _)| k.clone())
 }
 
 fn drain(app: &mut App, rx: &Receiver<Msg>, tx: &Sender<Msg>, proxy: &EventLoopProxy<UserEvent>) {
@@ -3015,26 +3248,8 @@ fn drain(app: &mut App, rx: &Receiver<Msg>, tx: &Sender<Msg>, proxy: &EventLoopP
                 }
             }
             Msg::PromptEnter(key) => {
-                let mut failed = false;
-                if let Some(pending) = app.pending_sends.get_mut(&key) {
-                    if pending.entered_at == 0 {
-                        if let Some(session) = app.ptys.get_mut(&key) {
-                            use std::io::Write;
-                            if session.writer.write_all(b"\r").is_ok()
-                                && session.writer.flush().is_ok()
-                            {
-                                pending.entered_at = crate::control::epoch();
-                            } else {
-                                failed = true;
-                            }
-                        } else {
-                            failed = true;
-                        }
-                    }
-                }
-                if failed {
-                    app.pending_sends.remove(&key);
-                }
+                let mut state = app.delivery(tx, proxy);
+                send_pending_enter_state(&mut state, &key, crate::control::epoch());
             }
             Msg::HandoffReady(key) => {
                 if let Some(record) = app.waiting_handoffs.remove(&key) {
@@ -3046,7 +3261,7 @@ fn drain(app: &mut App, rx: &Receiver<Msg>, tx: &Sender<Msg>, proxy: &EventLoopP
                         let _ = wait.child.wait();
                     }
                     app.pane_procs.remove(&key);
-                    let fresh = std::fs::read(crate::handoff::record_path(&record))
+                    let mut fresh = std::fs::read(crate::handoff::record_path(&record))
                         .ok()
                         .and_then(|bytes| {
                             serde_json::from_slice::<crate::handoff::Handoff>(&bytes).ok()
@@ -3054,6 +3269,7 @@ fn drain(app: &mut App, rx: &Receiver<Msg>, tx: &Sender<Msg>, proxy: &EventLoopP
                         .unwrap_or(record);
                     match start_handoff_agent(app, &fresh, &key, tx, proxy, false) {
                         Ok(_) => {
+                            let _ = crate::handoff::mark_unconfirmed(&mut fresh, &key);
                             if let Some(meta) = app.panes.get(&key) {
                                 emit(&app.ui, "paneState", &meta.json(&key));
                             }
@@ -3128,90 +3344,47 @@ fn drain(app: &mut App, rx: &Receiver<Msg>, tx: &Sender<Msg>, proxy: &EventLoopP
                 for key in waiting {
                     deliver_pending_prompt(app, &key, tx, proxy);
                 }
-                let expired: Vec<String> = app
-                    .pending_sends
-                    .iter()
-                    .filter(|(_, pending)| {
-                        pending.entered_at > 0 && now.saturating_sub(pending.entered_at) >= 4
-                    })
-                    .map(|(key, _)| key.clone())
-                    .collect();
-                for key in expired {
-                    if let Some(pending) = app.pending_sends.remove(&key) {
-                        let kind = if pending.kind == "handoff-prompt" {
-                            "handoff-prompt-not-accepted"
-                        } else {
-                            "agent-message-not-accepted"
-                        };
-                        crate::control::event(
-                            kind,
-                            json!({
-                                "pane": key,
-                                "handoff": pending.handoff,
-                                "sendId": pending.token,
-                                "accepted": false,
-                                "reason": "no output after Enter within 4s",
-                            }),
-                        );
-                        emit(
-                            &app.ui,
-                            "toast",
-                            &json!({
-                                "level": "warn",
-                                "message": "Message not accepted by the agent (no output after Enter)"
-                            }),
-                        );
-                    }
-                }
+                let mut state = app.delivery(tx, proxy);
+                expire_pending_sends_state(&mut state, now);
                 if !app.pending_sends.is_empty() || !app.waiting_handoffs.is_empty() {
                     persist_panes(app);
                 }
             }
             Msg::PtyData { key, data } => {
-                if !app.pane_quota_reported.contains(&key) {
-                    let is_agent = app
+                let text_data = String::from_utf8_lossy(&data).into_owned();
+                let (is_agent, session_updated) =
+                    record_agent_tail(&mut app.panes, &mut app.pane_tails, &key, &text_data);
+                if session_updated {
+                    persist_panes(app);
+                }
+                if is_agent {
+                    let watch_quota = app
                         .panes
                         .get(&key)
-                        .map(|m| !m.agent.trim().is_empty() && !m.orchestrator)
-                        .unwrap_or(false);
-                    if is_agent {
-                        let text_data = String::from_utf8_lossy(&data).into_owned();
-                        let needs_id = app
-                            .panes
+                        .map(|m| !m.orchestrator)
+                        .unwrap_or(false)
+                        && !app.pane_quota_reported.contains(&key);
+                    if watch_quota {
+                        if let Some(ex) = app
+                            .pane_tails
                             .get(&key)
-                            .map(|m| m.session_id.is_empty() && !m.agent.trim().is_empty())
-                            .unwrap_or(false);
-                        if needs_id {
-                            if let Some(sid) = crate::agent::extract_session_id(&text_data) {
-                                if let Some(meta) = app.panes.get_mut(&key) {
-                                    meta.session_id = sid;
-                                }
-                                persist_panes(app);
-                            }
-                        }
-                        let tail = app.pane_tails.entry(key.clone()).or_default();
-                        tail.push_str(&text_data);
-                        if tail.len() > 8192 {
-                            let drop_to = tail.len() - 4096;
-                            if let Some(idx) = tail
-                                .char_indices()
-                                .find(|(i, _)| *i >= drop_to)
-                                .map(|(i, _)| i)
-                            {
-                                tail.drain(..idx);
-                            }
-                        }
-                        if let Some(ex) = crate::usage::detect_exhaustion(tail) {
+                            .and_then(|tail| crate::usage::detect_exhaustion(tail))
+                        {
+                            let excerpt: String = app
+                                .pane_tails
+                                .get(&key)
+                                .map(|tail| {
+                                    tail.lines()
+                                        .rev()
+                                        .find(|l| !l.trim().is_empty())
+                                        .unwrap_or("")
+                                        .trim()
+                                        .chars()
+                                        .take(300)
+                                        .collect()
+                                })
+                                .unwrap_or_default();
                             app.pane_quota_reported.insert(key.clone());
-                            let excerpt: String = tail
-                                .lines()
-                                .rev()
-                                .find(|l| !l.trim().is_empty())
-                                .unwrap_or("")
-                                .trim()
-                                .chars()
-                                .take(300)
-                                .collect();
                             let (handoff_name, agent_name, parent_name, cwd_name, label_name) =
                                 match app.panes.get_mut(&key) {
                                     Some(meta) => {
@@ -3279,17 +3452,8 @@ fn drain(app: &mut App, rx: &Receiver<Msg>, tx: &Sender<Msg>, proxy: &EventLoopP
                                     )
                                 }),
                             );
-                            let orch_key = app
-                                .panes
-                                .iter()
-                                .find(|(k, m)| {
-                                    *k != &key
-                                        && app.ptys.contains_key(*k)
-                                        && ((!parent_name.is_empty()
-                                            && (*k == &parent_name || m.handoff == parent_name))
-                                            || m.orchestrator)
-                                })
-                                .map(|(k, _)| k.clone());
+                            let orch_key =
+                                find_orchestrator_pane(&app.panes, &app.ptys, &key, &parent_name);
                             if let Some(ok_key) = orch_key {
                                 if let Some(orch_pty) = app.ptys.get_mut(&ok_key) {
                                     use std::io::Write;
@@ -3330,14 +3494,6 @@ fn drain(app: &mut App, rx: &Receiver<Msg>, tx: &Sender<Msg>, proxy: &EventLoopP
                             }
                         }
                     }
-                }
-                let is_agent = app
-                    .panes
-                    .get(&key)
-                    .map(|meta| !meta.agent.trim().is_empty())
-                    .unwrap_or(false);
-                if is_agent {
-                    let text_data = String::from_utf8_lossy(&data).into_owned();
                     process_agent_chunk(app, &key, &text_data, tx, proxy);
                 }
                 chunks.entry(key).or_default().extend_from_slice(&data);
@@ -3377,15 +3533,7 @@ fn drain(app: &mut App, rx: &Receiver<Msg>, tx: &Sender<Msg>, proxy: &EventLoopP
                 }
             }
         }
-        app.pane_procs.remove(&key);
-        app.pane_tails.remove(&key);
-        app.pane_quota_reported.remove(&key);
-        app.pending_prompts.remove(&key);
-        app.pending_sends.remove(&key);
-        app.waiting_handoffs.remove(&key);
-        app.prompt_ready_since.remove(&key);
-        app.signal_buf.remove(&key);
-        app.last_signal.remove(&key);
+        clear_pane_delivery_state(app, &key);
         let old = app
             .panes
             .get(&key)
@@ -3561,6 +3709,7 @@ pub fn run() -> Result<()> {
         pane_tails: HashMap::new(),
         pane_quota_reported: HashSet::new(),
         pending_prompts: HashMap::new(),
+        handoff_repos: HashMap::new(),
         prompt_trust_answered: HashSet::new(),
         prompt_ready_since: HashMap::new(),
         pending_sends: HashMap::new(),
@@ -3641,7 +3790,472 @@ pub fn run() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PROMPT_SETTLE_SECS, prompt_settled, signal_status};
+    use super::{
+        DeliveryState, PROMPT_SETTLE_SECS, PaneMeta, PendingSend, deliver_pending_prompt_state,
+        expire_pending_sends_state, find_orchestrator_pane, process_agent_chunk_state,
+        prompt_settled, record_agent_tail, send_pending_enter_state, signal_status,
+    };
+    use std::collections::{BTreeMap, HashMap, HashSet};
+    use std::path::PathBuf;
+
+    fn init_git_repo(dir: &std::path::Path) {
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?}: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        std::fs::write(dir.join("README.md"), "hello\n").unwrap();
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.email=t@e",
+            "-c",
+            "user.name=T",
+            "commit",
+            "-qm",
+            "init",
+        ]);
+    }
+
+    fn event_rows() -> Vec<serde_json::Value> {
+        std::fs::read_to_string(crate::control::events_path())
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
+    #[test]
+    fn handoff_delivered_waits_until_brief_is_sent_and_accepted() {
+        let _env = crate::control::test_env_lock();
+        let base = crate::control::TestDir::new("omnix-gui-delivered");
+        let home = base.join("home");
+        let run_dir = base.join("run");
+        let repo = base.join("repo");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+
+        let prev_home = std::env::var_os("OMNIX_HOME");
+        let prev_run = std::env::var_os("OMNIX_RUN_DIR");
+        unsafe {
+            std::env::set_var("OMNIX_HOME", &home);
+            std::env::set_var("OMNIX_RUN_DIR", &run_dir);
+        }
+
+        let (mut record, rec_path) = crate::handoff::create_with(
+            &repo,
+            crate::handoff::CreateOptions {
+                name: "kirim".into(),
+                agent: "codex".into(),
+                prompt: "line one\nline two".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        crate::handoff::remember(&rec_path).unwrap();
+        let pane_key = crate::handoff::record_spawned(
+            &mut record,
+            &serde_json::json!({ "paneKey": "ho:kirim", "pid": 42 }),
+        )
+        .unwrap();
+        assert_eq!(pane_key, "ho:kirim");
+        assert_eq!(record.outcome, "unconfirmed");
+        assert!(
+            !event_rows()
+                .iter()
+                .any(|r| r["kind"] == "handoff-delivered"),
+            "spawning the pane must not log handoff-delivered prematurely"
+        );
+
+        let mock_py = base.join("mock_agent.py");
+        std::fs::write(
+            &mock_py,
+            r#"import os, select, sys, termios, tty
+fd = sys.stdin.fileno()
+old = termios.tcgetattr(fd)
+tty.setraw(fd)
+try:
+    os.write(1, b"> Ask Codex to do anything\r\n")
+    buf = b""
+    pasted = False
+    while True:
+        r, _, _ = select.select([fd], [], [], 5.0)
+        if not r:
+            break
+        chunk = os.read(fd, 8192)
+        if not chunk:
+            break
+        buf += chunk
+        if not pasted and b"\x1b[200~" in buf and b"\x1b[201~" in buf:
+            pasted = True
+            buf = buf.split(b"\x1b[201~", 1)[1]
+        if pasted and b"\r" in buf:
+            os.write(1, b"\x1b]7501;state=working:app=codex\x1b\\ACCEPTED_TURN\r\n")
+            break
+    import time
+    time.sleep(0.3)
+finally:
+    termios.tcsetattr(fd, termios.TCSADRAIN, old)
+"#,
+        )
+        .unwrap();
+        let spawned = crate::pty::spawn_program(
+            "python3",
+            &[mock_py.to_str().unwrap()],
+            PathBuf::from(&record.worktree).as_path(),
+        )
+        .unwrap();
+        let mut reader = spawned.reader;
+        let mut buf = [0u8; 4096];
+        let mut ready_out = String::new();
+        for _ in 0..40 {
+            if let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                ready_out.push_str(&String::from_utf8_lossy(&buf[..n]));
+                if ready_out.contains("Ask Codex to do anything") {
+                    break;
+                }
+            }
+        }
+        assert!(
+            ready_out.contains("Ask Codex to do anything"),
+            "{ready_out:?}"
+        );
+
+        let mut ptys = HashMap::from([(pane_key.clone(), spawned.pty)]);
+        let mut panes = BTreeMap::from([(
+            pane_key.clone(),
+            PaneMeta {
+                label: "kirim".into(),
+                title: "kirim".into(),
+                cwd: record.worktree.clone(),
+                agent: "codex".into(),
+                handoff: "kirim".into(),
+                status: "working".into(),
+                started_at: 1000,
+                updated_at: 1000,
+                ..Default::default()
+            },
+        )]);
+        let mut pane_tails = HashMap::new();
+        let mut pane_quota_reported = HashSet::new();
+        let mut pending_prompts = HashMap::from([(
+            pane_key.clone(),
+            std::fs::read_to_string(&record.brief).unwrap(),
+        )]);
+        let mut handoff_repos = HashMap::from([(pane_key.clone(), repo.clone())]);
+        let mut prompt_trust_answered = HashSet::new();
+        let mut prompt_ready_since = HashMap::new();
+        let mut pending_sends: HashMap<String, PendingSend> = HashMap::new();
+        let mut signal_buf = HashMap::new();
+        let mut last_signal = HashMap::new();
+
+        {
+            let mut state = DeliveryState {
+                ptys: &mut ptys,
+                panes: &mut panes,
+                pane_tails: &mut pane_tails,
+                pane_quota_reported: &mut pane_quota_reported,
+                pending_prompts: &mut pending_prompts,
+                handoff_repos: &mut handoff_repos,
+                prompt_trust_answered: &mut prompt_trust_answered,
+                prompt_ready_since: &mut prompt_ready_since,
+                pending_sends: &mut pending_sends,
+                signal_buf: &mut signal_buf,
+                last_signal: &mut last_signal,
+                ui: None,
+                scheduler: None,
+            };
+
+            state
+                .pane_tails
+                .entry(pane_key.clone())
+                .or_default()
+                .push_str(&ready_out);
+            process_agent_chunk_state(&mut state, &pane_key, &ready_out, 1000);
+            deliver_pending_prompt_state(&mut state, &pane_key, 1004);
+            assert!(
+                state.pending_prompts.contains_key(&pane_key),
+                "brief must wait for the 5s settle window"
+            );
+            assert!(
+                !event_rows()
+                    .iter()
+                    .any(|r| r["kind"] == "handoff-delivered"),
+                "before paste, handoff-delivered must not exist"
+            );
+
+            deliver_pending_prompt_state(&mut state, &pane_key, 1005);
+            assert!(!state.pending_prompts.contains_key(&pane_key));
+            assert!(
+                state.pending_sends.contains_key(&pane_key),
+                "paste written; waiting for Enter and output"
+            );
+            assert!(
+                !event_rows()
+                    .iter()
+                    .any(|r| r["kind"] == "handoff-delivered"),
+                "paste alone before Enter/acceptance must not emit handoff-delivered"
+            );
+
+            assert!(send_pending_enter_state(&mut state, &pane_key, 1006));
+            assert!(
+                !event_rows()
+                    .iter()
+                    .any(|r| r["kind"] == "handoff-delivered"),
+                "Enter alone before agent acceptance must not emit handoff-delivered"
+            );
+
+            let mut output = String::new();
+            for _ in 0..40 {
+                if let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    output.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    if output.contains("ACCEPTED_TURN") {
+                        break;
+                    }
+                }
+            }
+            assert!(
+                output.contains("ACCEPTED_TURN"),
+                "pty output was {output:?}"
+            );
+            process_agent_chunk_state(&mut state, &pane_key, &output, 1007);
+        }
+
+        if let Some(mut pty) = ptys.remove(&pane_key) {
+            let _ = pty.child.kill();
+            let _ = pty.child.wait();
+        }
+        let rows = event_rows();
+        let delivered: Vec<_> = rows
+            .iter()
+            .filter(|r| r["kind"] == "handoff-delivered" && r["name"] == "kirim")
+            .collect();
+        assert_eq!(delivered.len(), 1, "events were {rows:?}");
+        assert_eq!(delivered[0]["pane"], "ho:kirim");
+        let saved = crate::handoff::find_any("kirim").unwrap();
+        assert_eq!(saved.outcome, "handed-to-terminal");
+
+        match prev_home {
+            Some(v) => unsafe { std::env::set_var("OMNIX_HOME", v) },
+            None => unsafe { std::env::remove_var("OMNIX_HOME") },
+        }
+        match prev_run {
+            Some(v) => unsafe { std::env::set_var("OMNIX_RUN_DIR", v) },
+            None => unsafe { std::env::remove_var("OMNIX_RUN_DIR") },
+        }
+    }
+
+    #[test]
+    fn unaccepted_handoff_brief_never_logs_handoff_delivered() {
+        let _env = crate::control::test_env_lock();
+        let base = crate::control::TestDir::new("omnix-gui-not-delivered");
+        let home = base.join("home");
+        let run_dir = base.join("run");
+        let repo = base.join("repo");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+
+        let prev_home = std::env::var_os("OMNIX_HOME");
+        let prev_run = std::env::var_os("OMNIX_RUN_DIR");
+        unsafe {
+            std::env::set_var("OMNIX_HOME", &home);
+            std::env::set_var("OMNIX_RUN_DIR", &run_dir);
+        }
+
+        let (mut record, rec_path) = crate::handoff::create_with(
+            &repo,
+            crate::handoff::CreateOptions {
+                name: "diam".into(),
+                agent: "codex".into(),
+                prompt: "line one\nline two".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        crate::handoff::remember(&rec_path).unwrap();
+        let pane_key = crate::handoff::record_spawned(
+            &mut record,
+            &serde_json::json!({ "paneKey": "ho:diam", "pid": 43 }),
+        )
+        .unwrap();
+
+        let spawned =
+            crate::pty::spawn_command("sleep 60", PathBuf::from(&record.worktree).as_path())
+                .unwrap();
+        let mut ptys = HashMap::from([(pane_key.clone(), spawned.pty)]);
+        let mut panes = BTreeMap::from([(
+            pane_key.clone(),
+            PaneMeta {
+                label: "diam".into(),
+                title: "diam".into(),
+                cwd: record.worktree.clone(),
+                agent: "codex".into(),
+                handoff: "diam".into(),
+                status: "working".into(),
+                started_at: 2000,
+                updated_at: 2000,
+                ..Default::default()
+            },
+        )]);
+        let mut pane_tails =
+            HashMap::from([(pane_key.clone(), "> Ask Codex to do anything\n".to_string())]);
+        let mut pane_quota_reported = HashSet::new();
+        let mut pending_prompts = HashMap::from([(
+            pane_key.clone(),
+            std::fs::read_to_string(&record.brief).unwrap(),
+        )]);
+        let mut handoff_repos = HashMap::from([(pane_key.clone(), repo.clone())]);
+        let mut prompt_trust_answered = HashSet::new();
+        let mut prompt_ready_since = HashMap::new();
+        let mut pending_sends: HashMap<String, PendingSend> = HashMap::new();
+        let mut signal_buf = HashMap::new();
+        let mut last_signal = HashMap::new();
+
+        {
+            let mut state = DeliveryState {
+                ptys: &mut ptys,
+                panes: &mut panes,
+                pane_tails: &mut pane_tails,
+                pane_quota_reported: &mut pane_quota_reported,
+                pending_prompts: &mut pending_prompts,
+                handoff_repos: &mut handoff_repos,
+                prompt_trust_answered: &mut prompt_trust_answered,
+                prompt_ready_since: &mut prompt_ready_since,
+                pending_sends: &mut pending_sends,
+                signal_buf: &mut signal_buf,
+                last_signal: &mut last_signal,
+                ui: None,
+                scheduler: None,
+            };
+            deliver_pending_prompt_state(&mut state, &pane_key, 2000);
+            deliver_pending_prompt_state(&mut state, &pane_key, 2005);
+            assert!(send_pending_enter_state(&mut state, &pane_key, 2006));
+            expire_pending_sends_state(&mut state, 2010);
+        }
+
+        if let Some(mut pty) = ptys.remove(&pane_key) {
+            let _ = pty.child.kill();
+            let _ = pty.child.wait();
+        }
+        let rows = event_rows();
+        assert!(
+            !rows.iter().any(|r| r["kind"] == "handoff-delivered"),
+            "an unaccepted brief must never log handoff-delivered: {rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r["kind"] == "handoff-prompt-not-accepted" && r["handoff"] == "diam"),
+            "timeout must record handoff-prompt-not-accepted: {rows:?}"
+        );
+        let saved = crate::handoff::find_any("diam").unwrap();
+        assert_eq!(saved.outcome, "unconfirmed");
+
+        match prev_home {
+            Some(v) => unsafe { std::env::set_var("OMNIX_HOME", v) },
+            None => unsafe { std::env::remove_var("OMNIX_HOME") },
+        }
+        match prev_run {
+            Some(v) => unsafe { std::env::set_var("OMNIX_RUN_DIR", v) },
+            None => unsafe { std::env::remove_var("OMNIX_RUN_DIR") },
+        }
+    }
+
+    #[test]
+    fn find_orchestrator_pane_prefers_named_parent() {
+        let dummy = || crate::pty::spawn_command("sleep 60", std::path::Path::new("/tmp")).unwrap();
+        let mut s1 = dummy();
+        let mut s2 = dummy();
+        let mut s3 = dummy();
+        let mut ptys = HashMap::from([
+            ("ho:aaa-other".into(), s1.pty),
+            ("ho:boss".into(), s2.pty),
+            ("ho:worker".into(), s3.pty),
+        ]);
+        let panes = BTreeMap::from([
+            (
+                "ho:aaa-other".into(),
+                PaneMeta {
+                    handoff: "aaa-other".into(),
+                    orchestrator: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "ho:boss".into(),
+                PaneMeta {
+                    handoff: "boss".into(),
+                    orchestrator: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "ho:worker".into(),
+                PaneMeta {
+                    handoff: "worker".into(),
+                    parent: "boss".into(),
+                    ..Default::default()
+                },
+            ),
+        ]);
+        assert_eq!(
+            find_orchestrator_pane(&panes, &ptys, "ho:worker", "boss").as_deref(),
+            Some("ho:boss")
+        );
+        assert_eq!(
+            find_orchestrator_pane(&panes, &ptys, "ho:worker", "").as_deref(),
+            Some("ho:aaa-other")
+        );
+        for (_, mut p) in ptys.drain() {
+            let _ = p.child.kill();
+            let _ = p.child.wait();
+        }
+        let _ = (&mut s1.reader, &mut s2.reader, &mut s3.reader);
+    }
+
+    #[test]
+    fn orchestrator_pane_records_prompt_tail_and_session_id() {
+        let mut panes = BTreeMap::from([(
+            "ho:orch".into(),
+            PaneMeta {
+                agent: "claude".into(),
+                handoff: "orch".into(),
+                orchestrator: true,
+                ..Default::default()
+            },
+        )]);
+        let mut tails = HashMap::new();
+        let (is_agent, updated) = record_agent_tail(
+            &mut panes,
+            &mut tails,
+            "ho:orch",
+            "session id: abc-123\n\x1b]7501;state=idle\x07\n> ? for shortcuts\n",
+        );
+        assert!(is_agent);
+        assert!(updated);
+        assert_eq!(panes["ho:orch"].session_id, "abc-123");
+        assert!(crate::control::agent_ready(
+            tails.get("ho:orch").map(String::as_str).unwrap_or("")
+        ));
+    }
 
     #[test]
     fn a_ready_pane_settles_on_the_clock_without_new_output() {

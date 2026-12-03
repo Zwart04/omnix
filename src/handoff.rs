@@ -519,6 +519,7 @@ fn brief_body(
     mode: &str,
     paths: &[String],
     role: Option<&str>,
+    orchestrator: bool,
     prompt: &str,
 ) -> String {
     let mut body = format!(
@@ -526,6 +527,9 @@ fn brief_body(
         repo.display(),
         crate::control::local_time(now()),
     );
+    if orchestrator {
+        body.push_str("- Role: orchestrator\n");
+    }
     if let Some(parent) = parent {
         body.push_str(&format!("- Parent: {parent}\n"));
     }
@@ -539,6 +543,20 @@ fn brief_body(
     }
     body.push_str("\n## Task\n\n");
     body.push_str(prompt.trim());
+    if orchestrator {
+        body.push_str(&format!(
+            "\n\n## Orchestrator\n\n\
+Split work across workers in separate worktrees instead of doing everything in one checkout:\n\n\
+```sh\n\
+omnix handoff <worker> --repo {} --parent {name} --agent <agent> --prompt \"...\" --run\n\
+omnix agent status\n\
+omnix agent wait <worker> --until turn-done,needs-approval,exited,quota\n\
+omnix agent send <worker> --text \"...\"\n\
+```\n\n\
+If `agent wait` exits with code 75 (quota exhausted), check `omnix events --kind agent-quota-exhausted` and reassign remaining work. Keep the main checkout untouched.\n",
+            crate::agent::shell_quote(&repo.to_string_lossy()),
+        ));
+    }
     body.push_str(
         "\n\n## Report back\n\n\
 When the work is done or you are blocked, write a short report and run:\n\n\
@@ -652,9 +670,9 @@ pub fn create_with(root: &Path, options: CreateOptions) -> Result<(Handoff, Path
             } else {
                 std::env::current_dir()?.join(path)
             };
-            PathBuf::from(git(&path, &["rev-parse", "--show-toplevel"])?)
+            main_repo(&path)?
         }
-        None => PathBuf::from(git(root, &["rev-parse", "--show-toplevel"])?),
+        None => main_repo(root)?,
     };
     if !repo.is_dir() {
         bail!("repo not found: {}", repo.display());
@@ -798,6 +816,7 @@ pub fn create_with(root: &Path, options: CreateOptions) -> Result<(Handoff, Path
         mode.as_deref().unwrap_or("default"),
         &options.paths,
         role.as_deref(),
+        options.orchestrator,
         &prompt,
     );
     atomic_write(&brief, body.as_bytes())?;
@@ -903,16 +922,55 @@ pub fn create(
     )
 }
 
-pub fn mark_delivered(record: &mut Handoff, pane_key: &str) -> Result<()> {
-    record.outcome = "handed-to-terminal".into();
-    record.receipt.detail = format!("prompt queued to pane {pane_key}");
+/// Mark a handoff as opened in a GUI pane while the brief is still queued
+/// inside the app waiting for the target agent prompt to settle. Does not
+/// record `handoff-delivered`.
+pub fn mark_unconfirmed(record: &mut Handoff, pane_key: &str) -> Result<()> {
+    record.outcome = "unconfirmed".into();
+    record.receipt.detail = format!("pane {pane_key} opened; waiting to deliver brief");
     record.pane_key = Some(pane_key.to_string());
+    record.queued_reason = None;
     record.updated_at = now();
     write_record(record)?;
-    crate::control::event(
-        "handoff-delivered",
-        serde_json::json!({ "name": record.name, "pane": pane_key }),
-    );
+    Ok(())
+}
+
+/// Update a handoff record right after `spawnHandoff` opens a GUI pane.
+/// Delivery is recorded later when the pane actually receives and accepts the brief.
+pub fn record_spawned(record: &mut Handoff, reply: &serde_json::Value) -> Result<String> {
+    let pane = reply
+        .get("paneKey")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("?")
+        .to_string();
+    if reply.get("waiting").and_then(serde_json::Value::as_bool) == Some(true) {
+        let reason = reply
+            .get("reason")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("queued");
+        record.pane_key = Some(pane.clone());
+        mark_queued(record, reason)?;
+    } else {
+        mark_unconfirmed(record, &pane)?;
+    }
+    Ok(pane)
+}
+
+pub fn mark_delivered(record: &mut Handoff, pane_key: &str) -> Result<()> {
+    let already_delivered =
+        record.outcome == "handed-to-terminal" && record.pane_key.as_deref() == Some(pane_key);
+    record.outcome = "handed-to-terminal".into();
+    record.receipt.detail = format!("brief delivered to pane {pane_key}");
+    record.pane_key = Some(pane_key.to_string());
+    record.queued_reason = None;
+    record.updated_at = now();
+    write_record(record)?;
+    if !already_delivered {
+        crate::control::event(
+            "handoff-delivered",
+            serde_json::json!({ "name": record.name, "pane": pane_key }),
+        );
+    }
     Ok(())
 }
 
@@ -2391,6 +2449,31 @@ mod tests {
         let saved: Handoff =
             serde_json::from_slice(&fs::read(record_path(&record)).unwrap()).unwrap();
         assert!(saved.orchestrator, "flag must survive the record file");
+        let brief = fs::read_to_string(&record.brief).unwrap();
+        assert!(brief.contains("- Role: orchestrator"));
+        assert!(brief.contains("## Orchestrator"));
+        assert!(brief.contains("--parent boss"));
+
+        // A worker created from inside the orchestrator's worktree still
+        // belongs to the main repository rather than nesting inside `.omnix/worktrees/boss`.
+        let (worker, _) = create_with(
+            &dir,
+            CreateOptions {
+                name: "sub-worker".into(),
+                agent: "codex".into(),
+                prompt: "subtask".into(),
+                repo: Some(PathBuf::from(&record.worktree)),
+                parent: Some("boss".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(PathBuf::from(&worker.repo), canonical_path(&dir));
+        assert!(
+            PathBuf::from(&worker.worktree).starts_with(canonical_path(&dir).join(".omnix")),
+            "worker worktree must live in main repo, got {}",
+            worker.worktree
+        );
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -2441,6 +2524,27 @@ mod tests {
             "{}",
             record.receipt.detail
         );
+        mark_unconfirmed(&mut record, "ho:rcpt").unwrap();
+        assert_eq!(record.outcome, "unconfirmed");
+        assert!(!record.receipt.detail.contains("dry run"));
+        let events = crate::control::events_path();
+        let delivered_before = fs::read_to_string(&events)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains("handoff-delivered"))
+            .count();
+        assert_eq!(
+            delivered_before, 0,
+            "mark_unconfirmed must not emit handoff-delivered"
+        );
+        mark_delivered(&mut record, "ho:rcpt").unwrap();
+        assert_eq!(record.outcome, "handed-to-terminal");
+        let delivered_after = fs::read_to_string(&events)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains("handoff-delivered"))
+            .count();
+        assert_eq!(delivered_after, 1);
         fs::remove_dir_all(&dir).ok();
     }
 
