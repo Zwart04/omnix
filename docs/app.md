@@ -808,5 +808,9 @@ membuka jendela.
 - Panel Docs hanya menampilkan tutorial statis, belum dokumentasi kontekstual.
 - Client CDP penuh untuk `click/fill/snapshot` belum ada; kontrak harness ada di
   `harness/`.
+- `omp` menyalakan daemon `omp __omp_worker_daemon` milik pengguna sendiri secara
+  terpisah saat agent `omp` dijalankan; Omnix sengaja membiarkannya tetap hidup
+  sesudah Omnix ditutup agar sesi `omp` lain di luar Omnix tidak terputus dan
+  tidak muncul daemon ganda.
 - Hanya jalur build dan paket Linux yang diuji di mesin ini. Windows dan macOS
   belum dijalankan.

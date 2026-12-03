@@ -58,9 +58,9 @@ Notable changes to Omnix. Release notes for every tag are also on the
   last snapshot kept reporting 100% used (with no reset time) long after the
   window reset, and `usage --check` / handoff quota gates treated Codex as
   exhausted. A window whose reset time has passed now reads as 0% used.
-- **`omnix plugin search` explains a missing catalog.** The public catalog
-  repository (`Zwart04/omnix-plugins`) is not published yet, so search showed
-  a raw `status code 404`. It now says the catalog is not published and points
+- **`omnix plugin search` explains a missing catalog.** When the configured
+  catalog URL returns 404, `omnix plugin search` previously showed a raw
+  `ureq` status error. A 404 now says the catalog is not published and points
   at `omnix plugin install <path>` and `OMNIX_PLUGIN_CATALOG`.
 - **Login profiles show their agent's icon.** `Codex · Akun 2` and the other
   profile entries in the `+` menu, tabs, and sidebar drew a letter placeholder
@@ -85,6 +85,29 @@ Notable changes to Omnix. Release notes for every tag are also on the
   `working`/`done` stays `quota` until the user sends a new prompt; accepting
   that prompt clears the stale quota text so the pane returns to `working`.
   The sidebar and popup no longer flip every few seconds.
+- **`handoff-delivered` waits until the brief is actually accepted.**
+  Spawning a handoff pane previously wrote the `handoff-delivered` event as
+  soon as the pane opened. Handoffs now stay `unconfirmed` (or `queued` when
+  delayed) until the initial brief finishes sending and the agent produces new
+  output past the echo, emitting `handoff-delivered` once at acceptance.
+- **`--orchestrator` delegation works end to end from inside a worktree.**
+  `--orchestrator` panes now accumulate their prompt-readiness tail instead of
+  being skipped by the quota guard (so their brief delivers after 5 s instead of
+  stalling until the 60 s fallback). Creating child handoffs from inside an
+  orchestrator's linked worktree (or without `--repo` inside a git checkout) now
+  resolves to the main repository instead of nesting worktrees, excludes plain
+  shells, orchestrators, and read-only panes from `--max-parallel`, includes
+  orchestrator delegation notes in the brief, and routes quota-exhaustion
+  notifications to the named `--parent` orchestrator first.
+- **Open dialogs block the top-bar Command button.** Removing `z-index: 90` from
+  `#tabstrip` and raising only `.win-controls` lets modal and palette
+  backdrops cover `#strip-command`, and `paletteOpen()` ignores open requests
+  while a dialog is visible.
+
+Known behaviour: `omp __omp_worker_daemon` stays alive after Omnix exits
+because `omp` spawns one shared detached per-user daemon across sessions;
+leaving it running avoids cutting off external `omp` sessions or spawning
+duplicate daemons.
 
 ## [0.9.4] - 2026-11-28
 
