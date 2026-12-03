@@ -1168,9 +1168,6 @@ button.tag:hover {
   padding: 0;
   background: var(--bg-side);
   border-bottom: 1px solid var(--line-soft);
-  /* Keep the custom window controls clickable while a modal is open; the
-     backdrop still covers the workspace below the title bar. */
-  z-index: 90;
 }
 
 .strip-tabs {
@@ -1291,8 +1288,11 @@ button.tag:hover {
 
 .strip-new:hover { border-color: var(--line); background: var(--surface); color: var(--text); }
 
-/* Native window controls, far right of the bar. */
+/* Native window controls, far right of the bar. Keep only them above
+   open modal backdrops so titlebar actions like Command stay covered. */
 .win-controls {
+  position: relative;
+  z-index: 92;
   display: flex;
   align-items: center;
   flex: none;
@@ -1324,7 +1324,7 @@ button.tag:hover {
   position: absolute;
   top: calc(var(--strip-h) - 2px);
   right: var(--s2);
-  z-index: 20;
+  z-index: 78;
   display: flex;
   flex-direction: column;
   min-width: 180px;
@@ -4368,7 +4368,7 @@ button.tag:hover {
 #resize-edges {
   position: fixed;
   inset: 0;
-  z-index: 90;
+  z-index: 95;
   pointer-events: none;
 }
 

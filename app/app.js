@@ -650,6 +650,7 @@
         tab.settleTimer = 0;
       }
       tab.handoffSend = null;
+      tab.onHandoffSent = null;
       var group = tab.group;
       if (group) {
         group.panes = group.panes.filter(function (p) { return p !== tab; });
@@ -1074,6 +1075,7 @@
       exited: false,
       handoffBrief: opts.handoffBrief || null,
       handoffPrompt: opts.handoffPrompt || null,
+      onHandoffSent: opts.onHandoffSent || null,
       handoffPending: false,
       handoff: opts.handoff || null,
       parent: opts.parent || null,
@@ -1275,7 +1277,9 @@
       clearTimeout(fallback);
       tab.handoffSend = null;
       var text = tab.handoffPrompt;
+      var onSent = tab.onHandoffSent;
       tab.handoffPrompt = null;
+      tab.onHandoffSent = null;
       var paste = '\x1b[200~' + text + '\x1b[201~';
       call('ptyWrite', { paneKey: tab.paneKey, data: paste }, { quiet: true })
         .then(function () {
@@ -1286,7 +1290,10 @@
              treats Enter as "submit" instead of part of the paste. */
           setTimeout(function () {
             if (tab.closed || tab.exited) return;
-            call('ptyWrite', { paneKey: tab.paneKey, data: '\r' }, { quiet: true });
+            call('ptyWrite', { paneKey: tab.paneKey, data: '\r' }, { quiet: true })
+              .then(function () {
+                if (typeof onSent === 'function') onSent();
+              });
           }, 1200);
         });
     }
@@ -2885,6 +2892,13 @@
 
   function openDevTaskRecord(record, brief) {
     if (!record) return null;
+    var deliver = function (queued) {
+      return rpc('devTaskDelivered', {
+        name: record.name,
+        paneKey: 'dev:' + record.name,
+        queued: !!queued
+      }, 15000).then(function () { return loadDev(); }, function () { return null; });
+    };
     var tab = createTerminal({
       paneKey: 'dev:' + record.name,
       agent: record.agent,
@@ -2892,11 +2906,11 @@
       title: record.name,
       handoff: record.name,
       handoffBrief: record.name,
-      handoffPrompt: brief || ''
+      handoffPrompt: brief || '',
+      onHandoffSent: brief ? function () { return deliver(false); } : null
     });
     if (tab && tab.paneKey) {
-      rpc('devTaskDelivered', { name: record.name, paneKey: tab.paneKey }, 15000)
-        .then(function () { return loadDev(); }, function () { return null; });
+      deliver(!!brief);
     }
     return tab;
   }
@@ -6465,12 +6479,28 @@
     });
   }
 
+  var MODAL_IDS = [
+    'agent-send-modal', 'gc-modal', 'handoff-modal', 'fallback-modal',
+    'confirm-modal', 'project-modal', 'team-modal', 'cmd-modal',
+    'usage-modal', 'memory-modal', 'plugin-panel-modal', 'plugin-output-modal',
+    'setup-modal'
+  ];
+
+  function anyModalOpen() {
+    for (var i = 0; i < MODAL_IDS.length; i++) {
+      var node = $(MODAL_IDS[i]);
+      if (node && !node.hidden) return true;
+    }
+    return false;
+  }
+
   function paletteVisible() {
     var box = $('palette');
     return !!box && !box.hidden;
   }
 
   function paletteOpen() {
+    if (anyModalOpen() || paletteVisible()) return;
     var box = $('palette');
     if (!box) return;
     paletteReturn = document.activeElement || null;
@@ -7212,6 +7242,7 @@
     tab.exitedCode = payload.code == null ? null : payload.code;
     tab.spawned = false;
     tab.handoffSend = null;
+    tab.onHandoffSent = null;
     if (tab.settleTimer) {
       clearTimeout(tab.settleTimer);
       tab.settleTimer = 0;

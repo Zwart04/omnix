@@ -130,10 +130,14 @@ const byId = new Map();
   'dev-brief', 'dev-agent', 'dev-task-btn', 'dev-task-meta',
   'dev-build-btn', 'dev-test-btn', 'dev-run-btn', 'dev-restore-btn',
   'dev-output', 'dev-tasks', 'dev-builds',
+  'confirm-modal', 'confirm-ok', 'confirm-cancel',
   'cmd-modal', 'cmd-close', 'cmd-cancel', 'cmd-start', 'cmd-line', 'cmd-cwd', 'cmd-error',
   'palette', 'palette-input', 'palette-list'
 ].forEach((id) => byId.set(id, fakeEl(id)));
 
+for (const [id, el] of byId.entries()) {
+  if (id.endsWith('-modal')) el.hidden = true;
+}
 byId.get('palette').hidden = true;
 
 // scope chips ship in index.html; the stub rebuilds that initial DOM
@@ -995,8 +999,10 @@ require('./app.js');
   window.__omnix.reply(devSpawn.id, true, '{"paneKey":"dev:dev-task-2","pid":91}');
   await tick();
   const deliveredReq = lastReq('devTaskDelivered');
-  assert.ok(deliveredReq, 'opening the pane marks the task delivered');
+  assert.ok(deliveredReq, 'opening the pane updates the task without claiming delivery yet');
   assert.strictEqual(deliveredReq.args.name, 'dev-task-2');
+  assert.strictEqual(deliveredReq.args.queued, true,
+    'devTaskDelivered stays queued while the brief is still pending');
   window.__omnix.reply(deliveredReq.id, true, '{"ok":true}');
   await tick();
   const devReload = lastReq('devStatus');
@@ -1025,6 +1031,19 @@ require('./app.js');
     window.__omnix.reply(devKill.id, true, '{"ok":true}');
     await tick();
   }
+
+  // while any dialog is open, the top-bar Command button and palette shortcuts stay disabled
+  byId.get('handoff-modal').hidden = false;
+  byId.get('strip-command').handlers.click(noop());
+  assert.strictEqual(byId.get('palette').hidden, true,
+    'top-bar Command button does not open palette while a modal is open');
+  docHandlers.keydown({ key: 'k', ctrlKey: true, preventDefault: noop });
+  assert.strictEqual(byId.get('palette').hidden, true,
+    'Ctrl+K does not open palette while a modal is open');
+  docHandlers.keydown({ key: 'P', ctrlKey: true, shiftKey: true, preventDefault: noop });
+  assert.strictEqual(byId.get('palette').hidden, true,
+    'Ctrl+Shift+P does not open palette while a modal is open');
+  byId.get('handoff-modal').hidden = true;
 
   // keyboard: arrows move the active row, escape closes, focus returns
   assert.strictEqual(docHandlers['keydown:capture'], true,

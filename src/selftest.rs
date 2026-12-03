@@ -83,11 +83,16 @@ pub const JS: &str = r#"
       JSON.stringify(info.payload));
 
     /* Linux WebKitGTK smears and unlinks backdrop-filter layers. Keep the
-       blur off there, and prove the tab menu still sits above the terminal. */
+       blur off there, and prove the tab menu still sits above the terminal,
+       while an open modal blocks the top-bar Command button behind its backdrop
+       without hiding the window controls. */
     const layers = (function () {
       const strip = document.getElementById('tabstrip');
       const menu = document.getElementById('tab-new-menu');
       const btn = document.getElementById('tab-new');
+      const cmd = document.getElementById('strip-command');
+      const modal = document.getElementById('confirm-modal');
+      const closeBtn = document.getElementById('win-close');
       const cs = getComputedStyle(strip);
       const blur = cs.backdropFilter || cs.webkitBackdropFilter || '';
       btn.click();
@@ -97,11 +102,44 @@ pub const JS: &str = r#"
       const onTop = !!(item && (hit === item || item.contains(hit)));
       const who = hit ? (hit.id || hit.className || hit.tagName) : (rect ? 'none@' + Math.round(rect.left) + ',' + Math.round(rect.top) : 'noitem');
       menu.hidden = true;
-      return { blur: blur, onTop: onTop, who: String(who) };
+
+      let modalCoversCmd = false;
+      let winControlsOnTop = false;
+      let cmdHitWho = 'missing';
+      if (cmd && modal) {
+        const wasHidden = modal.hidden;
+        modal.hidden = false;
+        const cmdRect = cmd.getBoundingClientRect();
+        const cmdHit = cmdRect.width > 0 && cmdRect.height > 0
+          ? document.elementFromPoint(cmdRect.left + cmdRect.width / 2, cmdRect.top + cmdRect.height / 2)
+          : null;
+        modalCoversCmd = !!(cmdHit && cmdHit !== cmd && !cmd.contains(cmdHit));
+        cmdHitWho = cmdHit ? (cmdHit.id || cmdHit.className || cmdHit.tagName) : 'none';
+        if (closeBtn) {
+          const winRect = closeBtn.getBoundingClientRect();
+          const winHit = winRect.width > 0 && winRect.height > 0
+            ? document.elementFromPoint(winRect.left + winRect.width / 2, winRect.top + winRect.height / 2)
+            : null;
+          winControlsOnTop = !!(winHit && (winHit === closeBtn || closeBtn.contains(winHit)));
+        }
+        modal.hidden = wasHidden;
+      }
+
+      return {
+        blur: blur,
+        onTop: onTop,
+        who: String(who),
+        modalCoversCmd: modalCoversCmd,
+        winControlsOnTop: winControlsOnTop,
+        cmdHitWho: String(cmdHitWho),
+      };
     })();
     const noBlur = !info.payload || info.payload.platform !== 'linux' || layers.blur === 'none';
-    record('layers', noBlur && layers.onTop,
-      'tabstrip=' + layers.blur + ' menuHit=' + layers.onTop + (layers.onTop ? '' : ' hit=' + layers.who));
+    record('layers', noBlur && layers.onTop && layers.modalCoversCmd && layers.winControlsOnTop,
+      'tabstrip=' + layers.blur + ' menuHit=' + layers.onTop +
+      (layers.onTop ? '' : ' hit=' + layers.who) +
+      ' modalCoversCmd=' + layers.modalCoversCmd + '(' + layers.cmdHitWho + ')' +
+      ' winControlsOnTop=' + layers.winControlsOnTop);
 
     const status = await ask('status', {});
     record('status', status.ok && typeof status.payload.sessions === 'number',
