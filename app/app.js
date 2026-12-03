@@ -5848,8 +5848,18 @@
     }
 
     if (!hist.sessions.length) {
-      var empty = el('div', 'empty', 'No sessions indexed yet. Press Rescan.');
-      list.appendChild(empty);
+      if (hist.query) {
+        /* The panel filter reads titles, ids, and folders only. Say so, and
+           offer the transcript index instead of claiming nothing is indexed. */
+        list.appendChild(el('div', 'empty',
+          'No session title or folder matches \u201c' + hist.query + '\u201d.'));
+        var deep = el('button', 'btn hist-deep-search', 'Search inside messages');
+        deep.type = 'button';
+        deep.addEventListener('click', guard(function () { return searchMessages(hist.query); }));
+        list.appendChild(deep);
+      } else {
+        list.appendChild(el('div', 'empty', 'No sessions indexed yet. Press Rescan.'));
+      }
       syncHistoryCollapseAll(false, false);
       return;
     }
@@ -6355,11 +6365,15 @@
     }
     if (ev.key !== 'Enter') return;
     ev.preventDefault();
-    var query = input ? String(input.value || '').trim() : '';
+    return searchMessages(input ? String(input.value || '').trim() : '');
+  }
+
+  /* Full-text search over every indexed message, in the Search panel. */
+  function searchMessages(query) {
     openStatic('search');
     var field = $('search-query');
     if (field) field.value = query;
-    if (query) runSearch(null);
+    return query ? runSearch(null) : null;
   }
 
   /* ---------- command palette ---------- */

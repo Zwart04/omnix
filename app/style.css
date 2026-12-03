@@ -3525,6 +3525,8 @@ button.tag:hover {
 
 .hist-list .empty { color: var(--meta); }
 
+.hist-list .hist-deep-search { margin: 0 8px; }
+
 /* ---------- status bar ---------- */
 
 #statusbar {

@@ -37,6 +37,11 @@ Notable changes to Omnix. Release notes for every tag are also on the
 
 ### Fixed
 
+- **A history search miss says what happened.** Filtering the Agents panel
+  with a word that only appears inside messages showed "No sessions indexed
+  yet. Press Rescan." It now says no title or folder matches the query and
+  offers **Search inside messages**, which runs the full-text index in the
+  Search panel (the same as pressing Enter in the sidebar search).
 - **Login profiles show their agent's icon.** `Codex · Akun 2` and the other
   profile entries in the `+` menu, tabs, and sidebar drew a letter placeholder
   because the icon lookup used the whole `agent:profile` name.

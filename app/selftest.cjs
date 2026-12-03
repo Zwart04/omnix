@@ -614,6 +614,22 @@ require('./app.js');
     'summary follows the search result count');
   assert.strictEqual(byClass('history-list', 'empty').length, 1,
     'search miss shows the empty state');
+  assert.ok(/matches \u201cresize\u201d/.test(byClass('history-list', 'empty')[0].textContent),
+    'a search miss names the query instead of claiming nothing is indexed');
+  const deepBtn = byClass('history-list', 'hist-deep-search')[0];
+  assert.ok(deepBtn, 'a search miss offers the full-text index');
+  deepBtn.handlers.click(noop());
+  await tick();
+  const deepReq = posted[posted.length - 1];
+  assert.strictEqual(deepReq.cmd, 'historySearch', 'the button searches inside messages');
+  assert.strictEqual(deepReq.args.query, 'resize', 'with the same query');
+  assert.strictEqual(byId.get('search-query').value, 'resize', 'the Search panel shows the query');
+  window.__omnix.reply(deepReq.id, true, '{"hits":[]}');
+  await tick();
+  const searchTabClose = all(byId.get('tabstrip-tabs'), (n) => n.className === 'strip-close');
+  assert.strictEqual(searchTabClose.length, 1, 'the Search panel opened as a tab');
+  searchTabClose[0].handlers.click({ stopPropagation: noop() });
+  await tick();
 
   // ---- Resume button spawns pty with agent + sessionId ----
   byId.get('history-search').value = '';
