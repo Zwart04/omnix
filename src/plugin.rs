@@ -787,12 +787,29 @@ fn read_url(url: &str) -> Result<String> {
     if !url.starts_with("https://") {
         bail!("refusing to fetch a non-https catalog: {url}");
     }
-    let response = ureq::get(url)
+    let response = match ureq::get(url)
         .set("User-Agent", "omnix-plugin")
         .timeout(Duration::from_secs(20))
         .call()
-        .with_context(|| format!("GET {url}"))?;
+    {
+        Ok(response) => response,
+        Err(ureq::Error::Status(code, _)) => bail!("{}", catalog_status_message(url, code)),
+        Err(err) => return Err(err).with_context(|| format!("GET {url}")),
+    };
     response.into_string().context("read the plugin catalog")
+}
+
+/// A missing catalog is not a broken install: say what still works.
+fn catalog_status_message(url: &str, code: u16) -> String {
+    if code == 404 {
+        format!(
+            "the plugin catalog is not published at {url} (HTTP 404). \
+             Install from a folder or archive instead: `omnix plugin install <path>`, \
+             or point OMNIX_PLUGIN_CATALOG at another catalog"
+        )
+    } else {
+        format!("the plugin catalog at {url} answered HTTP {code}; try again later")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1816,6 +1833,21 @@ def main():
 if __name__ == "__main__":
     raise SystemExit(main())
 "#;
+
+#[cfg(test)]
+mod catalog_message_tests {
+    use super::catalog_status_message;
+
+    #[test]
+    fn a_missing_catalog_points_at_local_installs() {
+        let text = catalog_status_message("https://example.com/index.json", 404);
+        assert!(text.contains("not published"), "{text}");
+        assert!(text.contains("omnix plugin install <path>"), "{text}");
+        assert!(text.contains("OMNIX_PLUGIN_CATALOG"), "{text}");
+        let text = catalog_status_message("https://example.com/index.json", 503);
+        assert!(text.contains("HTTP 503"), "{text}");
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -46,6 +46,10 @@ Notable changes to Omnix. Release notes for every tag are also on the
   yet. Press Rescan." It now says no title or folder matches the query and
   offers **Search inside messages**, which runs the full-text index in the
   Search panel (the same as pressing Enter in the sidebar search).
+- **`omnix plugin search` explains a missing catalog.** The public catalog
+  repository (`Zwart04/omnix-plugins`) is not published yet, so search showed
+  a raw `status code 404`. It now says the catalog is not published and points
+  at `omnix plugin install <path>` and `OMNIX_PLUGIN_CATALOG`.
 - **Login profiles show their agent's icon.** `Codex · Akun 2` and the other
   profile entries in the `+` menu, tabs, and sidebar drew a letter placeholder
   because the icon lookup used the whole `agent:profile` name.
