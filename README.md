@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/assets/omnix.png?v=2" alt="Workspace Omnix dengan pratinjau rencana dari agent, hasil test, dan panel riwayat sesi" width="100%" />
+  <img src="docs/assets/omnix.png?v=4" alt="Workspace Omnix dengan Search everything, pohon file, dan terminal" width="100%" />
 </div>
 
 <h1 align="center">Omnix</h1>
@@ -26,12 +26,10 @@ di belakang.
 
 ## Lihat cara kerjanya
 
-![Demo Omnix: agent menulis rencana, handoff ke OpenCode 2, lalu semua test lulus](docs/assets/demo.gif?v=2)
+![Demo Omnix: workspace dengan Search everything, pohon file, dan terminal](docs/assets/demo.gif?v=3)
 
-Satu putaran orkestrasi: agent pertama menulis `docs/retry-plan.md`, panel
-riwayat membuka handoff ke OpenCode 2 dengan brief terfokus, lalu agent kedua
-mengimplementasikan rencana dan menjalankan `cargo test` — semuanya di satu
-jendela.
+Satu jendela untuk terminal, pohon file, dan Search everything (`Ctrl+K`).
+Pencarian membuka tab, workspace, aksi, dan sesi lama tanpa pindah aplikasi.
 
 ## Kenapa Omnix
 
@@ -121,7 +119,7 @@ CLI yang sudah terpasang, lalu selesai di kartu dukungan. State-nya disimpan di
 wizard ini lagi.
 
 <p align="center">
-  <img src="docs/assets/setup.png" alt="Wizard setup Omnix dengan pilihan agent dan tautan dukungan Tako" width="760" />
+  <img src="docs/assets/setup.png?v=2" alt="Wizard setup Omnix langkah pertama dengan logo baru" width="760" />
 </p>
 
 Jalankan ulang kapan saja dari **Settings → About & Support** atau palette

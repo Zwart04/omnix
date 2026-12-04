@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Omnix — semua coding agent, satu workbench</title>
+<title>Omnix: semua coding agent, satu workbench</title>
 <meta name="description" content="Omnix adalah workbench desktop Rust untuk terminal, worktree, sesi coding agent, dan browser. Satu jendela, local-first, tanpa Electron atau akun. Tersedia untuk Linux, macOS, dan Windows.">
 <meta name="theme-color" content="#050506">
-<meta property="og:title" content="Omnix — semua coding agent, satu workbench">
+<meta property="og:title" content="Omnix: semua coding agent, satu workbench">
 <meta property="og:description" content="Terminal, worktree, riwayat sesi, dan browser dalam workbench Rust yang ringan. Local-first. Gratis dan open source.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://zwart04.github.io/omnix/">
@@ -117,6 +117,10 @@ button{font:inherit;color:inherit}
 .nav-github{display:inline-flex;align-items:center;gap:7px;height:38px;padding:0 12px;border-radius:9px;font-family:"Geist Mono",monospace;font-size:12px;color:var(--muted);border:1px solid transparent;transition:color .16s,background .16s}
 .nav-github:hover{color:var(--fg);background:rgba(255,255,255,.05)}
 .nav-github svg{width:16px;height:16px}
+.lang-switch{display:inline-flex;align-items:center;gap:2px;padding:2px;border:1px solid var(--line);border-radius:8px;background:rgba(255,255,255,.025)}
+.lang-switch button{appearance:none;border:0;background:transparent;color:#71717a;font-family:"Geist Mono",monospace;font-size:9px;font-weight:500;letter-spacing:.02em;height:26px;padding:0 7px;border-radius:6px;cursor:pointer}
+.lang-switch button:hover{color:#d4d4d8}
+.lang-switch button[aria-pressed="true"]{background:#1a1a1f;color:#f4f4f2;box-shadow:inset 0 0 0 1px rgba(255,255,255,.06)}
 .version-dot{width:5px;height:5px;border-radius:50%;background:var(--green);box-shadow:0 0 8px rgba(110,231,168,.6)}
 
 /* hero */
@@ -143,11 +147,12 @@ button{font:inherit;color:inherit}
 .release-chip .tag{color:var(--dim)}
 .release-chip svg{width:12px;height:12px;color:var(--dim)}
 .hero h1{
-  margin:0 auto;max-width:1020px;
-  font-size:clamp(3.25rem,8.1vw,7.7rem);font-weight:600;line-height:.91;letter-spacing:-.067em;
+  margin:0 auto;max-width:1180px;
+  font-size:clamp(3.25rem,8.1vw,7.2rem);font-weight:600;line-height:.91;letter-spacing:-.067em;
   text-wrap:balance
 }
-.hero h1 em{font-style:normal;color:#8a8a91;display:inline-block}
+.hero h1 span,.hero h1 em{display:block;white-space:nowrap}
+.hero h1 em{font-style:normal;color:#8a8a91}
 .hero-sub{
   margin:30px auto 0;max-width:625px;color:var(--muted);
   font-size:clamp(1.02rem,1.5vw,1.2rem);line-height:1.62;letter-spacing:-.012em;text-wrap:balance
@@ -327,6 +332,8 @@ button{font:inherit;color:inherit}
 .install-shell{border:1px solid var(--line);border-radius:16px;overflow:hidden;background:#09090b}
 .install-row{display:grid;grid-template-columns:1.2fr 1.9fr auto;align-items:center;gap:24px;padding:20px 24px;border-bottom:1px solid var(--line-soft);transition:background .18s}
 .install-row:hover{background:rgba(255,255,255,.022)}
+.install-row.is-current{background:linear-gradient(90deg,rgba(47,107,255,.085),transparent 58%)}
+.os-badge{margin-left:auto;flex:none;padding:3px 7px;border:1px solid rgba(110,231,168,.28);border-radius:999px;background:rgba(110,231,168,.08);font-family:"Geist Mono",monospace;font-size:8px;letter-spacing:.08em;text-transform:uppercase;color:#8cddb4}
 .install-os{display:flex;align-items:center;gap:11px;font-size:14px;font-weight:500}
 .install-os .os-logos{display:flex;align-items:center;gap:5px;flex:none}
 .install-os img{width:18px;height:18px;object-fit:contain}
@@ -407,7 +414,7 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
   .nav-github span{display:none}
   .nav-github{padding:0 9px}
   .hero{padding-top:74px}
-  .hero h1{font-size:clamp(3rem,11.5vw,5rem);letter-spacing:-.06em}
+  .hero h1{font-size:clamp(2.15rem,8.8vw,3.2rem);letter-spacing:-.055em}
   .hero-sub{margin-top:25px;max-width:520px;font-size:15.5px}
   .hero-agents{margin-top:26px;gap:0}
   .hero-agents-label{display:none}
@@ -447,7 +454,6 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
   .nav-inner{height:60px;gap:14px}
   .nav-actions .btn-sm{height:34px;padding:0 11px;font-size:12px}
   .nav-actions .btn-sm svg{display:none}
-  .hero h1{font-size:clamp(2.8rem,13.3vw,4rem);line-height:.94}
   .hero-sub{font-size:14.5px;line-height:1.62;max-width:400px}
   .hero-cta{flex-direction:column;align-items:stretch;gap:9px;margin-top:28px}
   .hero-cta .btn{width:100%}
@@ -487,6 +493,7 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
   .install-file{grid-column:1/-1;grid-row:2;font-size:9px}
   .install-dl{grid-column:2;grid-row:1;grid-row:1/span 1}
   .install-os{font-size:12.5px}
+  .os-badge{display:none}
   .install-bottom{padding:16px 15px}
   .code code{font-size:9px}
   .install-note{font-size:10.5px}
@@ -524,12 +531,16 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
       <a href="#faq">FAQ</a>
     </nav>
     <div class="nav-actions">
+      <div class="lang-switch" role="group" aria-label="Language">
+        <button type="button" data-lang="id" aria-pressed="true" title="Bahasa Indonesia">ID</button>
+        <button type="button" data-lang="en" aria-pressed="false" title="English">EN</button>
+      </div>
       <a class="nav-github" href="https://github.com/Zwart04/omnix" target="_blank" rel="noopener" aria-label="Repositori Omnix di GitHub">
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.11.79-.25.79-.56v-2.17c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.04 0 0 .97-.31 3.17 1.18a10.9 10.9 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.58.23 2.75.11 3.04.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.67.41.35.77 1.05.77 2.12v3.15c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
         <span class="version-dot"></span>
         <span data-tag>v0.9.6</span>
       </a>
-      <a class="btn btn-primary btn-sm" href="https://github.com/Zwart04/omnix/releases/latest">
+      <a class="btn btn-primary btn-sm" href="https://github.com/Zwart04/omnix/releases/latest" data-download>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
         Unduh
       </a>
@@ -546,11 +557,11 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg>
       </a>
 
-      <h1 class="reveal d1">Semua coding agent.<br><em>Satu workbench.</em></h1>
-      <p class="hero-sub reveal d2">Kendalikan <strong>Claude Code, Codex, OpenCode,</strong> dan 24 CLI lain dari satu jendela Rust. Terminal, worktree, riwayat, browser — tanpa akun, cloud, atau satu pun proses Electron.</p>
+      <h1 class="reveal d1"><span>Semua coding agent.</span><em>Satu workbench.</em></h1>
+      <p class="hero-sub reveal d2">Kendalikan <strong>Claude Code, Codex, OpenCode,</strong> dan 24 CLI lain dari satu jendela Rust. Terminal, worktree, riwayat, browser, tanpa akun, cloud, atau satu pun proses Electron.</p>
 
       <div class="hero-cta reveal d3">
-        <a class="btn btn-primary" href="https://github.com/Zwart04/omnix/releases/latest">
+        <a class="btn btn-primary" href="https://github.com/Zwart04/omnix/releases/latest" data-download>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
           <span data-download-label>Unduh Omnix</span>
         </a>
@@ -598,10 +609,10 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
         <div class="hero-shot">
           <div class="shot-bar">
             <span class="shot-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-            <span class="shot-title">omnix — workspace</span>
+            <span class="shot-title">omnix / workspace</span>
             <span class="shot-live"><i></i> native webview</span>
           </div>
-          <img src="assets/omnix.png" alt="Workspace Omnix memperlihatkan terminal coding agent, preview rencana, hasil test, dan panel riwayat sesi" width="3072" height="1664" fetchpriority="high" decoding="async">
+          <img src="assets/omnix.png?v=4" alt="Workspace Omnix dengan Search everything, terminal, dan panel file" width="1536" height="832" fetchpriority="high" decoding="async">
         </div>
         <div class="shot-caption">
           <span class="left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 17h16M4 12h16M4 7h10"/></svg> Satu workspace: terminal, agent, file, dan browser.</span>
@@ -643,7 +654,7 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
           <div class="kicker">Bawa agent sendiri</div>
           <h2>Langgananmu tetap milikmu.</h2>
         </div>
-        <p>Omnix tidak menjual token dan tidak mengurung CLI di balik API baru. Pakai akun, profil, dan kuota yang sudah kamu bayar — satu agent dengan beberapa akun, atau banyak agent dalam satu layar.</p>
+        <p>Omnix tidak menjual token dan tidak mengurung CLI di balik API baru. Pakai akun, profil, dan kuota yang sudah kamu bayar, satu agent dengan beberapa akun, atau banyak agent dalam satu layar.</p>
       </div>
       <div class="agent-grid reveal">
         <article class="agent-card">
@@ -810,7 +821,7 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
           <span class="corner">01</span>
           <div class="bento-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></svg></div>
           <h3>Terminal yang rapi</h3>
-          <p>Tab per project, split hingga empat pane, status agent di setiap tab. Satu split adalah satu tab — bukan empat tab yang tidak saling tahu.</p>
+          <p>Tab per project, split hingga empat pane, status agent di setiap tab. Satu split adalah satu tab, bukan empat tab yang tidak saling tahu.</p>
           <div class="keyrow" aria-hidden="true"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>D</kbd><span style="align-self:center;margin-left:6px;color:#52525b;font-family:'Geist Mono',monospace;font-size:9px">split</span></div>
         </article>
         <article class="bento b">
@@ -900,53 +911,53 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
       </div>
 
       <div class="install-shell reveal">
-        <div class="install-row">
+        <div class="install-row" data-os-match="linux">
           <div class="install-os">
             <span class="os-logos"><img src="assets/os/debian.svg" alt=""><img src="assets/os/ubuntu.svg" alt=""></span>
             <div>Debian / Ubuntu<span>x86_64 · .deb</span></div>
           </div>
           <div class="install-file">Omnix-<span data-version>0.9.6</span>-Linux-Debian-Ubuntu-x64.deb</div>
-          <a class="install-dl" href="https://github.com/Zwart04/omnix/releases/latest">Unduh
+          <a class="install-dl" href="https://github.com/Zwart04/omnix/releases/latest" data-asset="deb">Unduh
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
           </a>
         </div>
-        <div class="install-row">
+        <div class="install-row" data-os-match="linux">
           <div class="install-os">
             <span class="os-logos"><img src="assets/os/archlinux.svg" alt=""></span>
             <div>Arch Linux<span>x86_64 · pkg.tar.zst</span></div>
           </div>
           <div class="install-file">Omnix-<span data-version>0.9.6</span>-Linux-Arch-x64.pkg.tar.zst</div>
-          <a class="install-dl" href="https://github.com/Zwart04/omnix/releases/latest">Unduh
+          <a class="install-dl" href="https://github.com/Zwart04/omnix/releases/latest" data-asset="arch">Unduh
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
           </a>
         </div>
-        <div class="install-row">
+        <div class="install-row" data-os-match="linux" data-os-primary="1">
           <div class="install-os">
             <span class="os-logos"><img src="assets/os/linux.svg" alt=""></span>
             <div>Linux portable<span>x86_64 · binary</span></div>
           </div>
           <div class="install-file">Omnix-<span data-version>0.9.6</span>-Linux-x64</div>
-          <a class="install-dl" href="https://github.com/Zwart04/omnix/releases/latest">Unduh
+          <a class="install-dl" href="https://github.com/Zwart04/omnix/releases/latest" data-asset="linux">Unduh
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
           </a>
         </div>
-        <div class="install-row">
+        <div class="install-row" data-os-match="windows" data-os-primary="1">
           <div class="install-os">
             <span class="os-logos"><img src="assets/os/windows.svg" alt=""></span>
             <div>Windows 10 / 11<span>x64 · Setup.exe</span></div>
           </div>
           <div class="install-file">Omnix-<span data-version>0.9.6</span>-Windows-x64-Setup.exe</div>
-          <a class="install-dl" href="https://github.com/Zwart04/omnix/releases/latest">Unduh
+          <a class="install-dl" href="https://github.com/Zwart04/omnix/releases/latest" data-asset="windows">Unduh
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
           </a>
         </div>
-        <div class="install-row">
+        <div class="install-row" data-os-match="macos" data-os-primary="1">
           <div class="install-os">
             <span class="os-logos"><img src="assets/os/apple.svg" alt=""></span>
             <div>macOS 11+<span>universal · Intel &amp; Apple Silicon</span></div>
           </div>
           <div class="install-file">Omnix-<span data-version>0.9.6</span>-macOS-universal.dmg</div>
-          <a class="install-dl" href="https://github.com/Zwart04/omnix/releases/latest">Unduh
+          <a class="install-dl" href="https://github.com/Zwart04/omnix/releases/latest" data-asset="macos">Unduh
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
           </a>
         </div>
@@ -1006,7 +1017,7 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
       <h2 class="reveal">Agent-mu layak dapat lebih dari terminal.</h2>
       <p class="reveal d1">Gratis, open source, dan siap dipakai dalam hitungan detik. Bawa agent serta akun yang sudah kamu miliki.</p>
       <div class="hero-cta reveal d2">
-        <a class="btn btn-primary" href="https://github.com/Zwart04/omnix/releases/latest">
+        <a class="btn btn-primary" href="https://github.com/Zwart04/omnix/releases/latest" data-download>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
           <span data-download-label>Unduh Omnix</span>
         </a>
@@ -1057,6 +1068,14 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
 (function () {
   "use strict";
   var reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var LANG_KEY = "omnix-lang";
+
+  var ua = (navigator.userAgent || "").toLowerCase();
+  var platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+  var os = /windows|win32|win64/i.test(platform + " " + ua) ? "Windows"
+    : /macintosh|mac os|macintel|iphone|ipad/i.test(platform + " " + ua) ? "macOS"
+    : /linux|x11/i.test(platform + " " + ua) ? "Linux" : "";
+  var arch = /arm64|aarch64/i.test(ua) ? "arm64" : /x86_64|win64|x64|amd64/i.test(ua + " " + platform) ? "x64" : "";
 
   var nav = document.getElementById("nav");
   var onScroll = function () { nav.classList.toggle("scrolled", window.scrollY > 8); };
@@ -1075,14 +1094,258 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
     items.forEach(function (el) { io.observe(el); });
   }
 
-  var ua = (navigator.userAgent || "").toLowerCase();
-  var plat = navigator.platform || "";
-  var os = /win/.test(ua) ? "Windows" : /mac/.test(ua) || /mac/.test(plat) ? "macOS" : /linux/.test(ua) || /linux/.test(plat) ? "Linux" : "";
+  var EN = {
+    "Fitur": "Features",
+    "Pasang": "Install",
+    "Unduh": "Download",
+    "Semua coding agent.": "Every coding agent.",
+    "Satu workbench.": "One workbench.",
+    "Kendalikan": "Control",
+    "dan 24 CLI lain dari satu jendela Rust. Terminal, worktree, riwayat, browser, tanpa akun, cloud, atau satu pun proses Electron.": "and 24 other CLIs from one Rust window. Terminals, worktrees, history, browser, no account, cloud, or a single Electron process.",
+    "Unduh Omnix": "Download Omnix",
+    "Lihat source": "View source",
+    "Gratis selamanya": "Free forever",
+    "Cara pasang": "How to install",
+    "27 CLI agent": "27 CLI agents",
+    "CLI agent": "CLI agents",
+    "riwayat": "history",
+    "telemetri": "telemetry",
+    "tanpa Electron": "no Electron",
+    "TANPA ELECTRON": "NO ELECTRON",
+    "Satu workspace: terminal, agent, file, dan browser.": "One workspace: terminal, agents, files, and browser.",
+    "Bawa agent sendiri": "Bring your own agent",
+    "Langgananmu tetap milikmu.": "Your subscriptions stay yours.",
+    "Omnix tidak menjual token dan tidak mengurung CLI di balik API baru. Pakai akun, profil, dan kuota yang sudah kamu bayar, satu agent dengan beberapa akun, atau banyak agent dalam satu layar.": "Omnix does not sell tokens or lock CLIs behind a new API. Use the accounts, profiles, and quotas you already pay for, one agent with several accounts, or several agents on one screen.",
+    "claude · profil akun": "claude · account profiles",
+    "codex · kuota 5 jam": "codex · 5-hour quota",
+    "omp · profile native": "omp · native profiles",
+    "agy · login terpisah": "agy · separate login",
+    "cursor-agent · sesi": "cursor-agent · sessions",
+    "+ 15 CLI lain, termasuk Cline, Amp, Continue, dan OpenHands.": "+ 15 more CLIs, including Cline, Amp, Continue, and OpenHands.",
+    "Daftar lengkap": "Full list",
+    "Satu tugas. Satu worktree. Satu bukti.": "One task. One worktree. One proof.",
+    "Agent bekerja di worktree terpisah, lalu menyerahkan brief dan receipt. Tidak ada lagi jawaban “sudah selesai” tanpa jejak yang bisa diperiksa.": "Agents work in separate worktrees, then hand over a brief and a receipt. No more “done” answers without an inspectable trail.",
+    "Brief, branch, dan receipt dibuat otomatis untuk setiap handoff.": "Briefs, branches, and receipts are created automatically for every handoff.",
+    "Receipt baru dianggap selesai setelah terminal membuktikannya.": "A receipt counts as done only after the terminal proves it.",
+    "Agent berikutnya melanjutkan dari brief yang sama, bukan dari memori chat.": "The next agent continues from the same brief, not from chat memory.",
+    "Lihat alur handoff": "See the handoff flow",
+    "test result: ok. 214 lulus, 0 gagal": "test result: ok. 214 passed, 0 failed",
+    "bukti diterima · sesi tersimpan": "receipt accepted · session saved",
+    "Pencarian": "Search",
+    "Semua jawaban, satu shortcut.": "Every answer, one shortcut.",
+    "Tidak perlu menebak ada di tab mana.": "No need to guess which tab.",
+    "mencari tab, workspace, aksi, sesi lama, dan URL sekaligus.": "searches tabs, workspaces, actions, old sessions, and URLs at once.",
+    "langsung membuka file.": "opens files directly.",
+    "Peringkat hasil mendahulukan yang paling mungkin dibuka.": "Results rank what you are most likely to open first.",
+    "Riwayat sesi tersimpan lokal di SQLite FTS5.": "Session history is stored locally in SQLite FTS5.",
+    "File tree punya status git, search isi, dan lazy loading.": "The file tree has git status, content search, and lazy loading.",
+    "Baca fitur pencarian": "Read about search",
+    "Sesi": "Sessions",
+    "Login retry, 2 hari lalu": "Login retry, 2 days ago",
+    "Satu workbench, tanpa dekorasi": "One workbench, no decoration",
+    "Sedikit bagian. Masing-masing bekerja.": "Few parts. Each one works.",
+    "Tidak ada panel yang hanya memenuhi layar. Setiap bagian memindahkan pekerjaan, bukan menambah pekerjaan baru.": "No panel exists just to fill the screen. Every part moves work forward instead of adding new work.",
+    "Terminal yang rapi": "Clean terminal",
+    "Tab per project, split hingga empat pane, status agent di setiap tab. Satu split adalah satu tab, bukan empat tab yang tidak saling tahu.": "One tab per project, up to four panes, and agent status on every tab. One split is one tab, not four tabs that do not know each other.",
+    "split": "split",
+    "Files & Agents": "Files & Agents",
+    "Pohon folder, status git, pencarian isi, dan semua sesi agent di satu sidebar.": "Folder tree, git status, content search, and every agent session in one sidebar.",
+    "tab sidebar": "sidebar tabs",
+    "Dua mesin browser": "Two browser engines",
+    "WebView native untuk halaman dan screenshot. Lightpanda untuk agent yang butuh DOM, crawl, dan otomasi ringan. Satu set tool.": "Native WebView for pages and screenshots. Lightpanda for agents that need DOM, crawl, and light automation. One tool set.",
+    "engine aktif": "active engine",
+    "Banyak akun, satu CLI": "Many accounts, one CLI",
+    "Profil per akun untuk CLI yang mendukungnya, dengan kuota 5 jam dan mingguan per profil.": "One profile per account for CLIs that support it, with 5-hour and weekly quotas per profile.",
+    "Plugin, kalau perlu": "Plugins, when needed",
+    "Command, agent, hook, dan panel lewat JSON-RPC. Si SHA-256, tampilkan izin, dan jangan jalankan sebelum dipanggil.": "Commands, agents, hooks, and panels over JSON-RPC. SHA-256 it, show permissions, and do not run it before it is called.",
+    "RAM saat diam": "idle RAM",
+    "Kode terbuka.": "Open code.",
+    "Arah pun terbuka.": "Open direction.",
+    "GPL-3.0, tanpa paywall, tanpa telemetri. Clone, baca, ubah, dan bangun sendiri kalau ada yang tidak cocok. Tidak perlu izin siapa pun.": "GPL-3.0, no paywall, no telemetry. Clone it, read it, change it, and build it yourself if something does not fit. No one's permission needed.",
+    "Fork di GitHub": "Fork on GitHub",
+    "Baca dokumentasi": "Read the docs",
+    "build dari source": "build from source",
+    "# butuh Rust 1.85+ dan WebKitGTK 4.1 di Linux": "# requires Rust 1.85+ and WebKitGTK 4.1 on Linux",
+    "# baca docs/app.md untuk dependensi lain": "# see docs/app.md for other dependencies",
+    "Tanpa akun Omnix": "No Omnix account",
+    "Satu unduhan.": "One download.",
+    "Tidak ada langganan.": "No subscription.",
+    "Omnix memakai WebView yang sudah ada di sistem, jadi tidak membawa browser kedua sebesar Electron.": "Omnix uses the WebView already on your system, so it does not ship a second browser the size of Electron.",
+    "Terdeteksi:": "Detected:",
+    "Debian / Ubuntu · satu perintah": "Debian / Ubuntu · one command",
+    "Ganti versi bila perlu; semua berkas ada di": "Change the version if needed; all files are on",
+    ". macOS ditandatangani ad-hoc dan belum dinotarisasi; Windows belum ditandatangani. Omnix tidak meminta akun atau kunci API miliknya sendiri.": ". macOS is ad-hoc signed and not notarized; Windows is unsigned. Omnix does not ask for an account or its own API key.",
+    "Pertanyaan, dijawab.": "Questions, answered.",
+    "Masih ada yang ganjil? Buka issue di GitHub atau baca dokumentasi teknisnya.": "Something still odd? Open an issue on GitHub or read the technical docs.",
+    "Apakah Omnix mengirim kode saya ke cloud?": "Does Omnix send my code to the cloud?",
+    "Tidak. Omnix tidak punya akun, server, atau telemetri. Agent yang kamu jalankan tetap menghubungi penyedia modelnya masing-masing, sama seperti saat dijalankan di terminal biasa. Riwayat sesi, worktree, dan konfigurasi disimpan lokal.": "No. Omnix has no account, server, or telemetry. The agents you run still contact their own model providers, just as they do in a normal terminal. Session history, worktrees, and configuration stay local.",
+    "Agent apa saja yang didukung?": "Which agents are supported?",
+    "Sekitar 27 CLI, termasuk Codex, OpenCode, OMP, Antigravity, Gemini, Copilot, Cursor, Goose, Aider, dan beberapa CLI baru. Daftar lengkap ada di": "About 27 CLIs, including Codex, OpenCode, OMP, Antigravity, Gemini, Copilot, Cursor, Goose, Aider, and several newer CLIs. The full list is in",
+    ". Satu CLI bisa punya beberapa profil akun.": ". One CLI can have several account profiles.",
+    "Apakah ini pengganti terminal atau IDE?": "Is this a replacement for my terminal or IDE?",
+    "Bukan. Omnix adalah workbench untuk orang yang menjalankan beberapa agent sekaligus. Terminal tetap terminal; Omnix menambahkan worktree, riwayat, status, handoff, dan browser di sekitarnya. Editor tetap di tool favoritmu.": "No. Omnix is a workbench for people running several agents at once. The terminal stays a terminal; Omnix adds worktrees, history, status, handoff, and a browser around it. Your editor stays in your favorite tool.",
+    "Kenapa aplikasi tidak mau terbuka di Linux?": "Why won't the app open on Linux?",
+    "Biasanya WebKitGTK belum terpasang. Paket": "WebKitGTK is usually missing. The",
+    "dan pacman menanganinya; untuk binary portable, pasang": "and pacman packages handle it; for the portable binary, install",
+    "lewat package manager distro. Kalau tetap gagal, jalankan dari terminal untuk melihat pesan errornya.": "through your distro package manager. If it still fails, run it from a terminal to see the error.",
+    "Apakah Omnix gratis?": "Is Omnix free?",
+    "Ya. GPL-3.0-or-later, tanpa paywall dan tanpa fitur yang dikunci. Kalau berguna, kamu bisa mendukung pengembangan lewat Tako; itu opsional.": "Yes. GPL-3.0-or-later, with no paywall and no locked features. If it helps you, you can support development through Tako; that is optional.",
+    "Apakah saya bisa ikut berkontribusi?": "Can I contribute?",
+    "Repo publik dan lisensi GPL berlaku. Untuk perubahan besar, buka issue dulu supaya arahnya jelas. Panduan build dan arsitektur ada di folder": "The repo is public and GPL applies. For larger changes, open an issue first so the direction is clear. Build and architecture guides are in the",
+    "pada repo.": "folder in the repo.",
+    "Agent-mu, satu layar": "Your agents, one screen",
+    "Agent-mu layak dapat lebih dari terminal.": "Your agents deserve more than a terminal.",
+    "Gratis, open source, dan siap dipakai dalam hitungan detik. Bawa agent serta akun yang sudah kamu miliki.": "Free, open source, and ready in seconds. Bring the agents and accounts you already have.",
+    "Suka?": "Like it?",
+    "Traktir developer secangkir kopi": "Buy the developer a coffee",
+    ". Opsional, selalu.": ". Optional, always.",
+    "Workbench ringan untuk terminal, worktree, sesi agent, dan browser. Dibuat dengan Rust.": "A light workbench for terminals, worktrees, agent sessions, and a browser. Built with Rust.",
+    "Produk": "Product",
+    "Sumber": "Source",
+    "Lainnya": "More",
+    "Lisensi": "License",
+    "Dokumentasi": "Docs",
+    "Dukung": "Support",
+    "Catatan rilis": "Release notes",
+    "local-first · tanpa akun · tanpa telemetri": "local-first · no account · no telemetry"
+  };
+
+  var TITLE = {
+    id: "Omnix: semua coding agent, satu workbench",
+    en: "Omnix: every coding agent, one workbench"
+  };
+  var DESC = {
+    id: "Omnix adalah workbench desktop Rust untuk terminal, worktree, sesi coding agent, dan browser. Satu jendela, local-first, tanpa Electron atau akun. Tersedia untuk Linux, macOS, dan Windows.",
+    en: "Omnix is a Rust desktop workbench for terminals, worktrees, coding-agent sessions, and a browser. One window, local-first, without Electron or an account. Available for Linux, macOS, and Windows."
+  };
+  var ATTR = [
+    [".nav-links", "aria-label", "Navigasi utama", "Main navigation"],
+    [".nav-github", "aria-label", "Repositori Omnix di GitHub", "Omnix repository on GitHub"],
+    [".hero-agents", "aria-label", "Coding agent yang didukung", "Supported coding agents"],
+    [".hero-agent-more", "title", "9 agent CLI lain", "9 more CLI agents"],
+    [".marquee", "aria-label", "Sorotan teknis", "Technical highlights"],
+    [".install-bottom .copy", "aria-label", "Salin perintah Debian", "Copy Debian command"],
+    [".term-copy", "aria-label", "Salin perintah build", "Copy build command"],
+    [".hero-shot img", "alt", "Workspace Omnix dengan Search everything, terminal, dan panel file", "Omnix workspace with Search everything, a terminal, and the file panel"]
+  ];
+
+  var snapshots = [];
+  var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+    acceptNode: function (node) {
+      var parent = node.parentElement;
+      if (!parent || /^(SCRIPT|STYLE)$/.test(parent.tagName)) return NodeFilter.FILTER_REJECT;
+      if (parent.closest("[data-tag],[data-version],[data-os],[data-arch],[data-download-label],#year")) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    }
+  });
+  while (walker.nextNode()) {
+    if (walker.currentNode.nodeValue.trim()) snapshots.push([walker.currentNode, walker.currentNode.nodeValue]);
+  }
+
+  var currentLang = "id";
+  var releaseTag = ((document.querySelector("[data-tag]") || {}).textContent || "v0.9.6").trim();
+  var descMeta = document.querySelector('meta[name="description"]');
+
+  function translateText(value) {
+    var key = value.trim();
+    return Object.prototype.hasOwnProperty.call(EN, key) ? value.replace(key, EN[key]) : value;
+  }
+
+  function applyLanguage(lang, remember) {
+    currentLang = lang === "en" ? "en" : "id";
+    snapshots.forEach(function (pair) {
+      pair[0].nodeValue = currentLang === "en" ? translateText(pair[1]) : pair[1];
+    });
+    document.documentElement.lang = currentLang;
+    document.title = TITLE[currentLang];
+    if (descMeta) descMeta.setAttribute("content", DESC[currentLang]);
+    ATTR.forEach(function (row) {
+      document.querySelectorAll(row[0]).forEach(function (el) {
+        el.setAttribute(row[1], row[2 + (currentLang === "en" ? 1 : 0)]);
+      });
+    });
+    document.querySelectorAll("[data-lang]").forEach(function (btn) {
+      btn.setAttribute("aria-pressed", btn.getAttribute("data-lang") === currentLang ? "true" : "false");
+    });
+    updateDownloadLabels();
+    markOsMatches();
+    if (remember) {
+      try { localStorage.setItem(LANG_KEY, currentLang); } catch (e) { /* private mode */ }
+    }
+  }
+
+  function initialLanguage() {
+    try {
+      var saved = localStorage.getItem(LANG_KEY);
+      if (saved === "id" || saved === "en") return saved;
+    } catch (e) { /* private mode */ }
+    var langs = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || ""];
+    for (var i = 0; i < langs.length; i++) {
+      var code = String(langs[i] || "").toLowerCase();
+      if (code === "id" || code.indexOf("id-") === 0) return "id";
+      if (code === "en" || code.indexOf("en-") === 0) return "en";
+    }
+    return "en";
+  }
+
+  function assetName(kind) {
+    var version = releaseTag.replace(/^v/i, "");
+    var files = {
+      deb: "Omnix-" + version + "-Linux-Debian-Ubuntu-x64.deb",
+      arch: "Omnix-" + version + "-Linux-Arch-x64.pkg.tar.zst",
+      linux: "Omnix-" + version + "-Linux-x64",
+      windows: "Omnix-" + version + "-Windows-x64-Setup.exe",
+      macos: "Omnix-" + version + "-macOS-universal.dmg"
+    };
+    return files[kind] || "";
+  }
+
+  function bindDownloads() {
+    document.querySelectorAll("[data-asset]").forEach(function (a) {
+      var file = assetName(a.getAttribute("data-asset"));
+      if (file) a.href = "https://github.com/Zwart04/omnix/releases/download/" + releaseTag + "/" + file;
+    });
+    var href = os ? "https://github.com/Zwart04/omnix/releases/download/" + releaseTag + "/" + assetName(os.toLowerCase())
+      : "https://github.com/Zwart04/omnix/releases/latest";
+    if (!os || !assetName(os.toLowerCase())) href = "https://github.com/Zwart04/omnix/releases/latest";
+    document.querySelectorAll("[data-download]").forEach(function (a) { a.href = href; });
+  }
+
+  function markOsMatches() {
+    document.querySelectorAll("[data-os-match]").forEach(function (row) {
+      var match = !!os && row.getAttribute("data-os-match") === os.toLowerCase();
+      row.classList.toggle("is-current", match);
+      var old = row.querySelector(".os-badge");
+      if (old) old.remove();
+      if (match && row.hasAttribute("data-os-primary")) {
+        var host = row.querySelector(".install-os");
+        if (host) {
+          var badge = document.createElement("span");
+          badge.className = "os-badge";
+          badge.textContent = currentLang === "en" ? "Your OS" : "OS kamu";
+          host.appendChild(badge);
+        }
+      }
+    });
+  }
+
+  function updateDownloadLabels() {
+    var label = os
+      ? (currentLang === "en" ? "Download for " + os : "Unduh untuk " + os)
+      : (currentLang === "en" ? "Download Omnix" : "Unduh Omnix");
+    document.querySelectorAll("[data-download-label]").forEach(function (el) { el.textContent = label; });
+  }
+
+  document.querySelectorAll("[data-lang]").forEach(function (btn) {
+    btn.addEventListener("click", function () { applyLanguage(btn.getAttribute("data-lang"), true); });
+  });
+
+  applyLanguage(initialLanguage(), false);
+  bindDownloads();
+
   if (os) {
     document.querySelectorAll("[data-os]").forEach(function (el) { el.textContent = os; });
-    document.querySelectorAll("[data-download-label]").forEach(function (el) { el.textContent = "Unduh untuk " + os; });
   }
-  var arch = /arm64|aarch64/.test(ua) ? "arm64" : /x86_64|win64|x64/.test(ua + " " + plat) ? "x64" : "";
   document.querySelectorAll("[data-arch]").forEach(function (el) { el.textContent = arch ? "· " + arch : ""; });
 
   function select(node) {
@@ -1099,10 +1362,11 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
       var code = target && target.querySelector("code, .term-code");
       if (!code) return;
       var text = code.textContent.replace(/^\s*\$\s*/gm, "").replace(/\n{2,}/g, "\n").trim();
+      var idleLabel = btn.getAttribute("aria-label");
       var done = function () {
         btn.classList.add("done");
-        btn.setAttribute("aria-label", "Tersalin");
-        window.setTimeout(function () { btn.classList.remove("done"); btn.setAttribute("aria-label", "Salin perintah"); }, 1600);
+        btn.setAttribute("aria-label", currentLang === "en" ? "Copied" : "Tersalin");
+        window.setTimeout(function () { btn.classList.remove("done"); btn.setAttribute("aria-label", idleLabel); }, 1600);
       };
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(text).then(done).catch(function () { select(code); done(); });
@@ -1115,16 +1379,18 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (data) {
         if (!data || !data.tag_name) return;
-        var tag = data.tag_name;
-        var version = tag.replace(/^v/i, "");
-        document.querySelectorAll("[data-tag]").forEach(function (el) { el.textContent = tag; });
+        releaseTag = data.tag_name;
+        var version = releaseTag.replace(/^v/i, "");
+        document.querySelectorAll("[data-tag]").forEach(function (el) { el.textContent = releaseTag; });
         document.querySelectorAll("[data-version]").forEach(function (el) { el.textContent = version; });
+        bindDownloads();
       })
       .catch(function () { /* static version stays */ });
   }
 
   document.getElementById("year").textContent = new Date().getFullYear();
 })();
+
 </script>
 </body>
 </html>

@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/assets/omnix.png?v=2" alt="Omnix workspace with an agent plan preview, test output, and the session history panel" width="100%" />
+  <img src="docs/assets/omnix.png?v=4" alt="Omnix workspace with Search everything, a file tree, and a terminal" width="100%" />
 </div>
 
 <h1 align="center">Omnix</h1>
@@ -28,11 +28,10 @@ entry point.
 
 ## See it move
 
-![Omnix demo: an agent writes the plan, hands off to OpenCode 2, then the tests pass](docs/assets/demo.gif?v=2)
+![Omnix demo: a workspace with Search everything, a file tree, and a terminal](docs/assets/demo.gif?v=3)
 
-One orchestration loop: the first agent writes `docs/retry-plan.md`, the history
-panel hands the work to OpenCode 2 with a focused brief, and the second agent
-implements the plan and runs `cargo test` — all in one window.
+One window for the terminal, the file tree, and Search everything (`Ctrl+K`).
+Search opens tabs, workspaces, actions, and old sessions without leaving the app.
 
 ## Why Omnix
 
@@ -120,7 +119,7 @@ agent CLIs already installed, and finish on a short support card. State lives in
 again.
 
 <p align="center">
-  <img src="docs/assets/setup.png" alt="Omnix setup wizard with agent choices and the Tako support link" width="760" />
+  <img src="docs/assets/setup.png?v=2" alt="Omnix setup wizard, first step, with the new logo" width="760" />
 </p>
 
 Reopen it any time from **Settings → About & Support** or the **Setup Omnix
