@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/assets/omnix.png?v=4" alt="Workspace Omnix dengan Search everything, pohon file, dan terminal" width="100%" />
+  <img src="docs/assets/omnix.png?v=5" alt="Workspace Omnix dengan Search everything, pohon file, dan terminal" width="100%" />
 </div>
 
 <h1 align="center">Omnix</h1>
@@ -26,7 +26,7 @@ di belakang.
 
 ## Lihat cara kerjanya
 
-![Demo Omnix: workspace dengan Search everything, pohon file, dan terminal](docs/assets/demo.gif?v=3)
+![Demo Omnix: workspace dengan Search everything, pohon file, dan terminal](docs/assets/demo.gif?v=4)
 
 Satu jendela untuk terminal, pohon file, dan Search everything (`Ctrl+K`).
 Pencarian membuka tab, workspace, aksi, dan sesi lama tanpa pindah aplikasi.
@@ -119,7 +119,7 @@ CLI yang sudah terpasang, lalu selesai di kartu dukungan. State-nya disimpan di
 wizard ini lagi.
 
 <p align="center">
-  <img src="docs/assets/setup.png?v=2" alt="Wizard setup Omnix langkah pertama dengan logo baru" width="760" />
+  <img src="docs/assets/setup.png?v=3" alt="Wizard setup Omnix langkah pertama dengan logo baru" width="760" />
 </p>
 
 Jalankan ulang kapan saja dari **Settings → About & Support** atau palette

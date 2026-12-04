@@ -3,6 +3,24 @@
 Notable changes to Omnix. Release notes for every tag are also on the
 [releases page](https://github.com/Zwart04/omnix/releases).
 
+## [0.9.7] - 2026-12-04
+
+### Changed
+
+- **New Omnix mark**: the white ring logo now appears in the app window, the
+  website header and favicon, the Windows executable and installer, and the
+  macOS app icon.
+- **Website languages**: the landing page follows the browser language
+  (Indonesian or English) and offers a manual ID/EN switch.
+- **OS-aware downloads**: the primary download button and every installer row
+  point at the exact release asset for the detected OS.
+
+### Fixed
+
+- Windows helper processes no longer flash console windows. The GUI build now
+  runs PowerShell memory checks, git, ripgrep, tasklist, cargo, and the browser
+  and folder openers with `CREATE_NO_WINDOW`.
+- Refreshed the workspace, setup, demo, and social screenshots for 0.9.7.
 ## [0.9.6] - 2026-12-04
 
 ### Added

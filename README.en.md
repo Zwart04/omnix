@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/assets/omnix.png?v=4" alt="Omnix workspace with Search everything, a file tree, and a terminal" width="100%" />
+  <img src="docs/assets/omnix.png?v=5" alt="Omnix workspace with Search everything, a file tree, and a terminal" width="100%" />
 </div>
 
 <h1 align="center">Omnix</h1>
@@ -28,7 +28,7 @@ entry point.
 
 ## See it move
 
-![Omnix demo: a workspace with Search everything, a file tree, and a terminal](docs/assets/demo.gif?v=3)
+![Omnix demo: a workspace with Search everything, a file tree, and a terminal](docs/assets/demo.gif?v=4)
 
 One window for the terminal, the file tree, and Search everything (`Ctrl+K`).
 Search opens tabs, workspaces, actions, and old sessions without leaving the app.
@@ -119,7 +119,7 @@ agent CLIs already installed, and finish on a short support card. State lives in
 again.
 
 <p align="center">
-  <img src="docs/assets/setup.png?v=2" alt="Omnix setup wizard, first step, with the new logo" width="760" />
+  <img src="docs/assets/setup.png?v=3" alt="Omnix setup wizard, first step, with the new logo" width="760" />
 </p>
 
 Reopen it any time from **Settings → About & Support** or the **Setup Omnix
