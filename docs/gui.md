@@ -25,7 +25,6 @@ Disajikan `omnix://localhost/<path>` dari `include_str!`. Daftar tetap:
 | `/vendor/xterm.css` | `@xterm/xterm` 5.5.0 CSS |
 | `/vendor/addon-fit.js` | `@xterm/addon-fit` 0.10.0 UMD |
 | `/tutorial.html` | `tutorial/index.html` |
-| `/icon.svg` | `app/icon.svg` |
 
 Vendor diambil dari `https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js`,
 `.../css/xterm.css`, `https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js`.

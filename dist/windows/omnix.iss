@@ -25,6 +25,7 @@ OutputBaseFilename=Omnix-{#MyAppVersion}-Windows-x64-Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=omnix.ico
 MinVersion=10.0
 CloseApplications=yes
 RestartApplications=no

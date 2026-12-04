@@ -22,7 +22,6 @@ const XTERM_CSS: &str = include_str!("../app/vendor/xterm.css");
 const ADDON_FIT_JS: &str = include_str!("../app/vendor/addon-fit.js");
 const ADDON_WEBGL_JS: &str = include_str!("../app/vendor/addon-webgl.js");
 const TUTORIAL: &str = include_str!("../tutorial/index.html");
-const ICON: &str = include_str!("../app/icon.svg");
 const AGENT_AMP: &[u8] = include_bytes!("../app/agents/amp.svg");
 const AGENT_AIDER: &[u8] = include_bytes!("../app/agents/aider.svg");
 const AGENT_CONTINUE: &[u8] = include_bytes!("../app/agents/continue.svg");
@@ -260,7 +259,6 @@ fn asset(path: &str) -> Option<(&'static [u8], &'static str)> {
         "/vendor/addon-fit.js" => (ADDON_FIT_JS.as_bytes(), "text/javascript; charset=utf-8"),
         "/vendor/addon-webgl.js" => (ADDON_WEBGL_JS.as_bytes(), "text/javascript; charset=utf-8"),
         "/tutorial.html" => (TUTORIAL.as_bytes(), "text/html; charset=utf-8"),
-        "/icon.svg" => (ICON.as_bytes(), "image/svg+xml"),
         "/agents/amp.svg" => (AGENT_AMP, "image/svg+xml"),
         "/agents/aider.svg" => (AGENT_AIDER, "image/svg+xml"),
         "/agents/continue.svg" => (AGENT_CONTINUE, "image/svg+xml"),
