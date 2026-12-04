@@ -39,6 +39,7 @@ mod shot;
 mod sources;
 #[cfg(feature = "gui")]
 mod status_hooks;
+mod syscmd;
 mod team;
 mod update;
 mod usage;
@@ -2432,7 +2433,7 @@ fn pick_available_fallback(
 
 fn spawn_detached_worker(record_path: &Path, force: bool) -> Result<()> {
     let exe = env::current_exe().context("resolve current omnix executable")?;
-    let mut cmd = std::process::Command::new(exe);
+    let mut cmd = crate::syscmd::command(exe);
     cmd.arg("_headless-worker")
         .arg("--record")
         .arg(record_path)
@@ -2593,7 +2594,7 @@ fn run_headless_worker(record_path: &Path, force: bool) -> Result<()> {
         let bin = agent::resolve(&record.agent)
             .with_context(|| format!("{} is not installed", record.agent))?;
 
-        let mut command = std::process::Command::new(&bin);
+        let mut command = crate::syscmd::command(&bin);
         command
             .args(&argv)
             .current_dir(&record.worktree)
@@ -3191,7 +3192,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let git = |args: &[&str]| {
-            std::process::Command::new("git")
+            crate::syscmd::command("git")
                 .args(args)
                 .current_dir(&dir)
                 .output()

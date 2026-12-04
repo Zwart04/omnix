@@ -2,7 +2,7 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 
 /// Menu order mirrors Orca: the agents people actually run first. The tail
 /// holds the newer viral CLIs; the Project Team picker keeps this list behind
@@ -1012,7 +1012,7 @@ pub fn model_env(agent: &str, model: Option<&str>) -> Vec<(String, String)> {
 pub fn version(agent: &str) -> Option<String> {
     let path = resolve(agent)?;
     for flag in ["--version", "-V"] {
-        let out = Command::new(&path).arg(flag).output().ok()?;
+        let out = crate::syscmd::command(&path).arg(flag).output().ok()?;
         if !out.status.success() {
             continue;
         }
@@ -1028,7 +1028,7 @@ pub fn version(agent: &str) -> Option<String> {
 /// Spawn without touching a shell, so session ids cannot inject commands.
 pub fn spawn(agent: &str, session_id: Option<&str>, cwd: &str) -> Result<Child> {
     let base = launch_cmd(agent).ok_or_else(|| anyhow::anyhow!("unknown agent '{agent}'"))?;
-    let mut cmd = Command::new(base);
+    let mut cmd = crate::syscmd::command(base);
     for (key, value) in config_for(&crate::root(), agent).env_list() {
         cmd.env(key, value);
     }

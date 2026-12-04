@@ -18,19 +18,19 @@ pub const SUPPORT_URL: &str = "https://tako.id/Zwart04/gift";
 pub fn open_support() -> Result<()> {
     #[cfg(target_os = "macos")]
     let mut cmd = {
-        let mut cmd = std::process::Command::new("open");
+        let mut cmd = crate::syscmd::command("open");
         cmd.arg(SUPPORT_URL);
         cmd
     };
     #[cfg(target_os = "windows")]
     let mut cmd = {
-        let mut cmd = std::process::Command::new("cmd");
+        let mut cmd = crate::syscmd::command("cmd");
         cmd.args(["/C", "start", "", SUPPORT_URL]);
         cmd
     };
     #[cfg(all(unix, not(target_os = "macos")))]
     let mut cmd = {
-        let mut cmd = std::process::Command::new("xdg-open");
+        let mut cmd = crate::syscmd::command("xdg-open");
         cmd.arg(SUPPORT_URL);
         cmd
     };
@@ -50,19 +50,19 @@ pub fn open_url(url: &str) -> Result<()> {
     }
     #[cfg(target_os = "macos")]
     let mut cmd = {
-        let mut cmd = std::process::Command::new("open");
+        let mut cmd = crate::syscmd::command("open");
         cmd.arg(url);
         cmd
     };
     #[cfg(target_os = "windows")]
     let mut cmd = {
-        let mut cmd = std::process::Command::new("rundll32");
+        let mut cmd = crate::syscmd::command("rundll32");
         cmd.args(["url.dll,FileProtocolHandler", url]);
         cmd
     };
     #[cfg(all(unix, not(target_os = "macos")))]
     let mut cmd = {
-        let mut cmd = std::process::Command::new("xdg-open");
+        let mut cmd = crate::syscmd::command("xdg-open");
         cmd.arg(url);
         cmd
     };
@@ -84,19 +84,19 @@ pub fn open_url(url: &str) -> Result<()> {
 pub fn open_path(path: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     let mut cmd = {
-        let mut cmd = std::process::Command::new("open");
+        let mut cmd = crate::syscmd::command("open");
         cmd.arg(path);
         cmd
     };
     #[cfg(target_os = "windows")]
     let mut cmd = {
-        let mut cmd = std::process::Command::new("explorer");
+        let mut cmd = crate::syscmd::command("explorer");
         cmd.arg(path);
         cmd
     };
     #[cfg(all(unix, not(target_os = "macos")))]
     let mut cmd = {
-        let mut cmd = std::process::Command::new("xdg-open");
+        let mut cmd = crate::syscmd::command("xdg-open");
         cmd.arg(path);
         cmd
     };

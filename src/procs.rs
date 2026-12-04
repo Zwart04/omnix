@@ -203,7 +203,7 @@ pub fn alive(pid: u32) -> bool {
     }
     #[cfg(all(unix, not(target_os = "linux")))]
     {
-        std::process::Command::new("kill")
+        crate::syscmd::command("kill")
             .args(["-0", &pid.to_string()])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -214,7 +214,7 @@ pub fn alive(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        std::process::Command::new("tasklist")
+        crate::syscmd::command("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/NH"])
             .output()
             .map(|out| String::from_utf8_lossy(&out.stdout).contains(&pid.to_string()))
@@ -289,7 +289,7 @@ pub fn stop(pid: u32, started: Option<u64>, exe: Option<&str>) -> bool {
     if pid == 0 || !identity_matches(pid, started, exe) {
         return false;
     }
-    std::process::Command::new("taskkill")
+    crate::syscmd::command("taskkill")
         .args(["/PID", &pid.to_string(), "/F"])
         .status()
         .map(|status| status.success())
@@ -384,10 +384,9 @@ mod imp {
 #[cfg(target_os = "macos")]
 mod imp {
     use super::Proc;
-    use std::process::Command;
 
     pub fn snapshot() -> Vec<Proc> {
-        let Ok(out) = Command::new("ps")
+        let Ok(out) = crate::syscmd::command("ps")
             .args(["-axo", "pid=,ppid=,rss=,comm="])
             .output()
         else {
@@ -424,14 +423,13 @@ mod imp {
 mod imp {
     use super::Proc;
     use std::os::windows::process::CommandExt;
-    use std::process::Command;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     pub fn snapshot() -> Vec<Proc> {
         let script = "Get-CimInstance Win32_Process | ForEach-Object { \
                       \"$($_.ProcessId)|$($_.ParentProcessId)|$($_.WorkingSetSize)|$($_.Name)\" }";
-        let Ok(out) = Command::new("powershell.exe")
+        let Ok(out) = crate::syscmd::command("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
@@ -507,7 +505,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn stop_refuses_a_pid_that_no_longer_matches_its_identity() {
-        let mut child = std::process::Command::new("sleep")
+        let mut child = crate::syscmd::command("sleep")
             .args(["60"])
             .spawn()
             .unwrap();
@@ -523,7 +521,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn stop_ends_the_process_whose_identity_matches() {
-        let mut child = std::process::Command::new("sleep")
+        let mut child = crate::syscmd::command("sleep")
             .args(["60"])
             .spawn()
             .unwrap();
@@ -537,7 +535,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_recycled_pid_is_not_alive_and_ours() {
-        let mut child = std::process::Command::new("sleep")
+        let mut child = crate::syscmd::command("sleep")
             .args(["60"])
             .spawn()
             .unwrap();

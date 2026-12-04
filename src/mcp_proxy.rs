@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::env;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::mpsc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -802,7 +802,7 @@ fn native_screenshot(proxy: &Proxy, args: &Value) -> Result<Value> {
                 .join(format!("native-{}.png", now()))
         });
     let exe = env::current_exe().context("find the omnix binary for a native screenshot")?;
-    let mut cmd = Command::new(exe);
+    let mut cmd = crate::syscmd::command(exe);
     cmd.arg("browser").arg("screenshot").arg(&url);
     if let Some(preset) = string_arg(args, &["preset"]) {
         cmd.arg("--preset").arg(preset);
@@ -915,7 +915,7 @@ fn pump(
 }
 
 fn exec_raw(args: &[String]) -> Result<()> {
-    let mut cmd = Command::new(browser::binary());
+    let mut cmd = crate::syscmd::command(browser::binary());
     cmd.arg("mcp").args(args);
     #[cfg(unix)]
     {
@@ -991,7 +991,7 @@ pub fn run(raw: &[String]) -> Result<()> {
     } else {
         Allowlist::load(&crate::root())?
     };
-    let mut cmd = Command::new(browser::binary());
+    let mut cmd = crate::syscmd::command(browser::binary());
     cmd.arg("mcp")
         .args(&forwarded)
         .stdin(Stdio::piped())

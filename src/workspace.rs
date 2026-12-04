@@ -64,7 +64,7 @@ fn save(root: &Path, state: &State) -> Result<()> {
 }
 
 pub fn current_branch(path: &Path) -> Option<String> {
-    let out = std::process::Command::new("git")
+    let out = crate::syscmd::command("git")
         .args(["-C", path.to_str()?, "rev-parse", "--abbrev-ref", "HEAD"])
         .output()
         .ok()?;

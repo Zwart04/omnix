@@ -4,7 +4,6 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -161,7 +160,7 @@ fn now() -> u64 {
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new("git")
+    let out = crate::syscmd::command("git")
         .arg("-C")
         .arg(root)
         .args(args)
@@ -1996,7 +1995,7 @@ mod tests {
         git(&dir, &["init", "-q"]).unwrap();
         fs::write(dir.join("README.md"), "x\n").unwrap();
         git(&dir, &["add", "."]).unwrap();
-        let out = Command::new("git")
+        let out = crate::syscmd::command("git")
             .args([
                 "-C",
                 dir.to_str().unwrap(),
@@ -2265,7 +2264,10 @@ mod tests {
         let (mut record, _) = create(&dir, "stopme", "codex", "x", None, false).unwrap();
         // A direct child, like the real worker: no shell exec can rewrite its
         // /proc identity between the capture and the signal.
-        let mut child = Command::new("sleep").args(["60"]).spawn().unwrap();
+        let mut child = crate::syscmd::command("sleep")
+            .args(["60"])
+            .spawn()
+            .unwrap();
         record.worker_pid = Some(child.id());
         let (started, exe) = process_identity(child.id()).unwrap();
         record.worker_started = Some(started);
@@ -2999,7 +3001,10 @@ mod tests {
     fn close_never_kills_a_pid_whose_identity_does_not_match() {
         let dir = temp_repo("pid-foreign");
         let (mut record, _) = create(&dir, "keepme", "codex", "x", None, false).unwrap();
-        let mut child = Command::new("sleep").args(["60"]).spawn().unwrap();
+        let mut child = crate::syscmd::command("sleep")
+            .args(["60"])
+            .spawn()
+            .unwrap();
         let (started, _exe) = process_identity(child.id()).unwrap();
         record.worker_pid = Some(child.id());
         // Wrong start time: this PID has been recycled since launch.

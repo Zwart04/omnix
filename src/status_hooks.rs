@@ -105,11 +105,10 @@ pub fn read_state(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
 
     fn run_hook(command: &str, file: &Path, stdin: &str) -> Option<String> {
         use std::io::Write;
-        let mut child = Command::new("/bin/sh")
+        let mut child = crate::syscmd::command("/bin/sh")
             .arg("-c")
             .arg(command)
             .env(ENV_FILE, file)
@@ -156,7 +155,7 @@ mod tests {
             Some("done")
         );
         // Outside Omnix the hook must do nothing and still succeed.
-        let ok = Command::new("/bin/sh")
+        let ok = crate::syscmd::command("/bin/sh")
             .arg("-c")
             .arg(hook("Stop"))
             .env_remove(ENV_FILE)
@@ -179,7 +178,7 @@ mod tests {
         let parsed: toml::Value = toml::from_str(&arg).unwrap();
         let script = parsed["notify"][2].as_str().unwrap().to_string();
         let file = dir.join("pane.state");
-        let status = Command::new("/bin/sh")
+        let status = crate::syscmd::command("/bin/sh")
             .arg("-c")
             .arg(&script)
             .arg("omnix-notify")

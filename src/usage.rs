@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -725,8 +725,8 @@ fn agy_running(key: &str) -> bool {
 
 fn query_antigravity(home: &Path, login: &AgyLogin) -> Option<Value> {
     let mut command = match agy_binary(home) {
-        Some(path) => Command::new(path),
-        None => Command::new("agy"),
+        Some(path) => crate::syscmd::command(path),
+        None => crate::syscmd::command("agy"),
     };
     if let Some(dir) = &login.gemini_dir {
         command.arg("--gemini_dir").arg(dir);
@@ -796,13 +796,13 @@ pub fn ram() -> Option<Value> {
     }
     #[cfg(target_os = "macos")]
     {
-        let total = std::process::Command::new("sysctl")
+        let total = crate::syscmd::command("sysctl")
             .args(["-n", "hw.memsize"])
             .output()
             .ok()
             .and_then(|out| String::from_utf8(out.stdout).ok())
             .and_then(|s| s.trim().parse::<u64>().ok())?;
-        let vm = std::process::Command::new("vm_stat")
+        let vm = crate::syscmd::command("vm_stat")
             .output()
             .ok()
             .and_then(|out| String::from_utf8(out.stdout).ok())?;
@@ -824,7 +824,7 @@ pub fn ram() -> Option<Value> {
     }
     #[cfg(target_os = "windows")]
     {
-        let out = std::process::Command::new("powershell")
+        let out = crate::syscmd::command("powershell")
             .args([
                 "-NoProfile",
                 "-Command",

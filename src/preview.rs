@@ -13,7 +13,7 @@ use std::fs;
 use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -388,7 +388,7 @@ pub fn start(root: &Path, name: &str, keep: bool) -> Result<Value> {
         meta.clone(),
     )?;
 
-    let mut cmd = Command::new(&config.runtime_executable);
+    let mut cmd = crate::syscmd::command(&config.runtime_executable);
     cmd.args(&args)
         .current_dir(&cwd)
         .stdin(Stdio::null())
@@ -751,7 +751,7 @@ mod tests {
     #[test]
     fn stop_never_signals_a_recycled_preview_pid() {
         use std::os::unix::process::CommandExt;
-        let mut child = Command::new("sleep")
+        let mut child = crate::syscmd::command("sleep")
             .args(["60"])
             .process_group(0)
             .spawn()

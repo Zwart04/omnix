@@ -428,7 +428,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_lock_whose_owner_pid_was_recycled_is_stale() {
-        let mut child = std::process::Command::new("sleep")
+        let mut child = crate::syscmd::command("sleep")
             .args(["60"])
             .spawn()
             .unwrap();

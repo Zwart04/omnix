@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 pub const MAX_ENTRIES: usize = 3000;
@@ -86,7 +86,7 @@ pub fn list(root: &Path, rel: &str) -> Result<Value> {
 }
 
 fn git(root: &Path, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
-    let mut child = Command::new("git")
+    let mut child = crate::syscmd::command("git")
         .arg("-C")
         .arg(root)
         .args(args)
@@ -315,7 +315,7 @@ pub fn search_contents(root: &Path, query: &str) -> Value {
 }
 
 fn rg(root: &Path, query: &str) -> Option<Vec<u8>> {
-    let mut child = Command::new("rg")
+    let mut child = crate::syscmd::command("rg")
         .current_dir(root)
         .args([
             "-n",
@@ -419,7 +419,7 @@ mod tests {
     fn status_letters_and_search_work_in_a_repo() {
         let root = temp("git");
         let git = |args: &[&str]| {
-            Command::new("git")
+            crate::syscmd::command("git")
                 .arg("-C")
                 .arg(&root)
                 .args(["-c", "user.email=t@e", "-c", "user.name=t"])

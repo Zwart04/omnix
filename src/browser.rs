@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::env;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Agent browser sessions outlive one `browser mcp` call only while that call
@@ -192,7 +192,7 @@ pub fn cookie_session_path(root: &std::path::Path) -> PathBuf {
 }
 
 fn lightpanda(args: &[&str]) -> Result<std::process::ExitStatus> {
-    Command::new(binary()).args(args).status().with_context(|| {
+    crate::syscmd::command(binary()).args(args).status().with_context(|| {
         format!(
             "could not run '{}'. Install Lightpanda or set OMNIX_LIGHTPANDA. See docs/browser.md",
             binary()
@@ -201,7 +201,10 @@ fn lightpanda(args: &[&str]) -> Result<std::process::ExitStatus> {
 }
 
 pub fn version() -> Option<String> {
-    let out = Command::new(binary()).arg("version").output().ok()?;
+    let out = crate::syscmd::command(binary())
+        .arg("version")
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -235,7 +238,7 @@ pub(crate) fn check_url(url: &str) -> Result<()> {
 pub fn fetch_text(url: &str, dump: &str) -> Result<String> {
     check_dump(dump)?;
     check_url(url)?;
-    let out = Command::new(binary())
+    let out = crate::syscmd::command(binary())
         .args(["fetch", url, "--dump", dump])
         .output()
         .with_context(|| {
@@ -288,7 +291,7 @@ pub fn serve(port: u16) -> Result<u16> {
             bail!("127.0.0.1:{port} is not free ({err}); stop that process or pass another --port");
         }
     }
-    let mut cmd = Command::new(binary());
+    let mut cmd = crate::syscmd::command(binary());
     cmd.args([
         "serve",
         "--host",
@@ -409,7 +412,7 @@ fn alive(pid: u32) -> bool {
     }
     #[cfg(all(unix, not(target_os = "linux")))]
     {
-        Command::new("kill")
+        crate::syscmd::command("kill")
             .args(["-0", &pid.to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -420,7 +423,7 @@ fn alive(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        Command::new("tasklist")
+        crate::syscmd::command("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/NH"])
             .output()
             .map(|out| String::from_utf8_lossy(&out.stdout).contains("lightpanda"))
@@ -669,7 +672,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_recycled_pid_is_never_signalled_and_the_session_is_stale() {
-        let mut child = Command::new("sleep").args(["60"]).spawn().unwrap();
+        let mut child = crate::syscmd::command("sleep")
+            .args(["60"])
+            .spawn()
+            .unwrap();
         let pid = child.id();
         let (started, exe) = crate::procs::identity(pid).unwrap();
         assert!(!stop_pid(pid, Some(started + 1), Some(&exe)));

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_CONTEXT: u64 = 256 * 1024;
@@ -59,7 +59,7 @@ pub struct Build {
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new("git")
+    let out = crate::syscmd::command("git")
         .arg("-C")
         .arg(root)
         .args(args)
@@ -207,7 +207,7 @@ fn binary_path(worktree: &Path, release: bool) -> PathBuf {
 
 fn build_one(worktree: &Path, release: bool) -> Result<Build> {
     let repo = repo_root(worktree)?;
-    let status = Command::new("cargo")
+    let status = crate::syscmd::command("cargo")
         .arg("build")
         .args(if release { vec!["--release"] } else { vec![] })
         .current_dir(&repo)
@@ -265,7 +265,7 @@ pub fn test(worktree: Option<PathBuf>, offline: bool) -> Result<Value> {
     let root =
         worktree.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let repo = repo_root(&root)?;
-    let mut command = Command::new("cargo");
+    let mut command = crate::syscmd::command("cargo");
     command.arg("test").current_dir(&repo);
     if offline {
         command.arg("--offline");
@@ -287,7 +287,7 @@ pub fn test(worktree: Option<PathBuf>, offline: bool) -> Result<Value> {
         let mut runs = Vec::new();
         for _ in 0..3 {
             let started = Instant::now();
-            let _ = Command::new(&binary)
+            let _ = crate::syscmd::command(&binary)
                 .arg("--help")
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -295,7 +295,7 @@ pub fn test(worktree: Option<PathBuf>, offline: bool) -> Result<Value> {
             runs.push(started.elapsed().as_secs_f64());
         }
         let started = Instant::now();
-        let _ = Command::new(&binary)
+        let _ = crate::syscmd::command(&binary)
             .args(["doctor", "--json"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -353,7 +353,7 @@ pub fn run(id: Option<&str>) -> Result<Value> {
     }
     let home = dev_home();
     fs::create_dir_all(&home)?;
-    let mut command = Command::new(&build.binary);
+    let mut command = crate::syscmd::command(&build.binary);
     command
         .current_dir(&build.worktree)
         .env("OMNIX_HOME", &home)
@@ -402,7 +402,7 @@ pub fn install(id: Option<&str>, restart: bool) -> Result<Value> {
     }
     let replaced = crate::update::replace_at(&exe, &bytes)?;
     if restart {
-        let _ = Command::new(&replaced).spawn();
+        let _ = crate::syscmd::command(&replaced).spawn();
     }
     let state = json!({
         "build": build.id,
@@ -434,7 +434,7 @@ pub fn restore(restart: bool) -> Result<Value> {
     let exe = std::env::current_exe().context("locate the running binary")?;
     let replaced = crate::update::replace_at(&exe, &bytes)?;
     if restart {
-        let _ = Command::new(&replaced).spawn();
+        let _ = crate::syscmd::command(&replaced).spawn();
     }
     atomic_write(
         &installed_path(),

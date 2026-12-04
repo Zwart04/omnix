@@ -412,7 +412,7 @@ fn history_db(root: &Path) -> PathBuf {
 /// Current branch of a working directory, shown on history cards. A missing
 /// repo or a detached HEAD is simply left blank.
 fn git_branch(dir: &str) -> Option<String> {
-    let output = std::process::Command::new("git")
+    let output = crate::syscmd::command("git")
         .arg("-C")
         .arg(dir)
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
@@ -489,7 +489,7 @@ fn native_pick_folder(_app: &App, start: Option<PathBuf>) -> Result<Option<Strin
          { Write-Output $d.SelectedPath }",
     );
 
-    let out = std::process::Command::new("powershell.exe")
+    let out = crate::syscmd::command("powershell.exe")
         .args(["-NoProfile", "-STA", "-Command", &script])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -518,7 +518,7 @@ fn native_pick_folder(_app: &App, start: Option<PathBuf>) -> Result<Option<Strin
     }
     script.push(')');
 
-    let out = std::process::Command::new("osascript")
+    let out = crate::syscmd::command("osascript")
         .args(["-e", &script])
         .output()
         .context("open the macOS folder picker")?;
@@ -4227,7 +4227,7 @@ mod tests {
 
     fn init_git_repo(dir: &std::path::Path) {
         let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
+            let out = crate::syscmd::command("git")
                 .args(args)
                 .current_dir(dir)
                 .output()

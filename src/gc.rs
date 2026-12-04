@@ -4,7 +4,6 @@
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::handoff;
@@ -17,7 +16,7 @@ fn now() -> u64 {
 }
 
 fn git(repo: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+    let out = crate::syscmd::command("git")
         .arg("-C")
         .arg(repo)
         .args(args)
@@ -233,7 +232,7 @@ mod tests {
     }
 
     fn run(repo: &Path, args: &[&str]) {
-        let ok = Command::new("git")
+        let ok = crate::syscmd::command("git")
             .arg("-C")
             .arg(repo)
             .args([

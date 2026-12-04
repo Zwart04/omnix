@@ -191,8 +191,8 @@ fn acquire() -> Result<Hold, String> {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn helper(program: &str, args: &[&str]) -> Result<Hold, String> {
-    use std::process::{Command, Stdio};
-    Command::new(program)
+    use std::process::Stdio;
+    crate::syscmd::command(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

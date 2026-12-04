@@ -489,7 +489,7 @@ mod tests {
     fn a_worktree_finds_the_main_checkout_as_its_project() {
         let dir = temp_dir("worktree-root");
         let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
+            let out = crate::syscmd::command("git")
                 .arg("-C")
                 .arg(&dir)
                 .args(["-c", "user.email=t@example.com", "-c", "user.name=T"])

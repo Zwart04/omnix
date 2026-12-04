@@ -638,7 +638,7 @@ pub fn verify_sha256(bytes: &[u8], expected: &str) -> Result<()> {
 }
 
 fn extract_archive(archive: &Path, staging: &Path) -> Result<()> {
-    let listing = Command::new("tar")
+    let listing = crate::syscmd::command("tar")
         .arg("-tzf")
         .arg(archive)
         .output()
@@ -655,7 +655,7 @@ fn extract_archive(archive: &Path, staging: &Path) -> Result<()> {
             bail!("archive entry escapes the plugin folder: {line}");
         }
     }
-    let status = Command::new("tar")
+    let status = crate::syscmd::command("tar")
         .args(["-xzf"])
         .arg(archive)
         .arg("-C")
@@ -1246,7 +1246,7 @@ fn spawn_request(
     ram_mb: u64,
 ) -> Result<Value> {
     let program = resolve_entry(dir, entry)?;
-    let mut command = Command::new(&program);
+    let mut command = crate::syscmd::command(&program);
     command.args(&entry[1..]);
     command.current_dir(dir);
     command.env_clear();

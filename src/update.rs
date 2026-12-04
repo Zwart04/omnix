@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 const API: &str = "https://api.github.com/repos/Zwart04/omnix/releases/latest";
@@ -198,7 +197,7 @@ fn parts(version: &str) -> (u64, u64, u64) {
 #[cfg(target_os = "windows")]
 fn install_asset(name: &str, bytes: &[u8], _version: &str, _restart: bool) -> Result<Value> {
     let path = temp_file(name, bytes)?;
-    Command::new(&path)
+    crate::syscmd::command(&path)
         .args(["/SILENT", "/CLOSEAPPLICATIONS", "/NORESTART"])
         .spawn()
         .with_context(|| format!("run {}", path.display()))?;
@@ -212,7 +211,7 @@ fn install_asset(name: &str, bytes: &[u8], _version: &str, _restart: bool) -> Re
 #[cfg(target_os = "macos")]
 fn install_asset(name: &str, bytes: &[u8], version: &str, _restart: bool) -> Result<Value> {
     let path = temp_file(name, bytes)?;
-    Command::new("open")
+    crate::syscmd::command("open")
         .arg(&path)
         .spawn()
         .context("open the disk image")?;
@@ -230,7 +229,7 @@ fn install_asset(name: &str, bytes: &[u8], version: &str, restart: bool) -> Resu
             if restart {
                 /* current_exe() after the rename reports "... (deleted)", so
                 relaunch the path captured before the swap. */
-                let _ = Command::new(&exe).spawn();
+                let _ = crate::syscmd::command(&exe).spawn();
             }
             return Ok(json!({
                 "ok": true,
@@ -240,7 +239,7 @@ fn install_asset(name: &str, bytes: &[u8], version: &str, restart: bool) -> Resu
         }
     }
     let path = temp_file(name, bytes)?;
-    let opened = Command::new("xdg-open")
+    let opened = crate::syscmd::command("xdg-open")
         .arg(&path)
         .status()
         .map(|status| status.success())

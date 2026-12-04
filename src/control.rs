@@ -89,7 +89,7 @@ fn zone() -> &'static (i64, String) {
     static ZONE: OnceLock<(i64, String)> = OnceLock::new();
     ZONE.get_or_init(|| {
         let read = |flag: &str| {
-            std::process::Command::new("date")
+            crate::syscmd::command("date")
                 .arg(flag)
                 .output()
                 .ok()
@@ -238,7 +238,7 @@ pub fn held(text: &str) -> Option<String> {
 /// webhook needs `OMNIX_NOTIFY_WEBHOOK=<url>`. No timer and no daemon.
 pub fn notify(title: &str, body: &str) {
     if std::env::var_os("OMNIX_NOTIFY_DESKTOP").is_some() {
-        let _ = std::process::Command::new("notify-send")
+        let _ = crate::syscmd::command("notify-send")
             .arg(title)
             .arg(body)
             .spawn();
@@ -833,7 +833,7 @@ mod tests {
             }
             fs::write(control_file(&dir), info.to_string()).unwrap();
         };
-        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let mut child = crate::syscmd::command("true").spawn().unwrap();
         let dead = child.id();
         child.wait().unwrap();
         write(Some(dead));
