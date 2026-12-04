@@ -3,7 +3,7 @@
 Notable changes to Omnix. Release notes for every tag are also on the
 [releases page](https://github.com/Zwart04/omnix/releases).
 
-## [Unreleased]
+## [0.9.6] - 2026-12-04
 
 ### Added
 
