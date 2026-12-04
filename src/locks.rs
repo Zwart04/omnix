@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_TTL: u64 = 4 * 60 * 60;
+/// Handoff leases end with `handoff close`; the TTL only bounds a record that
+/// was abandoned without closing.
+pub const RECORD_TTL: u64 = 3 * 24 * 60 * 60;
 const MAX_TTL: u64 = 7 * 24 * 60 * 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -129,8 +132,15 @@ fn write_new(path: &Path, lock: &Lock) -> Result<bool> {
 /// lock or one whose PID is gone (or has been recycled by another process) is
 /// stale and may be replaced.
 pub fn active(lock: &Lock) -> bool {
-    lock.expires_at > now()
-        && crate::procs::alive_and_ours(lock.pid, lock.pid_started, lock.pid_exe.as_deref())
+    if lock.expires_at <= now() {
+        return false;
+    }
+    // PID 0: the lease belongs to a record (a handoff), not to a process. The
+    // agent runs every command in a fresh `bash -c`, so a process-bound lease
+    // would die the moment the creating command returned. It lives until the
+    // handoff closes (which releases it) or the TTL runs out.
+    lock.pid == 0
+        || crate::procs::alive_and_ours(lock.pid, lock.pid_started, lock.pid_exe.as_deref())
 }
 
 fn ttl_value(ttl: u64) -> u64 {
@@ -144,16 +154,21 @@ pub fn default_owner() -> String {
             return owner.chars().take(120).collect();
         }
     }
-    if let Ok(pane) = std::env::var("OMNIX_PANE") {
-        let pane = pane.trim();
-        if !pane.is_empty() {
-            return format!("pane:{pane}");
+    // Omnix panes export OMNIX_PANE_KEY; OMNIX_PANE is the older name.
+    for var in ["OMNIX_PANE_KEY", "OMNIX_PANE"] {
+        if let Ok(pane) = std::env::var(var) {
+            let pane = pane.trim();
+            if !pane.is_empty() {
+                return format!("pane:{pane}");
+            }
         }
     }
     let user = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
         .unwrap_or_else(|_| "owner".into());
-    format!("{user}:{}", std::process::id())
+    // The calling shell, not this short-lived CLI: `lock acquire` followed by
+    // `lock release` from the same terminal must be the same owner.
+    format!("{user}:{}", holder_pid())
 }
 
 fn describe_holder(lock: &Lock) -> String {
@@ -209,14 +224,15 @@ impl Guard {
         }
     }
 
-    pub fn acquire(
+    /// A lease held by a record (PID 0) rather than by the calling process.
+    pub fn acquire_for_record(
         &mut self,
         resource: &str,
         owner: &str,
         ttl_secs: u64,
         meta: BTreeMap<String, String>,
     ) -> Result<Lock> {
-        let lock = acquire_with(&self.root, resource, owner, ttl_secs, meta)?;
+        let lock = acquire_as(&self.root, resource, owner, ttl_secs, 0, meta)?;
         if !self.ids.contains(&lock.id) {
             self.ids.push(lock.id.clone());
         }

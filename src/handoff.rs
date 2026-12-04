@@ -113,6 +113,9 @@ pub struct Handoff {
     pub start_at: Option<u64>,
     #[serde(default)]
     pub min_free_mb: Option<u64>,
+    /// `--max-parallel`: wait until fewer agent workers than this are busy.
+    #[serde(default)]
+    pub max_parallel: Option<usize>,
     /// True when this handoff is the team orchestrator, so the GUI can mark
     /// its tab and the quota watcher can ignore its chat text.
     #[serde(default)]
@@ -146,6 +149,7 @@ pub struct CreateOptions {
     pub after: Option<String>,
     pub start_at: Option<u64>,
     pub min_free_mb: Option<u64>,
+    pub max_parallel: Option<usize>,
     pub orchestrator: bool,
 }
 
@@ -388,6 +392,61 @@ pub fn find_in(repo: &Path, name: &str) -> Option<Handoff> {
         .max_by_key(|record| record.created_at)
 }
 
+/// What a worker produced, for `omnix agent read` when it has no open pane:
+/// the end of its headless log and its report. Lets an orchestrator look at a
+/// neighbour's result even after that pane is gone.
+pub fn read_output(name: &str, lines: usize) -> Result<serde_json::Value> {
+    let record =
+        find_any(name).with_context(|| format!("no Omnix pane or handoff matches '{name}'"))?;
+    let text = record
+        .log
+        .as_deref()
+        .map(|path| tail_text(Path::new(path), lines))
+        .unwrap_or_default();
+    let report = record.report.as_deref().and_then(|path| {
+        let bytes = fs::read(path).ok()?;
+        let cut = bytes.len().saturating_sub(64 * 1024);
+        Some(String::from_utf8_lossy(&bytes[cut..]).into_owned())
+    });
+    Ok(serde_json::json!({
+        "name": record.name,
+        "source": if record.log.is_some() { "log" } else { "record" },
+        "agent": record.agent,
+        "status": record.status,
+        "outcome": record.outcome,
+        "closed": record.closed,
+        "worktree": record.worktree,
+        "text": text,
+        "report": report,
+    }))
+}
+
+/// The last `lines` lines of a text file, read from at most its last 256 KiB,
+/// with terminal colour codes removed.
+pub fn tail_text(path: &Path, lines: usize) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = fs::File::open(path) else {
+        return String::new();
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let _ = file.seek(SeekFrom::Start(len.saturating_sub(256 * 1024)));
+    let mut bytes = Vec::new();
+    let _ = file.read_to_end(&mut bytes);
+    let text = crate::usage::strip_ansi(&String::from_utf8_lossy(&bytes));
+    last_lines(&text, lines)
+}
+
+/// Last `lines` non-empty-trailing lines of `text`.
+pub fn last_lines(text: &str, lines: usize) -> String {
+    let all: Vec<&str> = text.lines().map(|l| l.trim_end_matches('\r')).collect();
+    let mut end = all.len();
+    while end > 0 && all[end - 1].trim().is_empty() {
+        end -= 1;
+    }
+    let start = end.saturating_sub(lines.max(1));
+    all[start..end].join("\n")
+}
+
 pub fn find_any(name: &str) -> Option<Handoff> {
     list_all()
         .into_iter()
@@ -576,6 +635,8 @@ struct CreateRollback {
     repo: PathBuf,
     worktree: PathBuf,
     branch: String,
+    /// False when the worktree attached to a branch that already existed.
+    created_branch: bool,
     brief: Option<PathBuf>,
     record: Option<PathBuf>,
     armed: bool,
@@ -594,7 +655,11 @@ impl Drop for CreateRollback {
         }
         let path = self.worktree.to_string_lossy().to_string();
         let _ = git(&self.repo, &["worktree", "remove", "--force", &path]);
-        let _ = git(&self.repo, &["branch", "-D", &self.branch]);
+        // Only a branch this handoff created may go; an existing branch the
+        // worktree merely attached to holds the user's own commits.
+        if self.created_branch {
+            let _ = git(&self.repo, &["branch", "-D", &self.branch]);
+        }
         if let Some(brief) = &self.brief {
             let _ = fs::remove_file(brief);
         }
@@ -677,9 +742,6 @@ pub fn create_with(root: &Path, options: CreateOptions) -> Result<(Handoff, Path
     if !repo.is_dir() {
         bail!("repo not found: {}", repo.display());
     }
-    if let Some(fb) = &options.fallback {
-        crate::fallback::set(&repo, &agent, fb.clone())?;
-    }
     if let Some(existing) = find_in(&repo, &name) {
         bail!(
             "handoff '{name}' is already open ({}); close it or pick another name",
@@ -736,30 +798,33 @@ pub fn create_with(root: &Path, options: CreateOptions) -> Result<(Handoff, Path
 
     // Lease the worktree, branch, and declared paths before touching git. The
     // guard releases everything if a later step fails.
-    let owner = crate::locks::default_owner();
+    // Each handoff owns its own leases: two children of one orchestrator (or
+    // one OMNIX_OWNER) must still conflict on the same paths, and closing one
+    // must not release the other's. The lease lives with the record.
+    let owner = format!("handoff:{name}");
     let mut guard = crate::locks::Guard::new(&repo);
     let mut meta = BTreeMap::new();
     meta.insert("handoff".into(), name.clone());
     meta.insert("agent".into(), agent.clone());
-    guard.acquire(
+    guard.acquire_for_record(
         &format!("worktree:{}", worktree.display()),
         &owner,
-        crate::locks::DEFAULT_TTL,
+        crate::locks::RECORD_TTL,
         meta.clone(),
     )?;
-    guard.acquire(
+    guard.acquire_for_record(
         &format!("branch:{branch}"),
         &owner,
-        crate::locks::DEFAULT_TTL,
+        crate::locks::RECORD_TTL,
         meta.clone(),
     )?;
     for pattern in &options.paths {
         let mut path_meta = meta.clone();
         path_meta.insert("pattern".into(), pattern.clone());
-        guard.acquire(
+        guard.acquire_for_record(
             &format!("path:{pattern}"),
             &owner,
-            crate::locks::DEFAULT_TTL,
+            crate::locks::RECORD_TTL,
             path_meta,
         )?;
     }
@@ -772,16 +837,19 @@ pub fn create_with(root: &Path, options: CreateOptions) -> Result<(Handoff, Path
     if base != "HEAD" {
         add.push(&base);
     }
+    let mut created_branch = true;
     if let Err(first) = git(&repo, &add) {
         // Branch may already exist; attach to it instead of creating another.
         git(&repo, &["worktree", "add", &path, &branch])
             .with_context(|| format!("create worktree failed first as: {first}"))?;
+        created_branch = false;
     }
 
     let mut rollback = CreateRollback {
         repo: repo.clone(),
         worktree: worktree.clone(),
         branch: branch.clone(),
+        created_branch,
         brief: None,
         record: None,
         armed: true,
@@ -875,12 +943,17 @@ pub fn create_with(root: &Path, options: CreateOptions) -> Result<(Handoff, Path
         after: options.after,
         start_at: options.start_at,
         min_free_mb: options.min_free_mb,
+        max_parallel: options.max_parallel,
         orchestrator: options.orchestrator,
     };
     let record_path = write_record(&record)?;
     rollback.record = Some(record_path.clone());
     // The record now owns the lease ids; the guard must not release them.
     let _ = guard.disarm();
+    // Saved only once the handoff exists: a refused create changes nothing.
+    if let Some(fb) = &options.fallback {
+        crate::fallback::set(&repo, &agent, fb.clone())?;
+    }
     rollback.disarm();
     crate::control::event(
         "handoff-created",
@@ -1381,23 +1454,91 @@ fn free_ram_mb() -> Option<u64> {
 
 /// Machine-readable outstanding queue conditions, shared by the detached
 /// headless worker and the GUI waiting pane.
+/// Active non-orchestrator agent workers in the app's pane list. Plain
+/// shells, orchestrators, and read-only log panes never take a worker slot.
+pub fn active_worker_count(panes: &[serde_json::Value]) -> usize {
+    use serde_json::Value;
+    panes
+        .iter()
+        .filter(|pane| {
+            let is_agent = !pane
+                .get("agent")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .is_empty();
+            let is_orchestrator = pane
+                .get("orchestrator")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let read_only = pane
+                .get("readOnly")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let busy = matches!(
+                pane.get("state").and_then(Value::as_str),
+                Some("working" | "needs-approval")
+            );
+            is_agent && !is_orchestrator && !read_only && busy
+        })
+        .count()
+}
+
+/// Busy workers right now, read from the app's pane list (0 when the app is
+/// not running: a headless run has no panes to wait for).
+fn busy_workers() -> usize {
+    let run = crate::control::runtime_dir();
+    if crate::control::read_control(&run).is_none() {
+        return 0;
+    }
+    active_worker_count(&crate::control::read_panes(&run))
+}
+
+/// The agent of a pane-delivered handoff exited: write it to the record so
+/// `--after` queues, `handoff list`, and gc see the end even when the agent
+/// never ran `omnix handoff report`.
+pub fn mark_exited(name: &str, code: i64) {
+    let Some(mut record) = find_any(name) else {
+        return;
+    };
+    if record.exit_code.is_some() {
+        return;
+    }
+    record.exit_code = Some(code);
+    record.runtime_state = Some(if code == 0 { "done" } else { "failed" }.into());
+    record.updated_at = now();
+    let _ = write_record(&record);
+}
+
+/// Whether the handoff an `--after` waits on has ended, one way or another.
+fn after_finished(name: &str) -> bool {
+    list_all()
+        .into_iter()
+        .find(|h| h.name == name)
+        .map(|h| {
+            h.closed
+                || matches!(h.status.as_deref(), Some("done" | "failed" | "blocked"))
+                || matches!(
+                    h.outcome.as_str(),
+                    "delivered-headless" | "failed" | "blocked: quota"
+                )
+                || h.exit_code.is_some()
+        })
+        // A record that is gone (cleaned up, forgotten) cannot finish later;
+        // waiting on it would wait forever.
+        .unwrap_or(true)
+}
+
 pub fn queue_wait_reason(record: &Handoff) -> Option<String> {
     let mut waiting = Vec::new();
+    if let Some(max) = record.max_parallel {
+        let busy = busy_workers();
+        if busy >= max {
+            waiting.push(format!("workers:{busy}/{max}"));
+        }
+    }
     if let Some(after_name) = &record.after {
-        let done = list_all()
-            .into_iter()
-            .find(|h| &h.name == after_name)
-            .map(|h| {
-                h.closed
-                    || h.status.as_deref() == Some("done")
-                    || matches!(
-                        h.outcome.as_str(),
-                        "delivered-headless" | "failed" | "blocked: quota"
-                    )
-                    || h.exit_code.is_some()
-            })
-            .unwrap_or(false);
-        if !done {
+        if !after_finished(after_name) {
             waiting.push(format!("after:{after_name}"));
         }
     }
@@ -1421,20 +1562,7 @@ pub fn queue_wait_reason(record: &Handoff) -> Option<String> {
 pub fn queue_display(record: &Handoff) -> String {
     let mut parts = Vec::new();
     if let Some(after_name) = &record.after {
-        if list_all()
-            .into_iter()
-            .find(|h| &h.name == after_name)
-            .map(|h| {
-                !(h.closed
-                    || h.status.as_deref() == Some("done")
-                    || matches!(
-                        h.outcome.as_str(),
-                        "delivered-headless" | "failed" | "blocked: quota"
-                    )
-                    || h.exit_code.is_some())
-            })
-            .unwrap_or(true)
-        {
+        if !after_finished(after_name) {
             parts.push(format!("menunggu handoff {after_name}"));
         }
     }
@@ -1443,6 +1571,14 @@ pub fn queue_display(record: &Handoff) -> String {
             parts.push(format!(
                 "menunggu sampai {}",
                 crate::control::local_time(at)
+            ));
+        }
+    }
+    if let Some(max) = record.max_parallel {
+        let busy = busy_workers();
+        if busy >= max {
+            parts.push(format!(
+                "menunggu slot agent ({busy} sedang bekerja, maksimal {max})"
             ));
         }
     }
@@ -1471,10 +1607,17 @@ pub fn report(repo: &Path, name: &str, status: &str, text: &str) -> Result<Hando
     let repo = main_repo(repo)?;
     let mut record = find_in(&repo, &name)
         .with_context(|| format!("no open handoff '{name}' in {}", repo.display()))?;
-    // One source of truth: a repeat report with the same status (for example a
-    // headless worker after its agent already reported) changes nothing.
-    if record.report.is_some() && record.status.as_deref() == Some(status) {
-        return Ok(record);
+    // A repeat of the very same report (same status and text) changes
+    // nothing; a new text with the same status is a real update.
+    if record.status.as_deref() == Some(status) {
+        let same_text = record
+            .report
+            .as_deref()
+            .and_then(|path| fs::read_to_string(path).ok())
+            .is_some_and(|old| old == text);
+        if same_text {
+            return Ok(record);
+        }
     }
     let path = PathBuf::from(&record.repo)
         .join(".omnix")
@@ -1542,6 +1685,29 @@ fn branch_merged(repo: &Path, branch: &str, base: &str) -> bool {
         .any(|line| line == branch)
 }
 
+/// What `close` would refuse, checked before anything is stopped: the CLI
+/// must not kill the agent's pane for a close that then fails.
+pub fn close_precheck(repo: Option<&Path>, name: &str, force: bool) -> Result<Handoff> {
+    let name = slug(name)?;
+    let record = repo
+        .and_then(|repo| find_in(repo, &name))
+        .or_else(|| find_any(&name))
+        .with_context(|| format!("no open handoff '{name}'"))?;
+    let worktree = PathBuf::from(&record.worktree);
+    if !force && worktree.exists() && dirty_except(&worktree, &record.links)? {
+        bail!(
+            "worktree has uncommitted changes; commit or discard them first: {}",
+            worktree.display()
+        );
+    }
+    Ok(record)
+}
+
+/// Close a record already found (and prechecked) by the caller.
+pub fn close_found(record: Handoff, force: bool) -> Result<Handoff> {
+    close_record_with(record, force)
+}
+
 pub fn close(name: &str) -> Result<Handoff> {
     close_forced(name, false)
 }
@@ -1567,6 +1733,7 @@ pub fn close_in(repo: &Path, name: &str) -> Result<Handoff> {
     close_in_forced(repo, name, false)
 }
 
+#[cfg(test)]
 pub fn close_in_forced(repo: &Path, name: &str, force: bool) -> Result<Handoff> {
     let name = slug(name)?;
     let record = find_in(repo, &name)
@@ -1697,6 +1864,15 @@ fn close_record(record: Handoff) -> Result<Handoff> {
 /// `force` discards uncommitted work and leftover folders that git no longer
 /// tracks as a worktree. Callers must only pass it after the user confirmed it.
 fn close_record_with(mut record: Handoff, force: bool) -> Result<Handoff> {
+    // Refuse a dirty worktree before any process is signalled: the old order
+    // stopped the agent first and only then found the unsaved work.
+    let worktree = PathBuf::from(&record.worktree);
+    if !force && worktree.exists() && dirty_except(&worktree, &record.links)? {
+        bail!(
+            "worktree has uncommitted changes; commit or discard them first: {}",
+            worktree.display()
+        );
+    }
     // Stop a running or still-queued worker before the worktree disappears.
     // Only a process whose identity still matches its launch record is signalled.
     crate::procs::stop(
@@ -1844,6 +2020,101 @@ mod tests {
     }
 
     #[test]
+    fn an_auto_team_starts_workers_under_one_orchestrator() {
+        let repo = temp_repo("team-start");
+        let member = |agent: &str, model: &str, role: &str| crate::team::Member {
+            agent: agent.into(),
+            model: model.into(),
+            role: role.into(),
+        };
+        let team = crate::team::Team {
+            mode: "auto".into(),
+            orchestrator: "claude".into(),
+            on_quota: "orchestrator".into(),
+            members: vec![
+                member("claude", "", "planner"),
+                member("codex", "", "implementer"),
+                member("codex", "gpt-5.5", "reviewer"),
+            ],
+        };
+        crate::team::save_at(repo.as_ref(), team).unwrap();
+        let out = crate::team::start(repo.as_ref(), repo.as_ref(), "fix the login").unwrap();
+        let members = out["members"].as_array().unwrap();
+        assert_eq!(members.len(), 3);
+        let orch = members
+            .iter()
+            .find(|m| m["orchestrator"] == true)
+            .expect("one orchestrator");
+        let orch_name = orch["name"].as_str().unwrap();
+        let orch_prompt = orch["prompt"].as_str().unwrap();
+        assert!(
+            orch_prompt.contains("omnix agent read <worker>"),
+            "it can see a worker"
+        );
+        assert!(
+            orch_prompt.contains(&format!("--parent {orch_name}")),
+            "it knows how to summon a helper under itself"
+        );
+        for worker in members.iter().filter(|m| m["orchestrator"] != true) {
+            assert_eq!(worker["parent"].as_str(), Some(orch_name));
+            assert!(
+                Path::new(worker["cwd"].as_str().unwrap()).is_dir(),
+                "own worktree"
+            );
+            let name = worker["name"].as_str().unwrap();
+            assert!(
+                worker["prompt"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("omnix handoff report {name}"))
+            );
+            assert!(
+                orch_prompt.contains(name),
+                "the orchestrator is told every worker"
+            );
+            assert!(
+                find_any(name).is_some(),
+                "indexed so `agent read` finds it anywhere"
+            );
+        }
+        let models: Vec<&str> = members
+            .iter()
+            .map(|m| m["model"].as_str().unwrap())
+            .collect();
+        assert!(models.contains(&"gpt-5.5"), "a member keeps its model");
+        assert!(crate::team::start(repo.as_ref(), repo.as_ref(), "  ").is_err());
+    }
+
+    #[test]
+    fn a_closed_handoff_still_answers_agent_read() {
+        let repo = temp_repo("read-output");
+        let (record, path) = create_with(
+            repo.as_ref(),
+            CreateOptions {
+                name: "uji-baca".into(),
+                agent: "codex".into(),
+                prompt: "x".into(),
+                repo: Some(repo.as_ref().to_path_buf()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        remember(&path).unwrap();
+        let log = repo.as_ref().join("worker.log");
+        fs::write(&log, "\u{1b}[32mstep 1\u{1b}[0m\nstep 2\nRESULT ok\n\n").unwrap();
+        let mut saved = record.clone();
+        saved.log = Some(log.to_string_lossy().into_owned());
+        fs::write(&path, serde_json::to_vec_pretty(&saved).unwrap()).unwrap();
+        let out = read_output("uji-baca", 2).unwrap();
+        assert_eq!(
+            out["text"], "step 2\nRESULT ok",
+            "last lines, colour codes gone"
+        );
+        assert_eq!(out["source"], "log");
+        assert!(read_output("tidak-ada", 5).is_err());
+    }
+
+    #[test]
     fn slug_rules() {
         assert_eq!(slug("fix-login").unwrap(), "fix-login");
         assert!(slug("Fix Login").is_err());
@@ -1864,6 +2135,35 @@ mod tests {
             fs::read_to_string(&record.brief)
                 .unwrap()
                 .contains("do the thing")
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn failed_create_keeps_a_branch_it_did_not_make() {
+        let dir = temp_repo("keep-branch");
+        git(&dir, &["branch", "feature"]).unwrap();
+        let tip = git(&dir, &["rev-parse", "feature"]).unwrap();
+        let src = dir.join("source.txt");
+        fs::write(&src, "s\n").unwrap();
+        let err = create_with(
+            &dir,
+            CreateOptions {
+                name: "attach".into(),
+                agent: "codex".into(),
+                prompt: "do it".into(),
+                branch: Some("feature".into()),
+                links: vec![("README.md".into(), src)],
+                ..Default::default()
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("already exists in the worktree"), "{err}");
+        assert_eq!(
+            git(&dir, &["rev-parse", "feature"]).ok().as_deref(),
+            Some(tip.as_str()),
+            "the user's branch and its commits survive a failed handoff"
         );
         fs::remove_dir_all(&dir).ok();
     }
@@ -2187,12 +2487,78 @@ mod tests {
                 .count()
         };
         assert_eq!(count("handoff-report"), 1);
-        let second = report(&dir, "sekali", "done", "the worker also says done").unwrap();
-        assert_eq!(count("handoff-report"), 1, "Omnix must not report twice");
-        assert_eq!(second.report, first.report, "the first report wins");
+        let second = report(&dir, "sekali", "done", "agent is done").unwrap();
+        assert_eq!(
+            count("handoff-report"),
+            1,
+            "the same report twice is one fact"
+        );
+        assert_eq!(second.report, first.report);
+        let update = report(&dir, "sekali", "done", "agent is done; tests pass").unwrap();
+        assert_eq!(count("handoff-report"), 2, "a new text is a real update");
+        assert_eq!(
+            fs::read_to_string(update.report.as_deref().unwrap()).unwrap(),
+            "agent is done; tests pass"
+        );
         let third = report(&dir, "sekali", "failed", "then it failed").unwrap();
         assert_eq!(third.status.as_deref(), Some("failed"));
-        assert_eq!(count("handoff-report"), 2, "a status change is a new fact");
+        assert_eq!(count("handoff-report"), 3, "a status change is a new fact");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn two_handoffs_on_one_path_conflict_until_the_first_closes() {
+        let dir = temp_repo("path-lease");
+        let opts = |name: &str| CreateOptions {
+            name: name.into(),
+            agent: "codex".into(),
+            prompt: "edit src".into(),
+            paths: vec!["src/*".into()],
+            ..Default::default()
+        };
+        create_with(&dir, opts("pertama")).unwrap();
+        // Same process, same OMNIX_OWNER: still two different handoffs.
+        let err = create_with(&dir, opts("kedua")).unwrap_err().to_string();
+        assert!(err.contains("locked by handoff:pertama"), "{err}");
+        close_in(&dir, "pertama").unwrap();
+        create_with(&dir, opts("kedua")).unwrap();
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn max_parallel_waits_for_a_free_worker_slot() {
+        let dir = temp_repo("maxpar");
+        let (mut record, _) = create(&dir, "antre", "codex", "do it", None, false).unwrap();
+        let run =
+            std::env::temp_dir().join(format!("omnix-maxpar-{}-{}", std::process::id(), now()));
+        fs::create_dir_all(&run).unwrap();
+        let prev = std::env::var_os("OMNIX_RUN_DIR");
+        unsafe { std::env::set_var("OMNIX_RUN_DIR", &run) };
+        fs::write(
+            run.join("control.json"),
+            serde_json::json!({"pid": std::process::id(), "port": 1, "token": "t"}).to_string(),
+        )
+        .unwrap();
+        let pane = |agent: &str, state: &str, orch: bool| serde_json::json!({"agent": agent, "state": state, "orchestrator": orch});
+        crate::control::write_panes(
+            &run,
+            &[
+                pane("codex", "working", false),
+                pane("claude", "needs-approval", false),
+                pane("claude", "working", true),
+                pane("", "working", false),
+            ],
+        )
+        .unwrap();
+        record.max_parallel = Some(2);
+        assert_eq!(queue_wait_reason(&record).as_deref(), Some("workers:2/2"));
+        record.max_parallel = Some(3);
+        assert_eq!(queue_wait_reason(&record), None);
+        match prev {
+            Some(v) => unsafe { std::env::set_var("OMNIX_RUN_DIR", v) },
+            None => unsafe { std::env::remove_var("OMNIX_RUN_DIR") },
+        }
+        let _ = fs::remove_dir_all(&run);
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -2705,16 +3071,19 @@ mod tests {
             "home"
         );
 
-        let real = dir.join(".omnix").join("worktrees").join("real");
-        fs::create_dir_all(&real).unwrap();
-        let link = dir.join(".omnix").join("worktrees").join("link");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        record.worktree = link.to_string_lossy().into_owned();
-        assert!(
-            force_removal_problem(&dir, &record, &home).is_some(),
-            "symlink"
-        );
-        assert!(link.exists(), "the symlink must remain");
+        #[cfg(unix)]
+        {
+            let real = dir.join(".omnix").join("worktrees").join("real");
+            fs::create_dir_all(&real).unwrap();
+            let link = dir.join(".omnix").join("worktrees").join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            record.worktree = link.to_string_lossy().into_owned();
+            assert!(
+                force_removal_problem(&dir, &record, &home).is_some(),
+                "symlink"
+            );
+            assert!(link.exists(), "the symlink must remain");
+        }
 
         fs::remove_dir_all(&dir).ok();
         fs::remove_dir_all(&outside).ok();

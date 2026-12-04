@@ -7,14 +7,22 @@ mod claude_trust;
 mod control;
 #[cfg(all(feature = "gui", target_os = "linux"))]
 mod cookies;
+#[cfg(feature = "gui")]
+mod desktop_notify;
 mod dev;
+#[cfg(feature = "gui")]
+mod discover;
 mod fallback;
+#[cfg(feature = "gui")]
+mod files;
 #[cfg(feature = "gui")]
 mod gc;
 #[cfg(feature = "gui")]
 mod gui;
 mod handoff;
 mod history;
+#[cfg(feature = "gui")]
+mod keep_awake;
 mod locks;
 mod mcp_proxy;
 mod plugin;
@@ -29,6 +37,8 @@ mod setup;
 #[cfg(all(feature = "gui", target_os = "linux"))]
 mod shot;
 mod sources;
+#[cfg(feature = "gui")]
+mod status_hooks;
 mod team;
 mod update;
 mod usage;
@@ -62,6 +72,7 @@ const HELP: &str = r#"omnix - a light workbench for worktrees, agents, and brows
   omnix agent adopt --agent A [--session ID] [--cwd PATH] [--title TEXT]
   omnix agent wait <name|pane> [--until turn-done,needs-approval,exited,quota] [--timeout SEC] [--json]
   omnix agent send <name|pane> --text TEXT|--file FILE [--force]
+  omnix agent read <name|pane> [--lines N] [--json]   what that agent's screen shows
   omnix sleep [--workspace PATH]
   omnix resume [--workspace PATH] [--run]
   omnix status
@@ -434,7 +445,15 @@ fn cmd_agent(args: &[String]) -> Result<()> {
             let agent = value(args, "--agent").context("--agent is required")?;
             let session = value(args, "--session").context("--session is required")?;
             let cwd = value(args, "--cwd").unwrap_or_else(|| root().to_string_lossy().to_string());
-            let pane = value(args, "--pane").unwrap_or_else(|| "pane:1".into());
+            // Without --pane each session is its own entry: a fixed default
+            // key made every new `track` silently replace the previous one.
+            let pane = value(args, "--pane")
+                .or_else(|| {
+                    env::var("OMNIX_PANE_KEY")
+                        .ok()
+                        .filter(|k| !k.trim().is_empty())
+                })
+                .unwrap_or_else(|| format!("track:{agent}:{session}"));
             let ws = value(args, "--workspace")
                 .map(PathBuf::from)
                 .unwrap_or_else(root);
@@ -645,6 +664,52 @@ fn cmd_agent(args: &[String]) -> Result<()> {
                 );
             }
         }
+        Some("read") => {
+            let pos = positional(&args[1..], &["--lines", "--name"]);
+            let target = value(args, "--name")
+                .or_else(|| pos.first().cloned())
+                .context("usage: omnix agent read <name|pane> [--lines N] [--json]")?;
+            let lines = value(args, "--lines")
+                .map(|v| v.parse::<u64>().context("--lines must be a number"))
+                .transpose()?
+                .unwrap_or(80);
+            let request = json!({ "cmd": "read", "target": target, "lines": lines });
+            // Without the app, a handoff still answers from its log and report.
+            let reply = match control::request(&control::runtime_dir(), request) {
+                Ok(reply) => reply,
+                Err(err) => match handoff::read_output(&target, lines as usize) {
+                    Ok(found) => found,
+                    Err(_) => return Err(err),
+                },
+            };
+            if has(args, "--json") {
+                println!("{}", serde_json::to_string_pretty(&reply)?);
+            } else {
+                let name = reply
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|n| !n.is_empty())
+                    .or_else(|| reply.get("paneKey").and_then(Value::as_str))
+                    .unwrap_or(&target);
+                println!(
+                    "== {} [{}] ({})",
+                    name,
+                    reply
+                        .get("state")
+                        .or_else(|| reply.get("status"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("-"),
+                    reply.get("source").and_then(Value::as_str).unwrap_or("-")
+                );
+                println!(
+                    "{}",
+                    reply.get("text").and_then(Value::as_str).unwrap_or("")
+                );
+                if let Some(report) = reply.get("report").and_then(Value::as_str) {
+                    println!("\n== report\n{report}");
+                }
+            }
+        }
         Some("adopt") => {
             let agent = value(args, "--agent").context("--agent is required")?;
             if crate::agent::launch_cmd(&agent).is_none() {
@@ -687,7 +752,7 @@ fn cmd_agent(args: &[String]) -> Result<()> {
                 bail!("Omnix app is not running; pass --session <id> to resume a finished run");
             }
         }
-        _ => bail!("usage: omnix agent track|status|wait|send|adopt"),
+        _ => bail!("usage: omnix agent track|status|wait|send|read|adopt"),
     }
     Ok(())
 }
@@ -794,36 +859,6 @@ fn quota_block(
     }
 }
 
-/// Active non-orchestrator agent workers visible in `state.panes`.
-/// Plain terminal shells (`agent == ""`), orchestrators, and read-only log
-/// panes must not steal parallel worker slots.
-fn active_worker_count(panes: &[Value]) -> usize {
-    panes
-        .iter()
-        .filter(|pane| {
-            let is_agent = !pane
-                .get("agent")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .is_empty();
-            let is_orchestrator = pane
-                .get("orchestrator")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let read_only = pane
-                .get("readOnly")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let busy = matches!(
-                pane.get("state").and_then(Value::as_str),
-                Some("working" | "needs-approval")
-            );
-            is_agent && !is_orchestrator && !read_only && busy
-        })
-        .count()
-}
-
 /// Cheap, invoked-only gate: read live panes from the app, then decide whether
 /// to spawn now or queue the handoff. No background runner. A CLI handoff may
 /// run with the app closed, so a missing control socket skips the pane gate
@@ -831,23 +866,14 @@ fn active_worker_count(panes: &[Value]) -> usize {
 fn run_gate(
     agent: &str,
     model: Option<&str>,
-    max_parallel: usize,
     skip_parallel: bool,
     live_usage: bool,
 ) -> Result<Option<String>> {
+    // The worker limit itself is a queue condition on the record
+    // (`max_parallel`), so the waiting pane starts once a slot frees up.
     if !skip_parallel {
         let state = control::request(&control::runtime_dir(), json!({"cmd": "state"})).ok();
         if let Some(state) = &state {
-            let active = state
-                .get("panes")
-                .and_then(Value::as_array)
-                .map(|panes| active_worker_count(panes))
-                .unwrap_or(0);
-            if active >= max_parallel {
-                return Ok(Some(format!(
-                    "{active} worker(s) active (max {max_parallel})"
-                )));
-            }
             if state
                 .pointer("/memory/over")
                 .and_then(Value::as_bool)
@@ -884,10 +910,16 @@ fn cmd_handoff(args: &[String]) -> Result<()> {
                 println!("no handoffs");
             } else {
                 for record in records {
+                    // The list is a history; say which ones are already closed.
+                    let outcome = if record.closed {
+                        format!("closed ({})", record.outcome)
+                    } else {
+                        record.outcome.clone()
+                    };
                     println!(
                         "{:<18} {:<18} {:<10} {:<10} {}",
                         record.name,
-                        record.outcome,
+                        outcome,
                         record.agent,
                         record.status.unwrap_or_else(|| "-".into()),
                         record.paths.join(",")
@@ -941,17 +973,18 @@ fn cmd_handoff(args: &[String]) -> Result<()> {
             let name = value(args, "--name")
                 .or_else(|| pos.first().cloned())
                 .context("usage: omnix handoff close <name>")?;
+            let force = has(args, "--force");
+            let repo = handoff_repo(args).ok();
+            // Refuse first (unknown name, unsaved work), stop the pane after:
+            // a refused close must leave the agent running.
+            let found = handoff::close_precheck(repo.as_deref(), &name, force)?;
             if control::read_control(&control::runtime_dir()).is_some() {
                 let _ = control::request(
                     &control::runtime_dir(),
-                    json!({ "cmd": "closePane", "target": name }),
+                    json!({ "cmd": "closePane", "target": found.name }),
                 );
             }
-            let force = has(args, "--force");
-            let record = match handoff_repo(args) {
-                Ok(repo) => handoff::close_in_forced(&repo, &name, force)?,
-                Err(_) => handoff::close_forced(&name, force)?,
-            };
+            let record = handoff::close_found(found, force)?;
             println!("closed {} ({})", record.name, record.worktree);
         }
         _ => {
@@ -1004,6 +1037,12 @@ fn cmd_handoff(args: &[String]) -> Result<()> {
                 .transpose()
                 .context("--min-free-mb must be megabytes")?;
             let after = value(args, "--after");
+            // A typo here would leave the queue waiting forever.
+            if let Some(name) = &after {
+                if !handoff::list_all().iter().any(|h| &h.name == name) {
+                    bail!("--after: no handoff named '{name}' (see `omnix handoff list`)");
+                }
+            }
             let fallback_agent = value(args, "--fallback");
             let fallback_command = value(args, "--fallback-command");
             let fallback = if fallback_agent.is_some() || fallback_command.is_some() {
@@ -1048,8 +1087,37 @@ fn cmd_handoff(args: &[String]) -> Result<()> {
                 after,
                 start_at,
                 min_free_mb,
+                max_parallel: None,
                 orchestrator: has(args, "--orchestrator"),
             };
+            // A project team is an allowlist for every way in, not just the
+            // GUI picker: an orchestrator summoning a worker from its terminal
+            // gets the same answer. The member's model fills an empty --model.
+            let team_repo = options.repo.clone().unwrap_or_else(root);
+            if let Some(team_root) = team::find_root(&team_repo) {
+                let team = team::load_at(&team_root)?;
+                match team::resolve(
+                    &team,
+                    &options.agent,
+                    options.model.as_deref().unwrap_or(""),
+                ) {
+                    Ok(Some(member)) => {
+                        if options.model.is_none() && !member.model.is_empty() {
+                            options.model = Some(member.model.clone());
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) if !has(args, "--force") => {
+                        let allowed: Vec<String> =
+                            team.members.iter().map(team::member_key).collect();
+                        bail!(
+                            "{err}. Team members: {} (edit the team in the app, or pass --force)",
+                            allowed.join(", ")
+                        );
+                    }
+                    Err(_) => {}
+                }
+            }
             // Every argument and quota gate runs before the worktree exists, so a
             // rejected handoff leaves nothing behind for the next attempt.
             let mut queue_reason: Option<String> = None;
@@ -1103,10 +1171,15 @@ fn cmd_handoff(args: &[String]) -> Result<()> {
                     .transpose()
                     .context("--max-parallel must be a number")?
                     .unwrap_or(2);
+                if max_parallel == 0 {
+                    bail!("--max-parallel must be at least 1");
+                }
+                if !options.orchestrator {
+                    options.max_parallel = Some(max_parallel);
+                }
                 if let Some(reason) = run_gate(
                     &options.agent,
                     options.model.as_deref(),
-                    max_parallel,
                     options.orchestrator,
                     false,
                 )? {
@@ -1175,13 +1248,23 @@ fn cmd_handoff(args: &[String]) -> Result<()> {
                         }
                     }
                 } else {
-                    let reply = control::request(
+                    let reply = match control::request(
                         &control::runtime_dir(),
                         json!({
                             "cmd": "spawnHandoff",
                             "record": record,
                         }),
-                    )?;
+                    ) {
+                        Ok(reply) => reply,
+                        Err(err) => {
+                            // Nothing ran in the fresh worktree yet: take the
+                            // record back so a retry with the same name works.
+                            let _ = handoff::close_found(record.clone(), false);
+                            return Err(err.context(
+                                "the Omnix app did not open the handoff pane; nothing was started",
+                            ));
+                        }
+                    };
                     let pane = handoff::record_spawned(&mut record, &reply)?;
                     println!("pane:    {pane}");
                 }
@@ -1243,9 +1326,19 @@ fn cmd_fallback(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Leases live in the main repository, the same place handoffs put theirs:
+/// a worktree and its repo must see one lock table, not one each.
+fn lock_root(args: &[String]) -> PathBuf {
+    let base = value(args, "--repo")
+        .map(PathBuf::from)
+        .or_else(|| env::current_dir().ok());
+    base.and_then(|dir| handoff::main_repo(&dir).ok())
+        .unwrap_or_else(root)
+}
+
 fn cmd_lock(args: &[String]) -> Result<()> {
     let sub = args.first().map(String::as_str).unwrap_or("");
-    let pos = positional(&args[1..], &["--owner", "--ttl", "--meta"]);
+    let pos = positional(&args[1..], &["--owner", "--ttl", "--meta", "--repo"]);
     match sub {
         "acquire" => {
             let resource = pos.first().context(
@@ -1267,7 +1360,7 @@ fn cmd_lock(args: &[String]) -> Result<()> {
                 }
                 meta.insert(key.trim().to_string(), value.trim().to_string());
             }
-            let lock = locks::acquire_with(&root(), resource, &owner, ttl, meta)?;
+            let lock = locks::acquire_with(&lock_root(args), resource, &owner, ttl, meta)?;
             if has(args, "--json") {
                 println!("{}", serde_json::to_string_pretty(&lock)?);
             } else {
@@ -1280,16 +1373,19 @@ fn cmd_lock(args: &[String]) -> Result<()> {
         }
         "list" => {
             if has(args, "--prune") {
-                let removed = locks::prune(&root());
+                let removed = locks::prune(&lock_root(args));
                 if !has(args, "--json") {
                     println!("pruned {removed} stale lock(s)");
                 }
             }
-            let rows = locks::list(&root());
+            let rows = locks::list(&lock_root(args));
             if has(args, "--json") {
                 println!("{}", serde_json::to_string_pretty(&rows)?);
             } else if rows.is_empty() {
-                println!("no active locks ({})", locks::locks_dir(&root()).display());
+                println!(
+                    "no active locks ({})",
+                    locks::locks_dir(&lock_root(args)).display()
+                );
             } else {
                 for lock in rows {
                     println!(
@@ -1307,7 +1403,7 @@ fn cmd_lock(args: &[String]) -> Result<()> {
                 .first()
                 .context("usage: omnix lock release <resource|id> [--owner NAME] [--force]")?;
             let owner = value(args, "--owner").unwrap_or_else(locks::default_owner);
-            match locks::release(&root(), target, Some(&owner), has(args, "--force"))? {
+            match locks::release(&lock_root(args), target, Some(&owner), has(args, "--force"))? {
                 Some(lock) => println!("released: {} (owner {})", lock.resource, lock.owner),
                 None => println!("no lock named '{target}'"),
             }
@@ -1452,7 +1548,7 @@ fn cmd_usage(args: &[String]) -> Result<()> {
 }
 
 fn cmd_doctor(args: &[String]) -> Result<()> {
-    let agents = ["claude", "codex", "antigravity"];
+    let agents = ["claude", "codex", "antigravity", "opencode", "omp"];
     let mut rows = Vec::new();
     for agent in agents {
         let path = crate::agent::resolve(agent);
@@ -2829,6 +2925,14 @@ fn run_headless_worker(record_path: &Path, force: bool) -> Result<()> {
             let msg = format!("WIP [omnix] checkpoint {}", record.name);
             let _ = handoff::commit_wip(Path::new(&record.worktree), &msg, record.push_wip);
         }
+        // The agent may have run `omnix handoff report` itself while this
+        // worker held an older copy of the record: its report wins.
+        if let Some(fresh) = handoff::find_in(Path::new(&record.repo), &record.name) {
+            if fresh.report.is_some() {
+                record.status = fresh.status;
+                record.report = fresh.report;
+            }
+        }
         if record.report.is_none() {
             let repo = PathBuf::from(&record.repo);
             let summary = if tail_lines.is_empty() {
@@ -3070,7 +3174,7 @@ mod tests {
             json!({"paneKey": "ho:w2", "agent": "codex", "orchestrator": false, "state": "turn-done"}),
             json!({"paneKey": "ho:w3", "agent": "codex", "orchestrator": false, "state": "needs-approval"}),
         ];
-        assert_eq!(active_worker_count(&panes), 2);
+        assert_eq!(handoff::active_worker_count(&panes), 2);
     }
 
     #[test]

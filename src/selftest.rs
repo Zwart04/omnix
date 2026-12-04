@@ -95,6 +95,11 @@ pub const JS: &str = r#"
       const closeBtn = document.getElementById('win-close');
       const cs = getComputedStyle(strip);
       const blur = cs.backdropFilter || cs.webkitBackdropFilter || '';
+      // The first-run wizard may open on a fresh home; it is not what this
+      // step measures, so it steps aside while the layers are checked.
+      const setup = document.getElementById('setup-modal');
+      const setupWasHidden = setup ? setup.hidden : true;
+      if (setup) setup.hidden = true;
       btn.click();
       const item = menu.querySelector('.menu-item');
       const rect = item ? item.getBoundingClientRect() : null;
@@ -124,6 +129,7 @@ pub const JS: &str = r#"
         }
         modal.hidden = wasHidden;
       }
+      if (setup) setup.hidden = setupWasHidden;
 
       return {
         blur: blur,
@@ -226,6 +232,25 @@ pub const JS: &str = r#"
     await new Promise((r) => setTimeout(r, 800));
     const closed = await ask('browserClose', {});
     record('browserClose', closed.ok === true, JSON.stringify(closed.payload));
+
+    const awakeOn = await ask('keepAwake', { mode: 'on' });
+    record('keepAwakeOn', awakeOn.ok && awakeOn.payload.mode === 'on' &&
+      (awakeOn.payload.active === true || !!awakeOn.payload.error), JSON.stringify(awakeOn.payload));
+    const awakeAgent = await ask('keepAwake', { mode: 'agent' });
+    record('keepAwakeAgentIdle', awakeAgent.ok && awakeAgent.payload.active === false,
+      JSON.stringify(awakeAgent.payload));
+    const awakeOff = await ask('keepAwake', { mode: 'off' });
+    record('keepAwakeOff', awakeOff.ok && awakeOff.payload.active === false, JSON.stringify(awakeOff.payload));
+
+    const fsRoot = info.payload && info.payload.root;
+    const fsTop = await ask('fsList', { root: fsRoot, path: '' });
+    record('filesList', fsTop.ok && Array.isArray(fsTop.payload.entries), JSON.stringify(fsTop.payload).slice(0, 200));
+    const fsOut = await ask('fsList', { root: fsRoot, path: '../' });
+    record('filesStayInside', !fsOut.ok, JSON.stringify(fsOut.payload).slice(0, 200));
+    const fsStatus = await ask('fsStatus', { root: fsRoot });
+    record('filesStatus', fsStatus.ok && typeof fsStatus.payload.repo === 'boolean', JSON.stringify(fsStatus.payload).slice(0, 200));
+    const fsFind = await ask('fsSearch', { root: fsRoot, query: 'x', mode: 'names' });
+    record('filesSearch', fsFind.ok && Array.isArray(fsFind.payload.results), JSON.stringify(fsFind.payload).slice(0, 200));
 
     const failed = steps.filter((s) => !s.ok).length;
     record('done', failed === 0, failed + ' failed of ' + steps.length);

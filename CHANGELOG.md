@@ -3,6 +3,44 @@
 Notable changes to Omnix. Release notes for every tag are also on the
 [releases page](https://github.com/Zwart04/omnix/releases).
 
+## [Unreleased]
+
+### Added
+
+- **Quick Commands on the `Command` button**, as in Orca: save terminal
+  commands or agent prompts per project or globally, run the last one with one
+  click, and search, edit, copy, or remove them from the chevron menu.
+- **Search everything (`Ctrl+K`, "Jump to...")** replaces the plain command
+  list: grouped results for open tabs, workspaces and worktrees, actions, and
+  past sessions, Orca's ranking tiers (exact, prefix, word start, substring,
+  compact, one-letter typo), and a `Go to <url>` row for addresses.
+- **Go to file (`Ctrl+P`)** over the active project's files.
+- **Files tab in the right sidebar**: lazy folder tree, git status letters,
+  dimmed git-ignored entries, Names/Contents search (ripgrep or `git grep`),
+  and a context menu. The sidebar now has `Files` and `Agents` tabs.
+- **Keep computer awake** (On / Agent / Off) in the status bar, using the GNOME
+  session inhibitor, `systemd-inhibit`, or `caffeinate`.
+- `omnix agent read <name>` shows another agent's screen or log, so an
+  orchestrator can read its workers' results.
+
+### Fixed
+
+- Antigravity usage keeps the last good reading when one read fails, and each
+  Antigravity login gets its own quota row.
+- Login links open in the system browser instead of the in-app browser.
+- An X11 `BadWindow` error no longer closes the app when an agent stops.
+- Clicking a handoff row reuses its terminal instead of opening duplicates.
+- Codex usage shows again: newer Codex builds journal a `premium` limit bucket
+  with empty windows, and Omnix now falls back to the last snapshot that has
+  real 5h and weekly windows instead of reporting Codex as unknown.
+- A split no longer adds a tab per pane. As in Orca, the whole split is one tab
+  that shows its pane count and the loudest pane state; closing it closes every
+  pane after one question. Clicking into a pane makes it the active one.
+- The right sidebar has one hide control (the window bar button); the duplicate
+  inside the sidebar is gone.
+- Windows and macOS builds compile without warnings again (platform-only
+  unused code and a Unix-only test).
+
 ## [0.9.5] - 2026-12-03
 
 ### Changed

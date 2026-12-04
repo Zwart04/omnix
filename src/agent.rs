@@ -325,13 +325,15 @@ fn link_shared(target: &Path, link: &Path) -> Result<()> {
         return Ok(());
     }
     #[cfg(unix)]
-    std::os::unix::fs::symlink(target, link)?;
+    {
+        std::os::unix::fs::symlink(target, link)?;
+        Ok(())
+    }
     #[cfg(not(unix))]
     {
         let _ = (target, link);
         bail!("profile symlinks are only supported on Unix");
     }
-    Ok(())
 }
 
 /// Env that points a CLI at its profile folder, without touching the disk.
@@ -659,9 +661,11 @@ pub fn resume_args(agent: &str, session_id: &str) -> Result<Vec<String>> {
     Ok(match base_agent(agent) {
         "codex" => vec!["resume".into(), id],
         "rovo" => vec!["--restore".into(), id],
-        "opencode" | "opencode2" | "pi" | "kimi" | "omp" | "crush" => {
+        "opencode" | "opencode2" | "pi" | "kimi" | "crush" => {
             vec!["--session".into(), id]
         }
+        // OMP has no `--session`; `--resume` takes an id (or id prefix).
+        "omp" => vec!["--resume".into(), id],
         "copilot" => vec![format!("--resume={id}")],
         "cline" => vec!["--id".into(), id],
         "antigravity" => vec!["--conversation".into(), id],
@@ -755,6 +759,22 @@ pub fn new_session_id() -> String {
         hex(&bytes[8..10]),
         hex(&bytes[10..16])
     )
+}
+
+/// Claude writes a conversation to `<config>/projects/<dir>/<id>.jsonl` only
+/// after its first message. A pane opened and closed without one leaves an id
+/// that `--resume` cannot find ("No conversation found with session ID").
+pub fn claude_session_saved(home: &Path, root: &Path, agent: &str, session_id: &str) -> bool {
+    if !valid_id(session_id) {
+        return false;
+    }
+    let config = profile_dir_at(home, root, agent)
+        .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from))
+        .unwrap_or_else(|| home.join(".claude"));
+    let file = format!("{session_id}.jsonl");
+    std::fs::read_dir(config.join("projects"))
+        .map(|dirs| dirs.flatten().any(|dir| dir.path().join(&file).is_file()))
+        .unwrap_or(false)
 }
 
 /// Claude accepts `--session-id <uuid>` to name a fresh conversation, so the
@@ -1033,6 +1053,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_claude_id_without_a_transcript_is_not_resumable() {
+        let home = std::env::temp_dir().join(format!("omnix-claude-saved-{}", std::process::id()));
+        let id = "40ac7772-116b-45fa-a135-8640b8fbd897";
+        assert!(!claude_session_saved(&home, &home, "claude", id));
+        let dir = home.join(".claude/projects/-home-you-code");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{id}.jsonl")), "{}\n").unwrap();
+        assert!(claude_session_saved(&home, &home, "claude", id));
+        assert!(!claude_session_saved(&home, &home, "claude", "../etc"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn resume_flags_match_orca_table() {
         assert_eq!(
             resume_command("codex", "abc-123").unwrap(),
@@ -1063,6 +1096,11 @@ mod tests {
             "claude --resume u-1"
         );
         assert!(resume_args("copilot", "x").unwrap()[0].starts_with("--resume="));
+        // `omp --session` does not exist; a resumed OMP pane must use --resume.
+        assert_eq!(
+            resume_args("omp", "0199").unwrap(),
+            vec!["--resume", "0199"]
+        );
     }
 
     #[test]

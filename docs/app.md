@@ -360,6 +360,12 @@ dituju:
   grup menampung sampai empat pane. Picker layout di tiap bar mengatur seluruh
   grup: Auto menampilkan 2 berdampingan, 3 dengan satu pane lebar di bawah, dan
   4 dalam grid 2x2; Vertical memakai kolom setinggi penuh; Stacked menumpuk.
+  Seperti di Orca, satu grup split tampil sebagai **satu tab** di strip atas:
+  judulnya mengikuti pane yang terakhir diklik, angka kecil menunjukkan jumlah
+  pane, dan tanda status memakai keadaan paling penting dari semua pane-nya.
+  Tombol `×` atau klik tengah pada tab itu menutup semua pane di grupnya, dengan
+  satu pertanyaan kalau masih ada yang berjalan; `×` di bar pane hanya menutup
+  pane itu. Klik di dalam pane menjadikannya pane aktif.
 - **Bar status** — memori app dan agent, jumlah sesi/pesan index, dan toast
   singkat untuk hasil aksi.
 
@@ -631,7 +637,15 @@ omnix agent status
 omnix agent wait ho:fix-login --until turn-done,needs-approval --timeout 300
 omnix agent send ho:fix-login --text "lanjutkan test"
 omnix agent send ho:fix-login --file brief.md
+omnix agent read ho:fix-login --lines 120
 ```
+
+`agent read` menampilkan isi layar terminal agent itu seperti yang terlihat di
+Omnix (tanpa kode warna). Kalau handoff tidak punya pane, isinya diambil dari
+log dan laporannya, jadi orchestrator tetap bisa melihat hasil worker lain.
+`omnix handoff <nama> ... --run` dari terminal orchestrator memanggil worker
+baru; kalau proyek punya tim, hanya anggota tim yang diterima (`--force` untuk
+mengecualikan).
 
 `agent send` menolak pane yang sedang `needs-approval` kecuali diberi
 `--force`. Pesan yang memuat pola di `OMNIX_HOLD` (dipisah koma) atau
@@ -667,13 +681,62 @@ Pintasan yang benar-benar terpasang di `app/app.js`:
 
 | Pintasan | Aksi |
 | --- | --- |
-| `Ctrl/Cmd+K` | buka/tutup command palette |
-| `Ctrl/Cmd+Shift+P` | buka command palette |
+| `Ctrl/Cmd+K` | buka/tutup **Search everything** (judul `Jump to...`) |
+| `Ctrl/Cmd+Shift+P` | buka Search everything |
+| `Ctrl/Cmd+P` | **Go to file** (tidak aktif saat fokus di terminal, supaya `Ctrl+P` shell tetap jalan) |
+| `Ctrl/Cmd+Shift+E` | buka sidebar kanan di tab Files |
 | `Ctrl/Cmd+Shift+D` | split pane terminal aktif |
 | `Escape` | tutup palette, modal, atau menu yang terbuka |
 
 Aksi lain (tab baru, browser, handoff, settings) tersedia lewat tombol `+`,
-menu `Command`, dan rail. Di macOS, `Ctrl` diganti `Cmd`.
+Search everything, dan rail. Di macOS, `Ctrl` diganti `Cmd`.
+
+## Mengikuti Orca: Command, Search everything, Files, Keep awake
+
+- **Tombol `Command` = Quick Commands.** Belum ada perintah tersimpan: tombol
+  `+ Command` membuka dialog `Add Quick Command` (aksi `Terminal` atau `Agent`,
+  `Label`, perintah atau prompt, `Scope` Project/Global, `Append Enter`).
+  Sudah ada: tombol terbelah, kiri menjalankan perintah terakhir (`▶ label`),
+  chevron kanan membuka menu dengan kotak `Search quick commands...`, daftar
+  perintah project lalu global, aksi `Edit`/`Copy`/`Remove` per baris, dan
+  `+ Add Quick Command`. Perintah terminal ditulis ke terminal aktif (beberapa
+  baris digabung dengan `; `, Enter ditambahkan bila dipilih); tanpa terminal,
+  Omnix membuka terminal baru di project. Perintah agent membuka tab agent baru
+  dengan prompt itu. Disimpan di `localStorage` (`omnix.quickCommands`).
+- **Search everything (`Ctrl+K`).** Kosong: `Recent Chats & Terminals`,
+  `Recent Workspaces`, beberapa aksi. Mengetik: grup `Open Tabs`, `Workspaces`
+  (project dan worktree), `Actions & Settings` (minimal 2 huruf), dan
+  `Past Sessions`; grup yang paling cocok naik ke atas. Semua kata harus cocok
+  (urutan mutu: persis, awalan, awal kata, potongan, gabungan, salah ketik satu
+  huruf). Teks seperti `localhost:3000` atau `example.com` memberi baris
+  `Go to ...` yang membuka tab browser. Panah atas/bawah berputar, PageUp/Down
+  lompat 8, Enter membuka.
+- **Go to file (`Ctrl+P`).** Mencari nama file di project aktif (pakai
+  `git ls-files`, jadi file yang di-gitignore tidak ikut; di luar repo
+  menelusuri folder tanpa `node_modules`, `target`, `.git`, dan sejenisnya),
+  maksimal 200 hasil. Enter membuka dengan aplikasi bawaan OS, `Ctrl+Enter`
+  menyisipkan path ke terminal aktif.
+- **Sidebar kanan punya tab `Files` dan `Agents`.** Files: nama project,
+  tombol `Collapse folders` dan `Refresh files`, pilihan `Names`/`Contents`,
+  kotak `Find files`, lalu pohon folder (folder dulu, isi dimuat saat folder
+  dibuka, maksimal 3000 entri per folder). Huruf git di kanan: `M` diubah
+  (kuning), `U` baru (hijau), `A`, `D`, `R`, `C`; folder yang berisi
+  perubahan diberi titik. Yang di-gitignore tampil redup dengan tanda `⊘`.
+  Status git dibaca ulang tiap 10 detik hanya selama tab Files terlihat.
+  `Contents` memakai `rg` (atau `git grep` bila `rg` tidak ada), tidak peka
+  huruf besar, maksimal 300 baris dan 6 detik. Klik folder membuka/menutup,
+  dobel klik atau Enter membuka file dengan aplikasi bawaan, klik kanan
+  memberi `Open with Default App`, `Insert Path in Terminal`,
+  `New Terminal Here`, `Copy Path`, `Copy Relative Path`,
+  `Reveal in File Manager`. Path tidak bisa keluar dari folder project.
+- **Keep computer awake** (ikon cangkir di status bar). `On` = selalu menyala,
+  `Agent` = hanya selama ada agent yang sedang bekerja (status `working` dengan
+  proses hidup), `Off` = tidur normal (bawaan). Tooltip
+  `Keep computer awake: On/Active/Idle/Off`. Di GNOME Omnix meminta
+  `org.gnome.SessionManager.Inhibit` (suspend + idle) lewat D-Bus, jadi tidak
+  ada proses tambahan dan kuncinya lepas sendiri bila Omnix tertutup. Desktop
+  Linux lain memakai `systemd-inhibit`, macOS `caffeinate -i -d -w <pid>`.
+  Windows belum didukung (menu memberi pesan).
 
 ## Lokasi state
 

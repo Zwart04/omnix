@@ -106,3 +106,11 @@ Keep scratch output in the workspace or the system temp dir, not in the
 project root. Omnix state belongs in `.omnix/` (index, session records,
 handoffs, worktrees); do not edit those files by hand. `omnix history compact`
 reclaims the index after transcripts are deleted.
+
+## Working in a team
+
+- See what another agent's terminal shows: `omnix agent read <name> --lines 120`.
+- Give another agent work or a follow-up: `omnix agent send <name> --text "..."`,
+  then `omnix agent wait <name> --until turn-done,needs-approval,exited,quota`.
+- Finish a handoff with `omnix handoff report <name> --status done|blocked|failed --text "..."`.
+- Summon a helper (team members only): `omnix handoff <new-name> --repo <repo> --agent <agent> --parent <you> --prompt "..." --run`.

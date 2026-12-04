@@ -1,0 +1,1085 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Omnix — semua coding agent, satu workbench</title>
+<meta name="description" content="Omnix adalah workbench desktop Rust untuk terminal, worktree, sesi coding agent, dan browser. Satu jendela, local-first, tanpa Electron atau akun. Tersedia untuk Linux, macOS, dan Windows.">
+<meta name="theme-color" content="#050506">
+<meta property="og:title" content="Omnix — semua coding agent, satu workbench">
+<meta property="og:description" content="Terminal, worktree, riwayat sesi, dan browser dalam workbench Rust yang ringan. Local-first. Gratis dan open source.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://zwart04.github.io/omnix/">
+<meta property="og:image" content="https://raw.githubusercontent.com/Zwart04/omnix/master/docs/assets/omnix.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#050506;
+  --bg-soft:#09090b;
+  --panel:#0c0c0f;
+  --panel-2:#111114;
+  --line:rgba(255,255,255,.10);
+  --line-soft:rgba(255,255,255,.065);
+  --line-strong:rgba(255,255,255,.19);
+  --fg:#f4f4f2;
+  --muted:#a1a1aa;
+  --dim:#71717a;
+  --accent:#2f6bff;
+  --accent-hover:#4d80ff;
+  --green:#6ee7a8;
+  --amber:#f1c97b;
+  --paper:#efede7;
+  --ink:#09090b;
+  --radius:18px;
+  --max:1180px;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0;
+  background:var(--bg);
+  color:var(--fg);
+  font-family:"Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+  font-size:16px;
+  line-height:1.6;
+  -webkit-font-smoothing:antialiased;
+  overflow-x:hidden;
+}
+body::before{
+  content:"";position:fixed;inset:0;z-index:100;pointer-events:none;opacity:.022;
+  background-image:url("data:image/svg+xml,%3Csvg viewBox='0 0 220 220' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+a{color:inherit;text-decoration:none}
+img{max-width:100%;display:block}
+button{font:inherit;color:inherit}
+::selection{background:rgba(47,107,255,.4);color:#fff}
+:focus-visible{outline:2px solid #7ba0ff;outline-offset:3px;border-radius:6px}
+.wrap{width:min(calc(100% - 48px),var(--max));margin-inline:auto}
+.mono{font-family:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,monospace}
+.muted{color:var(--muted)}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+
+/* shared */
+.kicker{
+  display:inline-flex;align-items:center;gap:8px;margin-bottom:22px;
+  font-family:"Geist Mono",ui-monospace,monospace;font-size:11px;font-weight:500;
+  letter-spacing:.14em;text-transform:uppercase;color:var(--dim)
+}
+.kicker::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--green);box-shadow:0 0 0 4px rgba(110,231,168,.08)}
+.section{padding:120px 0;position:relative}
+.section-head{max-width:780px;margin-bottom:56px}
+.section-head h2{
+  margin:0 0 20px;font-size:clamp(2.5rem,5.2vw,4.7rem);line-height:.97;
+  letter-spacing:-.052em;font-weight:600;text-wrap:balance
+}
+.section-head p{margin:0;max-width:590px;color:var(--muted);font-size:clamp(1rem,1.4vw,1.15rem);line-height:1.65}
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:9px;
+  height:46px;padding:0 20px;border-radius:10px;border:1px solid var(--line);
+  background:var(--panel);color:var(--fg);font-size:14px;font-weight:500;white-space:nowrap;
+  transition:transform .18s ease,background .18s ease,border-color .18s ease
+}
+.btn:hover{transform:translateY(-1px);border-color:var(--line-strong);background:var(--panel-2)}
+.btn svg{width:16px;height:16px;flex:none}
+.btn-primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600;box-shadow:inset 0 1px 0 rgba(255,255,255,.16),0 10px 30px -12px rgba(47,107,255,.75)}
+.btn-primary:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
+.btn-ghost{background:rgba(255,255,255,.025)}
+.btn-sm{height:38px;padding:0 14px;font-size:13px;border-radius:9px}
+.btn-sm svg{width:14px;height:14px}
+.link-arrow{display:inline-flex;align-items:center;gap:7px;font-size:14px;font-weight:500;color:var(--fg);border-bottom:1px solid var(--line);padding-bottom:2px;transition:border-color .2s,color .2s}
+.link-arrow:hover{border-color:var(--fg)}
+.link-arrow svg{width:14px;height:14px}
+.reveal{opacity:0;transform:translateY(20px);transition:opacity .7s cubic-bezier(.2,.7,.2,1),transform .7s cubic-bezier(.2,.7,.2,1)}
+.reveal.in{opacity:1;transform:none}
+.d1{transition-delay:.08s}.d2{transition-delay:.16s}.d3{transition-delay:.24s}
+
+/* nav */
+.nav{position:sticky;top:0;z-index:50;transition:background .25s,border-color .25s,backdrop-filter .25s;border-bottom:1px solid transparent}
+.nav.scrolled{background:rgba(5,5,6,.78);border-color:var(--line-soft);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
+.nav-inner{display:flex;align-items:center;gap:30px;height:68px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:600;letter-spacing:-.02em;font-size:15px}
+.brand img{width:25px;height:25px;border-radius:6px;box-shadow:0 0 0 1px var(--line)}
+.nav-links{display:flex;align-items:center;gap:2px;margin-left:8px}
+.nav-links a{padding:7px 11px;border-radius:7px;font-size:13.5px;color:var(--muted);transition:color .16s,background .16s}
+.nav-links a:hover{color:var(--fg);background:rgba(255,255,255,.055)}
+.nav-actions{margin-left:auto;display:flex;align-items:center;gap:9px}
+.nav-github{display:inline-flex;align-items:center;gap:7px;height:38px;padding:0 12px;border-radius:9px;font-family:"Geist Mono",monospace;font-size:12px;color:var(--muted);border:1px solid transparent;transition:color .16s,background .16s}
+.nav-github:hover{color:var(--fg);background:rgba(255,255,255,.05)}
+.nav-github svg{width:16px;height:16px}
+.version-dot{width:5px;height:5px;border-radius:50%;background:var(--green);box-shadow:0 0 8px rgba(110,231,168,.6)}
+
+/* hero */
+.hero{position:relative;padding:92px 0 0;text-align:center;isolation:isolate}
+.hero::before{
+  content:"";position:absolute;z-index:-2;left:50%;top:-380px;width:1100px;height:760px;transform:translateX(-50%);
+  background:radial-gradient(ellipse at center,rgba(255,255,255,.075),transparent 62%);
+  pointer-events:none
+}
+.hero::after{
+  content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
+  background-image:linear-gradient(rgba(255,255,255,.024) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.024) 1px,transparent 1px);
+  background-size:72px 72px;
+  -webkit-mask-image:radial-gradient(ellipse 60% 55% at 50% 8%,#000 10%,transparent 75%);
+  mask-image:radial-gradient(ellipse 60% 55% at 50% 8%,#000 10%,transparent 75%)
+}
+.release-chip{
+  display:inline-flex;align-items:center;gap:9px;height:31px;padding:0 12px;margin-bottom:32px;
+  border:1px solid var(--line);border-radius:999px;background:rgba(12,12,15,.72);
+  font-family:"Geist Mono",monospace;font-size:11.5px;letter-spacing:.01em;color:var(--muted);
+  backdrop-filter:blur(10px);transition:border-color .2s,color .2s
+}
+.release-chip:hover{border-color:var(--line-strong);color:var(--fg)}
+.release-chip .tag{color:var(--dim)}
+.release-chip svg{width:12px;height:12px;color:var(--dim)}
+.hero h1{
+  margin:0 auto;max-width:1020px;
+  font-size:clamp(3.25rem,8.1vw,7.7rem);font-weight:600;line-height:.91;letter-spacing:-.067em;
+  text-wrap:balance
+}
+.hero h1 em{font-style:normal;color:#8a8a91;display:inline-block}
+.hero-sub{
+  margin:30px auto 0;max-width:625px;color:var(--muted);
+  font-size:clamp(1.02rem,1.5vw,1.2rem);line-height:1.62;letter-spacing:-.012em;text-wrap:balance
+}
+.hero-sub strong{color:#d8d8dc;font-weight:500}
+.hero-cta{display:flex;align-items:center;justify-content:center;gap:10px;margin-top:34px;flex-wrap:wrap}
+.hero-cta .btn{height:48px;padding:0 22px}
+.hero-note{display:flex;align-items:center;justify-content:center;gap:14px;margin-top:17px;color:var(--dim);font-size:12px}
+.hero-note span{display:inline-flex;align-items:center;gap:6px}
+.hero-note i{width:3px;height:3px;border-radius:50%;background:#3f3f46;font-style:normal}
+.orbit{position:absolute;inset:0;pointer-events:none;z-index:-1}
+.orbit-item{
+  position:absolute;display:inline-flex;align-items:center;gap:7px;height:33px;padding:0 11px 0 7px;
+  border:1px solid rgba(255,255,255,.09);border-radius:999px;background:rgba(15,15,18,.72);
+  box-shadow:0 10px 40px rgba(0,0,0,.25);backdrop-filter:blur(12px);
+  font-family:"Geist Mono",monospace;font-size:10.5px;color:#a1a1aa;
+  animation:drift 7s ease-in-out infinite alternate
+}
+.orbit-item b{display:grid;place-items:center;width:21px;height:21px;border-radius:6px;background:#1a1a1f;color:#e4e4e7;font-size:8px;font-weight:500;border:1px solid rgba(255,255,255,.07)}
+.orbit-item:nth-child(1){left:1.5%;top:26%;animation-delay:-1s}
+.orbit-item:nth-child(2){right:2%;top:20%;animation-delay:-3.2s}
+.orbit-item:nth-child(3){left:5.5%;top:56%;animation-delay:-4.5s}
+.orbit-item:nth-child(4){right:5.5%;top:51%;animation-delay:-2.2s}
+@keyframes drift{from{transform:translateY(-5px)}to{transform:translateY(7px)}}
+
+/* hero shot */
+.hero-shot-wrap{position:relative;margin-top:66px}
+.hero-shot-wrap::before{
+  content:"";position:absolute;z-index:-1;left:8%;right:8%;top:12%;height:60%;
+  background:rgba(47,107,255,.18);filter:blur(110px);border-radius:50%
+}
+.hero-shot{
+  position:relative;border:1px solid rgba(255,255,255,.13);border-radius:16px;overflow:hidden;
+  background:#0a0a0c;box-shadow:0 0 0 1px rgba(0,0,0,.7),0 40px 120px -30px rgba(0,0,0,.9),0 0 100px -40px rgba(47,107,255,.3);
+  transform:perspective(1800px) rotateX(1.4deg);transform-origin:center top
+}
+.shot-bar{display:flex;align-items:center;gap:8px;height:38px;padding:0 14px;border-bottom:1px solid rgba(255,255,255,.07);background:#0d0d10}
+.shot-dots{display:flex;gap:6px}
+.shot-dots i{width:8px;height:8px;border-radius:50%;background:#28282e}
+.shot-title{margin-inline:auto;font-family:"Geist Mono",monospace;font-size:10px;color:#5f5f68;letter-spacing:.02em}
+.shot-live{display:inline-flex;align-items:center;gap:5px;font-family:"Geist Mono",monospace;font-size:9px;color:#71717a}
+.shot-live i{width:4px;height:4px;border-radius:50%;background:var(--green)}
+.hero-shot img{width:100%;height:auto;aspect-ratio:3072/1664;object-fit:cover;object-position:top center}
+.shot-caption{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-top:15px;color:var(--dim);font-size:11.5px;text-align:left}
+.shot-caption .left{display:flex;align-items:center;gap:8px}
+.shot-caption .left svg{width:13px;height:13px}
+.shot-caption .right{font-family:"Geist Mono",monospace;font-size:10.5px;letter-spacing:.02em}
+
+/* marquee */
+.marquee{margin-top:88px;border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft);overflow:hidden;background:#070708}
+.marquee-track{display:flex;width:max-content;animation:marquee 34s linear infinite}
+.marquee:hover .marquee-track{animation-play-state:paused}
+.marquee-group{display:flex;align-items:center;flex:none}
+.marquee-group span{display:inline-flex;align-items:center;gap:10px;padding:15px 25px;font-family:"Geist Mono",monospace;font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;color:#71717a;white-space:nowrap}
+.marquee-group span::before{content:"";width:3px;height:3px;border-radius:50%;background:#3f3f46}
+.marquee-group span b{font-weight:500;color:#b4b4bb}
+@keyframes marquee{to{transform:translateX(-50%)}}
+
+/* agents */
+.agents{padding-top:132px}
+.agents-head{display:grid;grid-template-columns:1.05fr .72fr;gap:70px;align-items:end;margin-bottom:50px}
+.agents-head h2{margin:0;font-size:clamp(2.6rem,5vw,4.45rem);line-height:.98;letter-spacing:-.052em;font-weight:600}
+.agents-head p{margin:0 0 4px;color:var(--muted);font-size:16px;line-height:1.68}
+.agent-grid{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);border-left:1px solid var(--line)}
+.agent-card{position:relative;padding:23px 20px 21px;border-right:1px solid var(--line);border-bottom:1px solid var(--line);background:linear-gradient(180deg,rgba(255,255,255,.018),transparent);transition:background .2s}
+.agent-card:hover{background:rgba(255,255,255,.035)}
+.agent-card-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:27px}
+.agent-mark{display:grid;place-items:center;width:32px;height:32px;border-radius:8px;border:1px solid rgba(255,255,255,.1);background:#151519;color:#d7d7dc;font-family:"Geist Mono",monospace;font-size:9px;letter-spacing:-.02em}
+.agent-dot{width:5px;height:5px;border-radius:50%;background:var(--c,var(--green));opacity:.9;box-shadow:0 0 9px color-mix(in srgb,var(--c,var(--green)) 60%,transparent)}
+.agent-card h3{margin:0;font-size:14.5px;font-weight:500;letter-spacing:-.01em}
+.agent-card p{margin:3px 0 0;font-family:"Geist Mono",monospace;font-size:10px;color:var(--dim)}
+.agent-more{display:flex;align-items:center;justify-content:space-between;margin-top:24px;color:var(--dim);font-size:12px}
+.agent-more a{color:var(--muted);border-bottom:1px solid var(--line);transition:color .2s,border-color .2s}
+.agent-more a:hover{color:var(--fg);border-color:var(--fg)}
+
+/* feature splits */
+.feature-split{display:grid;grid-template-columns:1fr 1.12fr;gap:clamp(44px,7vw,100px);align-items:center;padding:110px 0;border-top:1px solid var(--line-soft)}
+.feature-split.flip{grid-template-columns:1.12fr 1fr}
+.feature-split.flip .feature-copy{order:2}
+.feature-copy .kicker{margin-bottom:19px}
+.feature-copy h2{margin:0 0 19px;font-size:clamp(2.2rem,4vw,3.7rem);line-height:.99;letter-spacing:-.055em;font-weight:600;text-wrap:balance}
+.feature-copy>p{margin:0 0 26px;color:var(--muted);font-size:15.5px;line-height:1.7;max-width:480px}
+.feature-list{margin:0;padding:0;list-style:none;display:grid;gap:12px}
+.feature-list li{position:relative;padding-left:23px;color:#c5c5cc;font-size:14px;line-height:1.55}
+.feature-list li::before{content:"";position:absolute;left:1px;top:7px;width:7px;height:7px;border:1px solid #4c4c55;border-radius:2px;background:rgba(255,255,255,.03)}
+.feature-list code{font-family:"Geist Mono",monospace;font-size:.88em;color:#e4e4e7;background:rgba(255,255,255,.06);padding:1px 5px;border-radius:4px}
+.feature-copy .link-arrow{margin-top:30px}
+
+.visual-shell{position:relative}
+.visual-shell::before{content:"";position:absolute;inset:-8% -6%;background:radial-gradient(circle at 60% 50%,rgba(47,107,255,.10),transparent 67%);filter:blur(32px);pointer-events:none}
+.ui-window{position:relative;border:1px solid var(--line);border-radius:14px;background:#0b0b0e;overflow:hidden;box-shadow:0 30px 90px -30px rgba(0,0,0,.9),inset 0 1px 0 rgba(255,255,255,.04)}
+.ui-top{display:flex;align-items:center;gap:8px;height:40px;padding:0 14px;border-bottom:1px solid var(--line-soft);background:#0e0e11}
+.ui-dots{display:flex;gap:5px}
+.ui-dots i{width:6px;height:6px;border-radius:50%;background:#2c2c32}
+.ui-title{margin-left:4px;font-family:"Geist Mono",monospace;font-size:10px;color:#6c6c75}
+.ui-chip{margin-left:auto;display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:5px;border:1px solid rgba(110,231,168,.16);background:rgba(110,231,168,.06);font-family:"Geist Mono",monospace;font-size:8.5px;letter-spacing:.04em;text-transform:uppercase;color:#8cddb4}
+.ui-body{padding:10px}
+.ui-row{display:flex;align-items:center;gap:11px;padding:10px 11px;border-radius:7px;font-family:"Geist Mono",monospace;font-size:10.5px;color:#a1a1aa;border-bottom:1px solid rgba(255,255,255,.045)}
+.ui-row:last-child{border-bottom:0}
+.ui-row .tick{color:var(--green);width:10px;flex:none}
+.ui-row .tick.pending{color:#52525b}
+.ui-row .label{width:65px;flex:none;color:#71717a}
+.ui-row code{margin-left:auto;text-align:right;color:#d4d4d8;font-family:inherit;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ui-term{margin-top:9px;border-top:1px solid var(--line-soft);padding:14px 12px 15px;font-family:"Geist Mono",monospace;font-size:10.5px;line-height:1.85;color:#a1a1aa}
+.ui-term .p{color:#71717a}.ui-term .cmd{color:#e4e4e7}
+.ui-term .ok{color:var(--green)}
+.ui-foot{display:flex;align-items:center;gap:7px;padding:0 13px 13px;font-family:"Geist Mono",monospace;font-size:9px;color:#52525b}
+.ui-foot .pulse{width:4px;height:4px;border-radius:50%;background:var(--green);box-shadow:0 0 0 3px rgba(110,231,168,.07)}
+
+.palette{padding:10px}
+.palette-search{display:flex;align-items:center;gap:9px;height:38px;padding:0 11px;border:1px solid var(--line);border-radius:8px;background:#101014;color:#71717a;font-family:"Geist Mono",monospace;font-size:10.5px}
+.palette-search svg{width:13px;height:13px;flex:none}
+.palette-search kbd{margin-left:auto;font-family:inherit;font-size:8px;border:1px solid var(--line);border-radius:4px;padding:2px 5px;color:#5f5f68}
+.palette-group{padding:12px 4px 4px;font-family:"Geist Mono",monospace;font-size:8px;letter-spacing:.12em;text-transform:uppercase;color:#52525b}
+.palette-item{display:flex;align-items:center;gap:9px;padding:8px 9px;border-radius:6px;font-family:"Geist Mono",monospace;font-size:10px;color:#a1a1aa}
+.palette-item.active{background:#18181d;color:#ececef}
+.palette-item .pi{display:grid;place-items:center;width:18px;height:18px;border-radius:4px;background:#1f1f25;color:#9a9aa3;font-size:7.5px;flex:none}
+.palette-item .kind{margin-left:auto;font-size:8.5px;color:#52525b}
+.palette-sep{height:1px;background:var(--line-soft);margin:7px 4px}
+.palette-cmd{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:9px;padding:7px 9px;font-family:"Geist Mono",monospace;font-size:9.5px;color:#71717a}
+.palette-cmd b{font-weight:400;color:#d4d4d8}
+.palette-cmd kbd{font-family:inherit;font-size:8px;border:1px solid var(--line);border-radius:4px;padding:2px 5px;color:#5f5f68}
+
+/* bento */
+.bento-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:12px}
+.bento{position:relative;padding:28px;border:1px solid var(--line);border-radius:14px;background:linear-gradient(160deg,rgba(255,255,255,.028),rgba(255,255,255,.008));overflow:hidden;transition:border-color .22s,background .22s}
+.bento:hover{border-color:rgba(255,255,255,.17);background:linear-gradient(160deg,rgba(255,255,255,.043),rgba(255,255,255,.012))}
+.bento.a{grid-column:span 4}.bento.b{grid-column:span 2}.bento.c{grid-column:span 2}.bento.d{grid-column:span 2}.bento.e{grid-column:span 2}
+.bento-icon{display:grid;place-items:center;width:34px;height:34px;margin-bottom:44px;border-radius:8px;border:1px solid var(--line);background:rgba(255,255,255,.035);color:#c8c8ce}
+.bento-icon svg{width:16px;height:16px}
+.bento h3{margin:0 0 8px;font-size:16px;font-weight:500;letter-spacing:-.015em}
+.bento p{margin:0;max-width:440px;color:var(--muted);font-size:13.5px;line-height:1.62}
+.bento p code{font-family:"Geist Mono",monospace;font-size:.9em;color:#e4e4e7}
+.bento .corner{position:absolute;top:22px;right:24px;font-family:"Geist Mono",monospace;font-size:9px;letter-spacing:.1em;color:#3f3f46}
+.keyrow{display:flex;gap:5px;margin-top:25px}
+.keyrow kbd{display:inline-flex;align-items:center;justify-content:center;height:26px;min-width:26px;padding:0 7px;border:1px solid var(--line);border-bottom-color:rgba(255,255,255,.18);border-radius:5px;background:#101014;font-family:"Geist Mono",monospace;font-size:9.5px;color:#8f8f98}
+.toggle-line{display:flex;align-items:center;gap:8px;margin-top:22px;font-family:"Geist Mono",monospace;font-size:9.5px;color:#71717a}
+.toggle-line i{width:23px;height:13px;padding:2px;border-radius:99px;background:var(--accent);display:block}
+.toggle-line i::after{content:"";display:block;width:9px;height:9px;border-radius:50%;background:#fff;margin-left:10px}
+.stat-line{display:flex;align-items:baseline;gap:7px;margin-top:22px}
+.stat-line b{font-size:26px;font-weight:500;letter-spacing:-.04em;color:#e4e4e7}
+.stat-line span{font-family:"Geist Mono",monospace;font-size:9px;letter-spacing:.08em;text-transform:uppercase;color:#5f5f68}
+.mini-bars{display:flex;align-items:flex-end;gap:3px;height:29px;margin-top:20px}
+.mini-bars i{display:block;width:5px;border-radius:1px 1px 0 0;background:#2f6bff;opacity:.75}
+.mini-bars i:nth-child(1){height:9px}.mini-bars i:nth-child(2){height:16px}.mini-bars i:nth-child(3){height:12px}.mini-bars i:nth-child(4){height:22px}.mini-bars i:nth-child(5){height:18px}.mini-bars i:nth-child(6){height:27px}.mini-bars i:nth-child(7){height:21px}.mini-bars i:nth-child(8){height:25px}.mini-bars i:nth-child(9){height:14px}
+
+/* open source */
+.paper{background:var(--paper);color:var(--ink);padding:110px 0;position:relative;overflow:hidden}
+.paper::after{content:"";position:absolute;right:-120px;top:-160px;width:520px;height:520px;border:1px solid rgba(0,0,0,.08);border-radius:50%;box-shadow:0 0 0 80px rgba(0,0,0,.018),0 0 0 160px rgba(0,0,0,.014);pointer-events:none}
+.paper .kicker{color:#73736b;margin-bottom:20px}
+.paper .kicker::before{background:#2f6bff;box-shadow:0 0 0 4px rgba(47,107,255,.1)}
+.paper-grid{display:grid;grid-template-columns:1fr 1fr;gap:clamp(44px,7vw,90px);align-items:center;position:relative;z-index:1}
+.paper h2{margin:0 0 22px;max-width:560px;font-size:clamp(2.8rem,5.3vw,4.9rem);line-height:.94;letter-spacing:-.06em;font-weight:600}
+.paper-copy p{max-width:440px;margin:0 0 27px;color:#5b5b55;font-size:15.5px;line-height:1.7}
+.paper-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.paper .btn{background:#0c0c0e;border-color:#0c0c0e;color:#f4f4f2}
+.paper .btn:hover{background:#242428;border-color:#242428}
+.paper .btn-ghost{background:transparent;border-color:rgba(0,0,0,.17);color:#1b1b1d}
+.paper .btn-ghost:hover{background:rgba(0,0,0,.05);border-color:rgba(0,0,0,.3)}
+.term-card{border-radius:12px;overflow:hidden;background:#0c0c0e;border:1px solid #1c1c20;box-shadow:0 28px 70px -34px rgba(0,0,0,.5)}
+.term-top{display:flex;align-items:center;height:38px;padding:0 13px;border-bottom:1px solid rgba(255,255,255,.07);font-family:"Geist Mono",monospace;font-size:9px;color:#5f5f68}
+.term-top .ui-dots i{background:#2a2a30}
+.term-top span{margin-left:9px}
+.term-copy{margin-left:auto;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border:0;border-radius:5px;background:transparent;color:#71717a;cursor:pointer}
+.term-copy:hover{background:rgba(255,255,255,.06);color:#e4e4e7}
+.term-copy svg{width:12px;height:12px}
+.term-copy.done{color:var(--green)}
+.term-code{padding:20px 20px 22px;font-family:"Geist Mono",monospace;font-size:11.5px;line-height:1.95;color:#c9c9d0;overflow-x:auto}
+.term-code .ln{display:block;white-space:pre}
+.term-code .p{color:#52525b;user-select:none}
+.term-code .c{color:#71717a}
+.term-code .g{color:#8cddb4}
+.paper-foot{display:flex;align-items:center;gap:16px;margin-top:22px;font-family:"Geist Mono",monospace;font-size:10px;color:#7b7b74;flex-wrap:wrap}
+.paper-foot span{display:inline-flex;align-items:center;gap:6px}
+.paper-foot svg{width:12px;height:12px}
+
+/* install */
+.install-head{display:flex;align-items:flex-end;justify-content:space-between;gap:40px;margin-bottom:42px}
+.install-head h2{margin:0;font-size:clamp(2.5rem,5vw,4.5rem);line-height:.97;letter-spacing:-.055em;font-weight:600}
+.install-head p{margin:0 0 5px;max-width:390px;color:var(--muted);font-size:14px}
+.os-chip{display:inline-flex;align-items:center;gap:8px;height:31px;padding:0 11px;border:1px solid var(--line);border-radius:999px;font-family:"Geist Mono",monospace;font-size:9.5px;color:#9a9aa2;white-space:nowrap}
+.os-chip .dot{width:4px;height:4px;border-radius:50%;background:var(--green);box-shadow:0 0 6px rgba(110,231,168,.6)}
+.install-shell{border:1px solid var(--line);border-radius:16px;overflow:hidden;background:#09090b}
+.install-row{display:grid;grid-template-columns:1.2fr 1.9fr auto;align-items:center;gap:24px;padding:20px 24px;border-bottom:1px solid var(--line-soft);transition:background .18s}
+.install-row:hover{background:rgba(255,255,255,.022)}
+.install-os{display:flex;align-items:center;gap:11px;font-size:14px;font-weight:500}
+.install-os svg{width:16px;height:16px;color:#8a8a93;flex:none}
+.install-os span{display:block;font-family:"Geist Mono",monospace;font-size:9px;font-weight:400;color:#5f5f68;margin-top:1px}
+.install-file{font-family:"Geist Mono",monospace;font-size:10.5px;color:#8f8f98;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.install-dl{display:inline-flex;align-items:center;gap:7px;height:33px;padding:0 11px;border:1px solid var(--line);border-radius:7px;font-size:11.5px;color:#d4d4d8;white-space:nowrap;transition:border-color .16s,background .16s}
+.install-dl:hover{border-color:var(--line-strong);background:rgba(255,255,255,.04)}
+.install-dl svg{width:12px;height:12px}
+.install-bottom{padding:22px 24px;background:#0c0c0f;border-top:1px solid var(--line)}
+.command-label{display:flex;align-items:center;gap:7px;margin-bottom:10px;font-family:"Geist Mono",monospace;font-size:9px;letter-spacing:.11em;text-transform:uppercase;color:#5f5f68}
+.command-label i{width:4px;height:4px;border-radius:50%;background:var(--green)}
+.code{display:flex;align-items:center;gap:12px;padding:12px 13px;border:1px solid var(--line-soft);border-radius:8px;background:#08080a}
+.code code{font-family:"Geist Mono",monospace;font-size:11px;color:#c4c4cc;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.code code .p{color:#52525b;user-select:none}
+.copy{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;flex:none;border:0;border-radius:5px;background:transparent;color:#71717a;cursor:pointer}
+.copy:hover{background:rgba(255,255,255,.06);color:#e4e4e7}
+.copy svg{width:13px;height:13px}
+.copy.done{color:var(--green)}
+.install-note{margin:17px 0 0;max-width:790px;color:#71717a;font-size:11.5px;line-height:1.65}
+.install-note code{font-family:"Geist Mono",monospace;color:#a1a1aa;font-size:.95em}
+.install-note a{color:#a1a1aa;text-decoration:underline;text-underline-offset:3px}
+.install-note a:hover{color:var(--fg)}
+
+/* faq */
+.faq-grid{display:grid;grid-template-columns:.8fr 1.2fr;gap:clamp(40px,7vw,100px);align-items:start}
+.faq-intro{position:sticky;top:100px}
+.faq-intro h2{margin:0 0 20px;font-size:clamp(2.4rem,4.6vw,4.1rem);line-height:.97;letter-spacing:-.055em;font-weight:600}
+.faq-intro p{margin:0;max-width:330px;color:var(--muted);font-size:14px;line-height:1.65}
+.faq-intro a{color:#d4d4d8;border-bottom:1px solid var(--line)}
+details{border-bottom:1px solid var(--line-soft)}
+details:first-child{border-top:1px solid var(--line-soft)}
+summary{display:flex;align-items:center;justify-content:space-between;gap:22px;padding:22px 0;font-size:15px;font-weight:500;letter-spacing:-.01em;cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary .plus{position:relative;flex:none;width:17px;height:17px;border:1px solid var(--line);border-radius:50%}
+summary .plus::before,summary .plus::after{content:"";position:absolute;left:50%;top:50%;width:7px;height:1px;background:#8f8f98;transform:translate(-50%,-50%);transition:transform .2s}
+summary .plus::after{transform:translate(-50%,-50%) rotate(90deg)}
+details[open] summary .plus::after{transform:translate(-50%,-50%) rotate(0)}
+details p{margin:0;padding:0 38px 24px 0;max-width:650px;color:var(--muted);font-size:13.5px;line-height:1.7}
+details p a{color:#d4d4d8;text-decoration:underline;text-underline-offset:3px}
+details p code{font-family:"Geist Mono",monospace;font-size:.92em;color:#c4c4cc}
+
+/* final */
+.final{padding:150px 0 140px;text-align:center;position:relative;overflow:hidden}
+.final::before{
+  content:"";position:absolute;left:50%;top:50%;width:900px;height:500px;transform:translate(-50%,-50%);
+  background:radial-gradient(ellipse,rgba(47,107,255,.13),transparent 64%);filter:blur(30px);pointer-events:none
+}
+.final .wrap{position:relative;z-index:1}
+.final h2{margin:0 auto 24px;max-width:880px;font-size:clamp(3rem,7vw,6.2rem);line-height:.93;letter-spacing:-.065em;font-weight:600;text-wrap:balance}
+.final p{margin:0 auto 34px;max-width:470px;color:var(--muted);font-size:16px;line-height:1.62}
+.final .hero-cta{margin-top:0}
+.final .support{margin-top:22px;font-size:11.5px;color:#5f5f68}
+.final .support a{color:#8f8f98;border-bottom:1px solid var(--line);transition:color .2s,border-color .2s}
+.final .support a:hover{color:var(--fg);border-color:var(--fg)}
+
+/* footer */
+footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040405}
+.foot-top{display:grid;grid-template-columns:1.5fr .8fr .8fr .8fr;gap:40px;padding-bottom:54px}
+.foot-brand .brand{font-size:15px;margin-bottom:14px}
+.foot-brand p{margin:0;max-width:260px;color:#5f5f68;font-size:12px;line-height:1.65}
+.foot-col h3{margin:0 0 13px;font-family:"Geist Mono",monospace;font-size:9px;letter-spacing:.12em;text-transform:uppercase;color:#4c4c54;font-weight:400}
+.foot-col a{display:block;margin:7px 0;font-size:12px;color:#8f8f98;transition:color .16s}
+.foot-col a:hover{color:#e4e4e7}
+.foot-bottom{display:flex;align-items:center;justify-content:space-between;gap:20px;padding-top:25px;border-top:1px solid var(--line-soft);color:#4c4c54;font-size:10.5px;flex-wrap:wrap}
+.foot-bottom .mono{font-size:9.5px;letter-spacing:.02em}
+.foot-bottom .status{display:inline-flex;align-items:center;gap:6px}
+.foot-bottom .status i{width:4px;height:4px;border-radius:50%;background:var(--green)}
+
+@media (max-width:1050px){
+  .orbit-item:nth-child(1),.orbit-item:nth-child(3){left:-.5%}
+  .orbit-item:nth-child(2),.orbit-item:nth-child(4){right:-.5%}
+  .agent-grid{grid-template-columns:repeat(3,1fr)}
+  .bento.a{grid-column:span 6}.bento.b{grid-column:span 3}.bento.c{grid-column:span 3}.bento.d{grid-column:span 3}.bento.e{grid-column:span 3}
+  .foot-top{grid-template-columns:1.5fr 1fr 1fr 1fr}
+}
+@media (max-width:860px){
+  :root{--max:100%}
+  .wrap{width:min(calc(100% - 36px),var(--max))}
+  .nav-links{display:none}
+  .nav-github span{display:none}
+  .nav-github{padding:0 9px}
+  .hero{padding-top:74px}
+  .hero h1{font-size:clamp(3rem,11.5vw,5rem);letter-spacing:-.06em}
+  .hero-sub{margin-top:25px;max-width:520px;font-size:15.5px}
+  .orbit{display:none}
+  .hero-shot-wrap{margin-top:50px}
+  .hero-shot{transform:none;border-radius:12px}
+  .shot-caption .right{display:none}
+  .marquee{margin-top:64px}
+  .section{padding:90px 0}
+  .agents{padding-top:96px}
+  .agents-head{grid-template-columns:1fr;gap:24px;margin-bottom:36px}
+  .agents-head p{max-width:540px}
+  .agent-grid{grid-template-columns:repeat(2,1fr)}
+  .feature-split,.feature-split.flip{grid-template-columns:1fr;gap:38px;padding:88px 0}
+  .feature-split.flip .feature-copy{order:0}
+  .feature-copy>p{max-width:none}
+  .paper{padding:90px 0}
+  .paper-grid{grid-template-columns:1fr;gap:48px}
+  .paper-copy p{max-width:none}
+  .install-head{display:block}
+  .install-head p{margin-top:20px;max-width:560px}
+  .os-chip{margin-top:20px}
+  .install-row{grid-template-columns:1.25fr 1fr auto;gap:14px;padding:17px 18px}
+  .install-file{font-size:9.5px}
+  .install-bottom{padding:19px 18px}
+  .faq-grid{grid-template-columns:1fr;gap:36px}
+  .faq-intro{position:static}
+  .faq-intro p{max-width:530px}
+  .foot-top{grid-template-columns:1.4fr 1fr 1fr;gap:30px}
+  .foot-brand{grid-column:1/-1}
+  .final{padding:110px 0 105px}
+}
+@media (max-width:620px){
+  .wrap{width:calc(100% - 28px)}
+  .nav-inner{height:60px;gap:14px}
+  .nav-actions .btn-sm{height:34px;padding:0 11px;font-size:12px}
+  .nav-actions .btn-sm svg{display:none}
+  .hero h1{font-size:clamp(2.8rem,13.3vw,4rem);line-height:.94}
+  .hero-sub{font-size:14.5px;line-height:1.62;max-width:400px}
+  .hero-cta{flex-direction:column;align-items:stretch;gap:9px;margin-top:28px}
+  .hero-cta .btn{width:100%}
+  .hero-note{font-size:10.5px;gap:7px;flex-wrap:wrap}
+  .hero-shot-wrap{margin-top:42px}
+  .shot-bar{height:32px}
+  .shot-title{font-size:8px}
+  .shot-live{display:none}
+  .shot-caption{font-size:9.5px}
+  .marquee-group span{padding:13px 17px;font-size:9px}
+  .agents{padding-top:78px}
+  .agent-card{padding:18px 14px}
+  .agent-card-top{margin-bottom:22px}
+  .agent-card h3{font-size:12.5px}
+  .agent-card p{font-size:8.5px}
+  .agent-more{font-size:10.5px;gap:10px}
+  .feature-split{padding:72px 0}
+  .feature-copy h2{font-size:clamp(2rem,9vw,2.8rem)}
+  .feature-copy>p{font-size:14px}
+  .feature-list li{font-size:12.5px}
+  .ui-row{font-size:9px;gap:7px;padding:9px 7px}
+  .ui-row .label{width:48px}
+  .ui-row code{font-size:8.5px}
+  .ui-term{font-size:8.5px;padding:12px 7px}
+  .palette-search{font-size:9px}
+  .palette-item{font-size:9px;padding:7px 6px}
+  .palette-item .kind{display:none}
+  .bento-grid{grid-template-columns:1fr;gap:10px}
+  .bento.a,.bento.b,.bento.c,.bento.d,.bento.e{grid-column:span 1}
+  .bento{padding:23px}
+  .bento-icon{margin-bottom:32px}
+  .paper h2{font-size:clamp(2.6rem,12vw,3.4rem)}
+  .term-code{font-size:9.5px;padding:16px 15px 18px}
+  .paper-actions .btn{width:100%}
+  .install-head h2{font-size:clamp(2.3rem,11vw,3.2rem)}
+  .install-row{grid-template-columns:1fr auto;gap:4px 12px;padding:15px 15px}
+  .install-file{grid-column:1/-1;grid-row:2;font-size:9px}
+  .install-dl{grid-column:2;grid-row:1;grid-row:1/span 1}
+  .install-os{font-size:12.5px}
+  .install-bottom{padding:16px 15px}
+  .code code{font-size:9px}
+  .install-note{font-size:10.5px}
+  summary{font-size:13.5px;padding:19px 0;gap:14px}
+  details p{font-size:12px;padding-right:18px}
+  .final{padding:95px 0 85px}
+  .final h2{font-size:clamp(2.7rem,13vw,3.8rem)}
+  .final p{font-size:14px}
+  .foot-top{grid-template-columns:1fr 1fr;gap:26px}
+  .foot-col:last-child{grid-column:1/-1}
+  .foot-bottom{align-items:flex-start;flex-direction:column;gap:8px}
+}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+  .reveal{opacity:1;transform:none}
+  .marquee-track{animation:none}
+}
+</style>
+</head>
+<body id="atas">
+
+<header class="nav" id="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="#atas"><img src="assets/icon.svg" alt=""> Omnix</a>
+    <nav class="nav-links" aria-label="Navigasi utama">
+      <a href="#agent">Agent</a>
+      <a href="#fitur">Fitur</a>
+      <a href="#sumber">Open source</a>
+      <a href="#pasang">Pasang</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <div class="nav-actions">
+      <a class="nav-github" href="https://github.com/Zwart04/omnix" target="_blank" rel="noopener" aria-label="Repositori Omnix di GitHub">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.11.79-.25.79-.56v-2.17c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.04 0 0 .97-.31 3.17 1.18a10.9 10.9 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.58.23 2.75.11 3.04.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.67.41.35.77 1.05.77 2.12v3.15c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+        <span class="version-dot"></span>
+        <span data-tag>v0.9.5</span>
+      </a>
+      <a class="btn btn-primary btn-sm" href="https://github.com/Zwart04/omnix/releases/latest">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+        Unduh
+      </a>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="wrap">
+      <div class="orbit" aria-hidden="true">
+        <span class="orbit-item"><b>CL</b>Claude Code</span>
+        <span class="orbit-item"><b>CX</b>Codex</span>
+        <span class="orbit-item"><b>OC</b>OpenCode</span>
+        <span class="orbit-item"><b>AG</b>Antigravity</span>
+      </div>
+
+      <a class="release-chip reveal" href="https://github.com/Zwart04/omnix/releases" target="_blank" rel="noopener">
+        <span class="version-dot"></span>
+        <span><span data-tag>v0.9.5</span> · GPL-3.0 · local-first</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg>
+      </a>
+
+      <h1 class="reveal d1">Semua coding agent.<br><em>Satu workbench.</em></h1>
+      <p class="hero-sub reveal d2">Kendalikan <strong>Claude Code, Codex, OpenCode,</strong> dan 24 CLI lain dari satu jendela Rust. Terminal, worktree, riwayat, browser — tanpa akun, cloud, atau satu pun proses Electron.</p>
+
+      <div class="hero-cta reveal d3">
+        <a class="btn btn-primary" href="https://github.com/Zwart04/omnix/releases/latest">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+          <span data-download-label>Unduh Omnix</span>
+        </a>
+        <a class="btn btn-ghost" href="https://github.com/Zwart04/omnix" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.11.79-.25.79-.56v-2.17c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.04 0 0 .97-.31 3.17 1.18a10.9 10.9 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.58.23 2.75.11 3.04.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.67.41.35.77 1.05.77 2.12v3.15c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+          Lihat source
+        </a>
+      </div>
+      <div class="hero-note reveal d3">
+        <span><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg> Gratis selamanya</span>
+        <i aria-hidden="true"></i>
+        <span>Linux · macOS · Windows</span>
+        <i aria-hidden="true"></i>
+        <a href="#pasang" style="color:#8f8f98;border-bottom:1px solid var(--line)">Cara pasang</a>
+      </div>
+    </div>
+
+    <div class="wrap">
+      <div class="hero-shot-wrap reveal">
+        <div class="hero-shot">
+          <div class="shot-bar">
+            <span class="shot-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="shot-title">omnix — workspace</span>
+            <span class="shot-live"><i></i> native webview</span>
+          </div>
+          <img src="assets/omnix.png" alt="Workspace Omnix memperlihatkan terminal coding agent, preview rencana, hasil test, dan panel riwayat sesi" width="3072" height="1664" fetchpriority="high" decoding="async">
+        </div>
+        <div class="shot-caption">
+          <span class="left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 17h16M4 12h16M4 7h10"/></svg> Satu workspace: terminal, agent, file, dan browser.</span>
+          <span class="right">RUST · WEBKIT · TANPA ELECTRON</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="marquee" aria-label="Sorotan teknis">
+      <div class="marquee-track">
+        <div class="marquee-group">
+          <span><b>27</b> CLI agent</span>
+          <span><b>PTY</b> native</span>
+          <span><b>SQLite FTS5</b> riwayat</span>
+          <span><b>4 pane</b> per tab</span>
+          <span><b>2 engine</b> browser</span>
+          <span><b>0</b> telemetri</span>
+          <span><b>GPL-3.0</b> open source</span>
+          <span>tanpa Electron</span>
+        </div>
+        <div class="marquee-group" aria-hidden="true">
+          <span><b>27</b> CLI agent</span>
+          <span><b>PTY</b> native</span>
+          <span><b>SQLite FTS5</b> riwayat</span>
+          <span><b>4 pane</b> per tab</span>
+          <span><b>2 engine</b> browser</span>
+          <span><b>0</b> telemetri</span>
+          <span><b>GPL-3.0</b> open source</span>
+          <span>tanpa Electron</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section agents" id="agent">
+    <div class="wrap">
+      <div class="agents-head reveal">
+        <div>
+          <div class="kicker">Bawa agent sendiri</div>
+          <h2>Langgananmu tetap milikmu.</h2>
+        </div>
+        <p>Omnix tidak menjual token dan tidak mengurung CLI di balik API baru. Pakai akun, profil, dan kuota yang sudah kamu bayar — satu agent dengan beberapa akun, atau banyak agent dalam satu layar.</p>
+      </div>
+      <div class="agent-grid reveal">
+        <article class="agent-card">
+          <div class="agent-card-top"><span class="agent-mark">CC</span><span class="agent-dot" style="--c:#d9a27a"></span></div>
+          <h3>Claude Code</h3>
+          <p>claude · profil akun</p>
+        </article>
+        <article class="agent-card">
+          <div class="agent-card-top"><span class="agent-mark">CX</span><span class="agent-dot" style="--c:#f0f0f2"></span></div>
+          <h3>Codex</h3>
+          <p>codex · kuota 5 jam</p>
+        </article>
+        <article class="agent-card">
+          <div class="agent-card-top"><span class="agent-mark">OC</span><span class="agent-dot" style="--c:#8ab4ff"></span></div>
+          <h3>OpenCode</h3>
+          <p>opencode · opencode2</p>
+        </article>
+        <article class="agent-card">
+          <div class="agent-card-top"><span class="agent-mark">OM</span><span class="agent-dot" style="--c:#9ee8c4"></span></div>
+          <h3>OMP</h3>
+          <p>omp · profile native</p>
+        </article>
+        <article class="agent-card">
+          <div class="agent-card-top"><span class="agent-mark">AG</span><span class="agent-dot" style="--c:#d7b6ff"></span></div>
+          <h3>Antigravity</h3>
+          <p>agy · login terpisah</p>
+        </article>
+        <article class="agent-card">
+          <div class="agent-card-top"><span class="agent-mark">CU</span><span class="agent-dot" style="--c:#e4e4e7"></span></div>
+          <h3>Cursor CLI</h3>
+          <p>cursor-agent · sesi</p>
+        </article>
+        <article class="agent-card">
+          <div class="agent-card-top"><span class="agent-mark">GM</span><span class="agent-dot" style="--c:#9fc5ff"></span></div>
+          <h3>Gemini CLI</h3>
+          <p>gemini · terminal</p>
+        </article>
+        <article class="agent-card">
+          <div class="agent-card-top"><span class="agent-mark">GR</span><span class="agent-dot" style="--c:#bdbdc4"></span></div>
+          <h3>Grok CLI</h3>
+          <p>grok · terminal</p>
+        </article>
+      </div>
+      <div class="agent-more reveal">
+        <span>+ 19 CLI lain, termasuk Copilot, Goose, Aider, dan Qwen Code.</span>
+        <a href="https://github.com/Zwart04/omnix#readme" target="_blank" rel="noopener">Daftar lengkap</a>
+      </div>
+    </div>
+  </section>
+
+  <section id="fitur">
+    <div class="wrap">
+      <div class="feature-split reveal">
+        <div class="feature-copy">
+          <div class="kicker">Handoff</div>
+          <h2>Satu tugas. Satu worktree. Satu bukti.</h2>
+          <p>Agent bekerja di worktree terpisah, lalu menyerahkan brief dan receipt. Tidak ada lagi jawaban “sudah selesai” tanpa jejak yang bisa diperiksa.</p>
+          <ul class="feature-list">
+            <li>Brief, branch, dan receipt dibuat otomatis untuk setiap handoff.</li>
+            <li>Receipt baru dianggap selesai setelah terminal membuktikannya.</li>
+            <li>Agent berikutnya melanjutkan dari brief yang sama, bukan dari memori chat.</li>
+          </ul>
+          <a class="link-arrow" href="https://github.com/Zwart04/omnix#readme" target="_blank" rel="noopener">Lihat alur handoff
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+          </a>
+        </div>
+        <div class="visual-shell">
+          <div class="ui-window">
+            <div class="ui-top">
+              <span class="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="ui-title">handoff / fix-login</span>
+              <span class="ui-chip">worktree</span>
+            </div>
+            <div class="ui-body">
+              <div class="ui-row"><span class="tick">✓</span><span class="label">worktree</span><code>.omnix/worktrees/fix-login</code></div>
+              <div class="ui-row"><span class="tick">✓</span><span class="label">branch</span><code>agent/fix-login</code></div>
+              <div class="ui-row"><span class="tick">✓</span><span class="label">brief</span><code>.omnix/handoffs/1733-fix-login.md</code></div>
+              <div class="ui-row"><span class="tick">✓</span><span class="label">receipt</span><code>unconfirmed</code></div>
+              <div class="ui-row"><span class="tick pending">●</span><span class="label">agent</span><code>codex · pane 2</code></div>
+              <div class="ui-term">
+                <div><span class="p">fix-login $</span> <span class="cmd">cargo test -- --test-threads=1</span></div>
+                <div class="ok">test result: ok. 214 lulus, 0 gagal</div>
+                <div><span class="p">fix-login $</span> <span class="cmd">receipt confirmed</span></div>
+              </div>
+              <div class="ui-foot"><span class="pulse"></span> bukti diterima · sesi tersimpan</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="feature-split flip reveal">
+        <div class="feature-copy">
+          <div class="kicker">Pencarian</div>
+          <h2>Semua jawaban, satu shortcut.</h2>
+          <p>Tidak perlu menebak ada di tab mana. <code style="font-family:'Geist Mono',monospace;font-size:.9em;color:#e4e4e7">Ctrl+K</code> mencari tab, workspace, aksi, sesi lama, dan URL sekaligus. <code style="font-family:'Geist Mono',monospace;font-size:.9em;color:#e4e4e7">Ctrl+P</code> langsung membuka file.</p>
+          <ul class="feature-list">
+            <li>Peringkat hasil mendahulukan yang paling mungkin dibuka.</li>
+            <li>Riwayat sesi tersimpan lokal di SQLite FTS5.</li>
+            <li>File tree punya status git, search isi, dan lazy loading.</li>
+          </ul>
+          <a class="link-arrow" href="https://github.com/Zwart04/omnix#readme" target="_blank" rel="noopener">Baca fitur pencarian
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+          </a>
+        </div>
+        <div class="visual-shell">
+          <div class="ui-window">
+            <div class="ui-top">
+              <span class="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="ui-title">Jump to…</span>
+              <span class="ui-chip" style="border-color:rgba(255,255,255,.12);background:rgba(255,255,255,.04);color:#8f8f98">Ctrl K</span>
+            </div>
+            <div class="palette">
+              <div class="palette-search">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+                fix login
+                <kbd>esc</kbd>
+              </div>
+              <div class="palette-group">Tab</div>
+              <div class="palette-item active"><span class="pi">T</span> fix-login <span class="kind">terminal</span></div>
+              <div class="palette-item"><span class="pi">A</span> codex · fix-login <span class="kind">agent</span></div>
+              <div class="palette-group">Sesi</div>
+              <div class="palette-item"><span class="pi">H</span> 1733-fix-login.md <span class="kind">handoff</span></div>
+              <div class="palette-item"><span class="pi">S</span> Login retry, 2 hari lalu <span class="kind">riwayat</span></div>
+              <div class="palette-sep"></div>
+              <div class="palette-cmd"><span>⌘</span><b>Split terminal</b><kbd>Ctrl D</kbd></div>
+              <div class="palette-cmd"><span>⌘</span><b>Go to file</b><kbd>Ctrl P</kbd></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="bento" style="padding-top:20px">
+    <div class="wrap">
+      <div class="section-head reveal">
+        <div class="kicker">Satu workbench, tanpa dekorasi</div>
+        <h2>Sedikit bagian. Masing-masing bekerja.</h2>
+        <p>Tidak ada panel yang hanya memenuhi layar. Setiap bagian memindahkan pekerjaan, bukan menambah pekerjaan baru.</p>
+      </div>
+
+      <div class="bento-grid reveal">
+        <article class="bento a">
+          <span class="corner">01</span>
+          <div class="bento-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></svg></div>
+          <h3>Terminal yang rapi</h3>
+          <p>Tab per project, split hingga empat pane, status agent di setiap tab. Satu split adalah satu tab — bukan empat tab yang tidak saling tahu.</p>
+          <div class="keyrow" aria-hidden="true"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>D</kbd><span style="align-self:center;margin-left:6px;color:#52525b;font-family:'Geist Mono',monospace;font-size:9px">split</span></div>
+        </article>
+        <article class="bento b">
+          <span class="corner">02</span>
+          <div class="bento-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5h6l2 2h10V19a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 19V6.5Z"/><path d="m9.5 12 2.5 2.5L15.5 11"/></svg></div>
+          <h3>Files &amp; Agents</h3>
+          <p>Pohon folder, status git, pencarian isi, dan semua sesi agent di satu sidebar.</p>
+          <div class="stat-line"><b>2</b><span>tab sidebar</span></div>
+        </article>
+        <article class="bento c">
+          <span class="corner">03</span>
+          <div class="bento-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg></div>
+          <h3>Dua mesin browser</h3>
+          <p>WebView native untuk halaman dan screenshot. Lightpanda untuk agent yang butuh DOM, crawl, dan otomasi ringan. Satu set tool.</p>
+          <div class="toggle-line"><i aria-hidden="true"></i> engine aktif</div>
+        </article>
+        <article class="bento d">
+          <span class="corner">04</span>
+          <div class="bento-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="3.2"/><path d="M5 20a7 7 0 0 1 14 0"/><path d="M18.5 5.5v4M16.5 7.5h4"/></svg></div>
+          <h3>Banyak akun, satu CLI</h3>
+          <p>Profil per akun untuk CLI yang mendukungnya, dengan kuota 5 jam dan mingguan per profil.</p>
+          <div class="mini-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        </article>
+        <article class="bento e">
+          <span class="corner">05</span>
+          <div class="bento-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3H4v5M15 3h5v5M9 21H4v-5M15 21h5v-5"/><circle cx="12" cy="12" r="3"/></svg></div>
+          <h3>Plugin, kalau perlu</h3>
+          <p>Command, agent, hook, dan panel lewat JSON-RPC. Si SHA-256, tampilkan izin, dan jangan jalankan sebelum dipanggil.</p>
+          <div class="stat-line"><b>0</b><span>RAM saat diam</span></div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="paper" id="sumber">
+    <div class="wrap paper-grid">
+      <div class="paper-copy reveal">
+        <div class="kicker">Open source</div>
+        <h2>Kode terbuka.<br>Arah pun terbuka.</h2>
+        <p>GPL-3.0, tanpa paywall, tanpa telemetri. Clone, baca, ubah, dan bangun sendiri kalau ada yang tidak cocok. Tidak perlu izin siapa pun.</p>
+        <div class="paper-actions">
+          <a class="btn" href="https://github.com/Zwart04/omnix" target="_blank" rel="noopener">
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.11.79-.25.79-.56v-2.17c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.04 0 0 .97-.31 3.17 1.18a10.9 10.9 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.58.23 2.75.11 3.04.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.67.41.35.77 1.05.77 2.12v3.15c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5Z"/></svg>
+            Fork di GitHub
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/Zwart04/omnix/blob/master/docs/app.md" target="_blank" rel="noopener">Baca dokumentasi</a>
+        </div>
+      </div>
+      <div class="reveal d1">
+        <div class="term-card">
+          <div class="term-top">
+            <span class="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span>build dari source</span>
+            <button class="term-copy copy" type="button" aria-label="Salin perintah build">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+            </button>
+          </div>
+          <div class="term-code" id="build-command">
+            <span class="ln"><span class="p">$ </span>git clone https://github.com/Zwart04/omnix.git</span>
+            <span class="ln"><span class="p">$ </span>cd omnix</span>
+            <span class="ln"><span class="p">$ </span>cargo build --release</span>
+            <span class="ln">&nbsp;</span>
+            <span class="ln"><span class="g"># butuh Rust 1.85+ dan WebKitGTK 4.1 di Linux</span></span>
+            <span class="ln"><span class="c"># baca docs/app.md untuk dependensi lain</span></span>
+          </div>
+        </div>
+        <div class="paper-foot">
+          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg> GPL-3.0-or-later</span>
+          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg> Tanpa akun Omnix</span>
+          <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m8 8-5 4 5 4M16 8l5 4-5 4M14 4l-4 16"/></svg> Rust native</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="pasang">
+    <div class="wrap">
+      <div class="install-head reveal">
+        <div>
+          <div class="kicker">Pasang</div>
+          <h2>Satu unduhan.<br>Tidak ada langganan.</h2>
+        </div>
+        <div>
+          <p>Omnix memakai WebView yang sudah ada di sistem, jadi tidak membawa browser kedua sebesar Electron.</p>
+          <div class="os-chip"><span class="dot"></span> Terdeteksi: <span data-os>Linux</span> <span data-arch></span></div>
+        </div>
+      </div>
+
+      <div class="install-shell reveal">
+        <div class="install-row">
+          <div class="install-os">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 8h4M7 12h10M7 16h7"/></svg>
+            <div>Debian / Ubuntu<span>x86_64 · .deb</span></div>
+          </div>
+          <div class="install-file">Omnix-<span data-version>0.9.5</span>-Linux-Debian-Ubuntu-x64.deb</div>
+          <a class="install-dl" href="https://github.com/Zwart04/omnix/releases/latest">Unduh
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+          </a>
+        </div>
+        <div class="install-row">
+          <div class="install-os">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m8 8-5 4 5 4M16 8l5 4-5 4M14 4l-4 16"/></svg>
+            <div>Arch Linux<span>x86_64 · pkg.tar.zst</span></div>
+          </div>
+          <div class="install-file">Omnix-<span data-version>0.9.5</span>-Linux-Arch-x64.pkg.tar.zst</div>
+          <a class="install-dl" href="https://github.com/Zwart04/omnix/releases/latest">Unduh
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+          </a>
+        </div>
+        <div class="install-row">
+          <div class="install-os">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/><circle cx="18" cy="17" r="2.4"/></svg>
+            <div>Linux portable<span>x86_64 · binary</span></div>
+          </div>
+          <div class="install-file">Omnix-<span data-version>0.9.5</span>-Linux-x64</div>
+          <a class="install-dl" href="https://github.com/Zwart04/omnix/releases/latest">Unduh
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+          </a>
+        </div>
+        <div class="install-row">
+          <div class="install-os">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 5.5 10.5 4v7H3ZM12 3.8 21 2.5v8.7h-9ZM3 12.5h7.5v7L3 18.2ZM12 12.5h9v8.2l-9-1.3Z"/></svg>
+            <div>Windows 10 / 11<span>x64 · Setup.exe</span></div>
+          </div>
+          <div class="install-file">Omnix-<span data-version>0.9.5</span>-Windows-x64-Setup.exe</div>
+          <a class="install-dl" href="https://github.com/Zwart04/omnix/releases/latest">Unduh
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+          </a>
+        </div>
+        <div class="install-row">
+          <div class="install-os">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M16.5 3.5c.3 2.2-1.7 4.4-3.8 4.2-.3-2.1 1.8-4.3 3.8-4.2ZM19 17.2c-.6 1.4-1.3 2.8-2.4 3.8-.8.7-1.7.6-2.6.2-.9-.4-1.7-.4-2.7 0-1 .4-1.8.6-2.6-.2-1.9-1.6-3.3-5.1-2.4-7.7.7-1.9 2.3-3 3.9-3 1 0 1.9.4 2.6.4.8 0 1.9-.5 3.1-.4 1.2.1 2.5.7 3.3 1.8-2.9 1.6-2.4 5.2.2 6.1Z"/></svg>
+            <div>macOS 11+<span>universal · Intel &amp; Apple Silicon</span></div>
+          </div>
+          <div class="install-file">Omnix-<span data-version>0.9.5</span>-macOS-universal.dmg</div>
+          <a class="install-dl" href="https://github.com/Zwart04/omnix/releases/latest">Unduh
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+          </a>
+        </div>
+        <div class="install-bottom">
+          <div class="command-label"><i></i> Debian / Ubuntu · satu perintah</div>
+          <div class="code">
+            <code><span class="p">$ </span>sudo apt install ./Omnix-<span data-version>0.9.5</span>-Linux-Debian-Ubuntu-x64.deb</code>
+            <button class="copy" type="button" aria-label="Salin perintah Debian">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+            </button>
+          </div>
+          <p class="install-note">Ganti versi bila perlu; semua berkas ada di <a href="https://github.com/Zwart04/omnix/releases" target="_blank" rel="noopener">GitHub Releases</a>. macOS ditandatangani ad-hoc dan belum dinotarisasi; Windows belum ditandatangani. Omnix tidak meminta akun atau kunci API miliknya sendiri.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="faq" style="padding-top:20px">
+    <div class="wrap faq-grid">
+      <div class="faq-intro reveal">
+        <div class="kicker">FAQ</div>
+        <h2>Pertanyaan, dijawab.</h2>
+        <p>Masih ada yang ganjil? Buka issue di GitHub atau baca dokumentasi teknisnya.</p>
+      </div>
+      <div class="reveal d1">
+        <details open>
+          <summary>Apakah Omnix mengirim kode saya ke cloud?<span class="plus" aria-hidden="true"></span></summary>
+          <p>Tidak. Omnix tidak punya akun, server, atau telemetri. Agent yang kamu jalankan tetap menghubungi penyedia modelnya masing-masing, sama seperti saat dijalankan di terminal biasa. Riwayat sesi, worktree, dan konfigurasi disimpan lokal.</p>
+        </details>
+        <details>
+          <summary>Agent apa saja yang didukung?<span class="plus" aria-hidden="true"></span></summary>
+          <p>Sekitar 27 CLI, termasuk Codex, OpenCode, OMP, Antigravity, Gemini, Copilot, Cursor, Goose, Aider, dan beberapa CLI baru. Daftar lengkap ada di <a href="https://github.com/Zwart04/omnix" target="_blank" rel="noopener">README</a>. Satu CLI bisa punya beberapa profil akun.</p>
+        </details>
+        <details>
+          <summary>Apakah ini pengganti terminal atau IDE?<span class="plus" aria-hidden="true"></span></summary>
+          <p>Bukan. Omnix adalah workbench untuk orang yang menjalankan beberapa agent sekaligus. Terminal tetap terminal; Omnix menambahkan worktree, riwayat, status, handoff, dan browser di sekitarnya. Editor tetap di tool favoritmu.</p>
+        </details>
+        <details>
+          <summary>Kenapa aplikasi tidak mau terbuka di Linux?<span class="plus" aria-hidden="true"></span></summary>
+          <p>Biasanya WebKitGTK belum terpasang. Paket <code>.deb</code> dan pacman menanganinya; untuk binary portable, pasang <code>libwebkit2gtk-4.1</code> lewat package manager distro. Kalau tetap gagal, jalankan dari terminal untuk melihat pesan errornya.</p>
+        </details>
+        <details>
+          <summary>Apakah Omnix gratis?<span class="plus" aria-hidden="true"></span></summary>
+          <p>Ya. GPL-3.0-or-later, tanpa paywall dan tanpa fitur yang dikunci. Kalau berguna, kamu bisa mendukung pengembangan lewat Tako; itu opsional.</p>
+        </details>
+        <details>
+          <summary>Apakah saya bisa ikut berkontribusi?<span class="plus" aria-hidden="true"></span></summary>
+          <p>Repo publik dan lisensi GPL berlaku. Untuk perubahan besar, buka issue dulu supaya arahnya jelas. Panduan build dan arsitektur ada di folder <code>docs/</code> pada repo.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <section class="final">
+    <div class="wrap">
+      <div class="kicker reveal" style="justify-content:center">Agent-mu, satu layar</div>
+      <h2 class="reveal">Agent-mu layak dapat lebih dari terminal.</h2>
+      <p class="reveal d1">Gratis, open source, dan siap dipakai dalam hitungan detik. Bawa agent serta akun yang sudah kamu miliki.</p>
+      <div class="hero-cta reveal d2">
+        <a class="btn btn-primary" href="https://github.com/Zwart04/omnix/releases/latest">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+          <span data-download-label>Unduh Omnix</span>
+        </a>
+        <a class="btn btn-ghost" href="https://github.com/Zwart04/omnix" target="_blank" rel="noopener">Lihat source</a>
+      </div>
+      <p class="support reveal d3">Suka? <a href="https://tako.id/Zwart04/gift" target="_blank" rel="noopener">Traktir developer secangkir kopi</a>. Opsional, selalu.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="foot-top">
+      <div class="foot-brand">
+        <a class="brand" href="#atas"><img src="assets/icon.svg" alt=""> Omnix</a>
+        <p>Workbench ringan untuk terminal, worktree, sesi agent, dan browser. Dibuat dengan Rust.</p>
+      </div>
+      <div class="foot-col">
+        <h3>Produk</h3>
+        <a href="#agent">Agent</a>
+        <a href="#fitur">Fitur</a>
+        <a href="#pasang">Unduh</a>
+        <a href="https://github.com/Zwart04/omnix/releases" target="_blank" rel="noopener">Releases</a>
+      </div>
+      <div class="foot-col">
+        <h3>Sumber</h3>
+        <a href="https://github.com/Zwart04/omnix" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/Zwart04/omnix/blob/master/LICENSE" target="_blank" rel="noopener">Lisensi</a>
+        <a href="https://github.com/Zwart04/omnix/tree/master/docs" target="_blank" rel="noopener">Dokumentasi</a>
+        <a href="https://tako.id/Zwart04/gift" target="_blank" rel="noopener">Dukung</a>
+      </div>
+      <div class="foot-col">
+        <h3>Lainnya</h3>
+        <a href="#faq">FAQ</a>
+        <a href="https://github.com/Zwart04/omnix/issues" target="_blank" rel="noopener">Issues</a>
+        <a href="https://github.com/Zwart04/omnix/releases" target="_blank" rel="noopener">Catatan rilis</a>
+      </div>
+    </div>
+    <div class="foot-bottom">
+      <span>© <span id="year">2026</span> Zwart04 · GPL-3.0-or-later</span>
+      <span class="status"><i></i> local-first · tanpa akun · tanpa telemetri</span>
+      <span class="mono">RUST · WEBKIT · TANPA ELECTRON</span>
+    </div>
+  </div>
+</footer>
+
+<script>
+(function () {
+  "use strict";
+  var reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  var nav = document.getElementById("nav");
+  var onScroll = function () { nav.classList.toggle("scrolled", window.scrollY > 8); };
+  onScroll();
+  window.addEventListener("scroll", onScroll, { passive: true });
+
+  var items = document.querySelectorAll(".reveal");
+  if (!("IntersectionObserver" in window) || reduce) {
+    items.forEach(function (el) { el.classList.add("in"); });
+  } else {
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) { entry.target.classList.add("in"); io.unobserve(entry.target); }
+      });
+    }, { rootMargin: "0px 0px -7% 0px", threshold: 0.07 });
+    items.forEach(function (el) { io.observe(el); });
+  }
+
+  var ua = (navigator.userAgent || "").toLowerCase();
+  var plat = navigator.platform || "";
+  var os = /win/.test(ua) ? "Windows" : /mac/.test(ua) || /mac/.test(plat) ? "macOS" : /linux/.test(ua) || /linux/.test(plat) ? "Linux" : "";
+  if (os) {
+    document.querySelectorAll("[data-os]").forEach(function (el) { el.textContent = os; });
+    document.querySelectorAll("[data-download-label]").forEach(function (el) { el.textContent = "Unduh untuk " + os; });
+  }
+  var arch = /arm64|aarch64/.test(ua) ? "arm64" : /x86_64|win64|x64/.test(ua + " " + plat) ? "x64" : "";
+  document.querySelectorAll("[data-arch]").forEach(function (el) { el.textContent = arch ? "· " + arch : ""; });
+
+  function select(node) {
+    var range = document.createRange();
+    range.selectNodeContents(node);
+    var sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  document.querySelectorAll(".copy").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var target = btn.closest(".code") || btn.closest(".term-card");
+      var code = target && target.querySelector("code, .term-code");
+      if (!code) return;
+      var text = code.textContent.replace(/^\s*\$\s*/gm, "").replace(/\n{2,}/g, "\n").trim();
+      var done = function () {
+        btn.classList.add("done");
+        btn.setAttribute("aria-label", "Tersalin");
+        window.setTimeout(function () { btn.classList.remove("done"); btn.setAttribute("aria-label", "Salin perintah"); }, 1600);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(function () { select(code); done(); });
+      } else { select(code); done(); }
+    });
+  });
+
+  if (window.fetch) {
+    fetch("https://api.github.com/repos/Zwart04/omnix/releases/latest", { headers: { Accept: "application/vnd.github+json" } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (!data || !data.tag_name) return;
+        var tag = data.tag_name;
+        var version = tag.replace(/^v/i, "");
+        document.querySelectorAll("[data-tag]").forEach(function (el) { el.textContent = tag; });
+        document.querySelectorAll("[data-version]").forEach(function (el) { el.textContent = version; });
+      })
+      .catch(function () { /* static version stays */ });
+  }
+
+  document.getElementById("year").textContent = new Date().getFullYear();
+})();
+</script>
+</body>
+</html>

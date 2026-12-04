@@ -251,8 +251,11 @@ fn create_replacement(target: &Path) -> Result<Replacement> {
         fs::set_permissions(&path, fs::Permissions::from_mode(mode.mode() & 0o777))?;
     }
     #[cfg(not(unix))]
-    open.open(&path)
-        .with_context(|| format!("create {}", path.display()))?;
+    {
+        let _ = mode;
+        open.open(&path)
+            .with_context(|| format!("create {}", path.display()))?;
+    }
     Ok(Replacement { path })
 }
 

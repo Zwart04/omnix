@@ -1,8 +1,8 @@
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// One rate-limit window reported by an agent CLI.
@@ -79,7 +79,12 @@ pub fn newest_codex_rollout(home: &Path) -> Option<PathBuf> {
 }
 
 fn newest_codex_rollout_at(dir: &Path) -> Option<PathBuf> {
-    fn walk(dir: &Path, best: &mut Option<(std::time::SystemTime, PathBuf)>) {
+    codex_rollouts_newest_first(dir).into_iter().next()
+}
+
+/// Every rollout under `dir`, newest first.
+fn codex_rollouts_newest_first(dir: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, found: &mut Vec<(std::time::SystemTime, PathBuf)>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
@@ -87,7 +92,7 @@ fn newest_codex_rollout_at(dir: &Path) -> Option<PathBuf> {
             let path = entry.path();
             let Ok(meta) = entry.metadata() else { continue };
             if meta.is_dir() {
-                walk(&path, best);
+                walk(&path, found);
                 continue;
             }
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -97,14 +102,13 @@ fn newest_codex_rollout_at(dir: &Path) -> Option<PathBuf> {
             let Ok(modified) = meta.modified() else {
                 continue;
             };
-            if best.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
-                *best = Some((modified, path));
-            }
+            found.push((modified, path));
         }
     }
-    let mut best = None;
-    walk(dir, &mut best);
-    best.map(|(_, path)| path)
+    let mut found = Vec::new();
+    walk(dir, &mut found);
+    found.sort_by_key(|b| std::cmp::Reverse(b.0));
+    found.into_iter().map(|(_, path)| path).collect()
 }
 
 /// Codex appends a full rate-limit snapshot on each token-count event, so the
@@ -114,11 +118,21 @@ pub fn codex_quota(home: &Path) -> Option<Value> {
 }
 
 pub fn codex_quota_at(config: &Path) -> Option<Value> {
+    /* Newer Codex builds also journal other limit buckets (`limit_id:
+    "premium"`) whose primary and secondary windows are null, and a short
+    session may hold only such a line. Walk back through recent rollouts
+    until one carries real windows instead of reporting Codex as unknown. */
+    codex_rollouts_newest_first(&config.join("sessions"))
+        .iter()
+        .take(12)
+        .find_map(|path| codex_quota_in(path))
+}
+
+fn codex_quota_in(path: &Path) -> Option<Value> {
     use std::io::{Read, Seek, SeekFrom};
-    let path = newest_codex_rollout_at(&config.join("sessions"))?;
     /* Rollouts grow to megabytes; the newest rate-limit snapshot is always in
     the tail, so read the last 256 KiB instead of the whole transcript. */
-    let mut file = std::fs::File::open(&path).ok()?;
+    let mut file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let start = len.saturating_sub(256 * 1024);
     file.seek(SeekFrom::Start(start)).ok()?;
@@ -127,7 +141,7 @@ pub fn codex_quota_at(config: &Path) -> Option<Value> {
     let text = String::from_utf8_lossy(&bytes);
     /* resets_in_seconds was true when the line was written; age it so a stale
     snapshot cannot claim a reset window that already passed. */
-    let age = std::fs::metadata(&path)
+    let age = std::fs::metadata(path)
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.elapsed().ok())
@@ -239,7 +253,7 @@ pub struct Exhaustion {
     pub confidence: &'static str,
 }
 
-fn strip_ansi(text: &str) -> String {
+pub fn strip_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -507,14 +521,14 @@ fn next_local_clock(hour: u32, minute: u32) -> Option<i64> {
     }
     #[cfg(not(unix))]
     {
-        let _ = (hour, minute);
+        let _ = (hour, minute, now);
         None
     }
 }
 
 /// Reset timestamps are ISO-8601 UTC (`2026-11-28T15:19:11Z`); a civil-date
 /// conversion keeps the quota parser dependency-free.
-fn parse_iso_seconds(text: &str) -> Option<i64> {
+pub(crate) fn parse_iso_seconds(text: &str) -> Option<i64> {
     let number = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
     let year = number(0..4)?;
     let month = number(5..7)?;
@@ -555,52 +569,168 @@ fn agy_binary(home: &Path) -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.is_file())
 }
 
-/// `agy` takes a second or two and must never block the GUI thread, so the
-/// quota is fetched on a worker and served from a short cache.
-const AGY_TTL: Duration = Duration::from_secs(45);
-static AGY_CACHE: Mutex<Option<(Instant, Option<Value>)>> = Mutex::new(None);
-static AGY_RUNNING: AtomicBool = AtomicBool::new(false);
+/// One Antigravity login: the default (`antigravity`) or a profile such as
+/// `antigravity:akun2`, which keeps its own `--gemini_dir` and file token.
+#[derive(Clone, Debug)]
+pub struct AgyLogin {
+    pub key: String,
+    pub gemini_dir: Option<PathBuf>,
+    pub env: Vec<(String, String)>,
+}
 
-pub fn antigravity_quota(home: &Path) -> Option<Value> {
-    let cached = AGY_CACHE.lock().ok().and_then(|guard| guard.clone());
-    if let Some((at, value)) = &cached {
-        if at.elapsed() < AGY_TTL {
-            return value.clone();
+impl AgyLogin {
+    pub fn default_login() -> Self {
+        Self {
+            key: "antigravity".into(),
+            gemini_dir: None,
+            env: Vec::new(),
         }
     }
-    if !AGY_RUNNING.swap(true, Ordering::SeqCst) {
-        let home = home.to_path_buf();
-        std::thread::spawn(move || {
-            let value = query_antigravity(&home);
-            if let Ok(mut guard) = AGY_CACHE.lock() {
-                *guard = Some((Instant::now(), value));
-            }
-            AGY_RUNNING.store(false, Ordering::SeqCst);
+
+    fn history(&self, home: &Path) -> PathBuf {
+        self.gemini_dir
+            .clone()
+            .unwrap_or_else(|| home.join(".gemini"))
+            .join("antigravity-cli")
+            .join("history.jsonl")
+    }
+}
+
+/// Every Antigravity login Omnix knows: the default and each enabled profile.
+pub fn agy_logins(root: &Path, home: &Path) -> Vec<AgyLogin> {
+    let mut out = vec![AgyLogin::default_login()];
+    for row in crate::agent::profile_rows(root) {
+        if row.get("base").and_then(Value::as_str) != Some("antigravity")
+            || row.get("enabled").and_then(Value::as_bool) == Some(false)
+        {
+            continue;
+        }
+        let Some(name) = row.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(dir) = crate::agent::profile_dir_at(home, root, name) else {
+            continue;
+        };
+        let env = crate::agent::profile_envs(name)
+            .iter()
+            .map(|var| {
+                let value = if *var == "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" {
+                    "1".to_string()
+                } else {
+                    dir.to_string_lossy().into_owned()
+                };
+                (var.to_string(), value)
+            })
+            .collect();
+        out.push(AgyLogin {
+            key: name.to_string(),
+            gemini_dir: Some(dir),
+            env,
         });
     }
-    cached.and_then(|(_, value)| value)
+    out
 }
 
-pub fn antigravity_quota_sync(home: &Path) -> Option<Value> {
-    if let Ok(guard) = AGY_CACHE.lock() {
-        if let Some((at, value)) = guard.as_ref() {
-            if at.elapsed() < AGY_TTL && value.is_some() {
-                return value.clone();
-            }
-        }
-    }
-    let value = query_antigravity(home);
-    if let Ok(mut guard) = AGY_CACHE.lock() {
-        *guard = Some((Instant::now(), value.clone()));
-    }
-    value
+/// `agy` takes a second or two and must never block the GUI thread, so each
+/// login's quota is fetched on a worker and served from a short cache.
+const AGY_TTL: Duration = Duration::from_secs(45);
+/// One failed `agy` read (busy, offline, a slow start) must not wipe the
+/// last quota it reported: the row would vanish from the status bar until the
+/// next 5-minute refresh. A failure keeps the old value for a bounded time
+/// and is retried after a short pause instead of a full TTL.
+const AGY_STALE_MAX: Duration = Duration::from_secs(30 * 60);
+const AGY_RETRY: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Default)]
+struct AgyEntry {
+    at: Option<Instant>,
+    value: Option<Value>,
+    good_at: Option<Instant>,
+    running: bool,
 }
 
-fn query_antigravity(home: &Path) -> Option<Value> {
+static AGY: Mutex<Option<HashMap<String, AgyEntry>>> = Mutex::new(None);
+
+fn agy_entry(key: &str) -> AgyEntry {
+    AGY.lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().and_then(|map| map.get(key).cloned()))
+        .unwrap_or_default()
+}
+
+fn agy_update(key: &str, f: impl FnOnce(&mut AgyEntry)) {
+    if let Ok(mut guard) = AGY.lock() {
+        f(guard
+            .get_or_insert_with(HashMap::new)
+            .entry(key.to_string())
+            .or_default());
+    }
+}
+
+/// Store a read. A failure keeps a value that was good recently and is
+/// back-dated so the next read retries after AGY_RETRY, not a full TTL.
+fn agy_store(entry: &mut AgyEntry, fresh: Option<Value>) {
+    let now = Instant::now();
+    if fresh.is_some() {
+        entry.at = Some(now);
+        entry.good_at = Some(now);
+        entry.value = fresh;
+        return;
+    }
+    entry.at = Some(
+        now.checked_sub(AGY_TTL.saturating_sub(AGY_RETRY))
+            .unwrap_or(now),
+    );
+    if !entry.good_at.is_some_and(|at| at.elapsed() < AGY_STALE_MAX) {
+        entry.value = None;
+    }
+}
+
+/// Cached quota for one login; a stale or missing entry starts a background
+/// read and returns what is known now.
+pub fn antigravity_quota_for(home: &Path, login: &AgyLogin) -> Option<Value> {
+    let entry = agy_entry(&login.key);
+    let fresh = entry.at.is_some_and(|at| at.elapsed() < AGY_TTL);
+    if !fresh && !entry.running {
+        agy_update(&login.key, |e| e.running = true);
+        let (home, login) = (home.to_path_buf(), login.clone());
+        std::thread::spawn(move || {
+            let value = query_antigravity(&home, &login);
+            agy_update(&login.key, |e| {
+                agy_store(e, value);
+                e.running = false;
+            });
+        });
+    }
+    entry.value
+}
+
+pub fn antigravity_quota_sync_for(home: &Path, login: &AgyLogin) -> Option<Value> {
+    let entry = agy_entry(&login.key);
+    if entry.at.is_some_and(|at| at.elapsed() < AGY_TTL) && entry.value.is_some() {
+        return entry.value;
+    }
+    let value = query_antigravity(home, login);
+    let mut out = None;
+    agy_update(&login.key, |e| {
+        agy_store(e, value);
+        out = e.value.clone();
+    });
+    out
+}
+
+fn agy_running(key: &str) -> bool {
+    agy_entry(key).running
+}
+
+fn query_antigravity(home: &Path, login: &AgyLogin) -> Option<Value> {
     let mut command = match agy_binary(home) {
         Some(path) => Command::new(path),
         None => Command::new("agy"),
     };
+    if let Some(dir) = &login.gemini_dir {
+        command.arg("--gemini_dir").arg(dir);
+    }
     command
         .args([
             "-p",
@@ -611,6 +741,7 @@ fn query_antigravity(home: &Path) -> Option<Value> {
             "20s",
         ])
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .envs(login.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -633,7 +764,11 @@ fn query_antigravity(home: &Path) -> Option<Value> {
     if !output.status.success() {
         return None;
     }
-    parse_antigravity_output(&String::from_utf8_lossy(&output.stdout))
+    let mut value = parse_antigravity_output(&String::from_utf8_lossy(&output.stdout))?;
+    if let Value::Object(map) = &mut value {
+        map.insert("agent".into(), json!(login.key));
+    }
+    Some(value)
 }
 
 /// System memory in bytes. Linux reads /proc, macOS shells out to sysctl and
@@ -1045,11 +1180,65 @@ pub fn snapshot_for(root: &Path, home: &Path) -> Value {
 }
 
 /// Used only by `omnix usage` and the Usage modal. The first read returns what
-/// is cached; the worker fills it in for the next explicit read.
+/// is cached; the worker fills it in for the next explicit read. Profiles are
+/// read only once they have proved they are signed in.
 pub fn snapshot_live_for(root: &Path, home: &Path) -> Value {
     let mut value = snapshot_for(root, home);
-    if let Some(antigravity) = antigravity_quota(home) {
-        merge_antigravity(&mut value, home, antigravity);
+    for login in agy_logins(root, home) {
+        if login.gemini_dir.is_some() && !agy_login_signed_in(home, &login) {
+            continue;
+        }
+        if let Some(antigravity) = antigravity_quota_for(home, &login) {
+            merge_antigravity(&mut value, home, antigravity);
+        }
+    }
+    value
+}
+
+/// True when `agy` has finished a real conversation on this login: its
+/// prompt log names a `conversationId`, which only happens once signed in.
+/// A logged-out `agy` can raise a sign-in window, so the automatic read waits
+/// for this proof.
+pub fn agy_login_signed_in(home: &Path, login: &AgyLogin) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    if agy_binary(home).is_none() && crate::agent::resolve("antigravity").is_none() {
+        return false;
+    }
+    let Ok(mut file) = std::fs::File::open(login.history(home)) else {
+        return false;
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if file
+        .seek(SeekFrom::Start(len.saturating_sub(64 * 1024)))
+        .is_err()
+    {
+        return false;
+    }
+    let mut tail = String::new();
+    let _ = file.read_to_string(&mut tail);
+    tail.contains("\"conversationId\":\"")
+}
+
+/// For the status bar at startup and on its timer: Codex/Claude from local
+/// files, and each Antigravity login from the background `agy` read (started
+/// only for a login that has proved it is signed in, never blocking the UI).
+pub fn snapshot_local_for(root: &Path, home: &Path) -> Value {
+    let mut value = snapshot_for(root, home);
+    let mut pending = false;
+    for login in agy_logins(root, home) {
+        let signed_in = agy_login_signed_in(home, &login);
+        let antigravity = if signed_in {
+            antigravity_quota_for(home, &login)
+        } else {
+            agy_entry(&login.key).value
+        };
+        pending |= signed_in && antigravity.is_none() && agy_running(&login.key);
+        if let Some(antigravity) = antigravity {
+            merge_antigravity(&mut value, home, antigravity);
+        }
+    }
+    if let Value::Object(map) = &mut value {
+        map.insert("agyPending".into(), json!(pending));
     }
     value
 }
@@ -1058,17 +1247,28 @@ pub fn snapshot_live_for(root: &Path, home: &Path) -> Value {
 /// directly instead of returning a cold cache miss on the first call.
 pub fn snapshot_live_sync_for(root: &Path, home: &Path) -> Value {
     let mut value = snapshot_for(root, home);
-    if let Some(antigravity) = antigravity_quota_sync(home) {
-        merge_antigravity(&mut value, home, antigravity);
+    for login in agy_logins(root, home) {
+        if login.gemini_dir.is_some() && !agy_login_signed_in(home, &login) {
+            continue;
+        }
+        if let Some(antigravity) = antigravity_quota_sync_for(home, &login) {
+            merge_antigravity(&mut value, home, antigravity);
+        }
     }
     value
 }
 
+/// Replace the row of the same login (`antigravity` or a profile) only.
 fn merge_antigravity(value: &mut Value, home: &Path, antigravity: Value) {
+    let key = antigravity
+        .get("agent")
+        .and_then(Value::as_str)
+        .unwrap_or("antigravity")
+        .to_string();
     if let Value::Object(map) = value {
         let mut unknown = None;
         if let Some(agents) = map.get_mut("agents").and_then(Value::as_array_mut) {
-            agents.retain(|a| a.get("agent").and_then(Value::as_str) != Some("antigravity"));
+            agents.retain(|a| a.get("agent").and_then(Value::as_str) != Some(key.as_str()));
             agents.push(antigravity);
             decorate_agents(agents, home);
             unknown = Some(json!(unknown_agents(agents)));
@@ -1124,9 +1324,43 @@ pub fn split_agent_model(root: &Path, spec: &str) -> (String, Option<String>) {
         if settings.contains_key(spec) {
             return (spec.to_string(), None);
         }
+        // A login profile made with `omnix agent profile` has its own folder
+        // even when agents.json never mentions it: `codex:kerja` is an
+        // account, not a model called "kerja".
+        let profile_exists = crate::agent::profile_dir_at(&crate::control::home(), root, spec)
+            .is_some_and(|dir| dir.is_dir());
+        if profile_exists {
+            return (spec.to_string(), None);
+        }
         return (left.trim().to_string(), Some(right.trim().to_string()));
     }
     (spec.to_string(), None)
+}
+
+#[cfg(test)]
+mod split_tests {
+    #[test]
+    fn a_login_profile_is_not_read_as_a_model() {
+        let _env = crate::control::test_env_lock();
+        let home = std::env::temp_dir().join(format!("omnix-split-{}", std::process::id()));
+        let prev = std::env::var_os("OMNIX_HOME");
+        unsafe { std::env::set_var("OMNIX_HOME", &home) };
+        let dir = crate::agent::profile_dir_at(&home, &home, "codex:kerja").unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(
+            super::split_agent_model(&home, "codex:kerja"),
+            ("codex:kerja".to_string(), None)
+        );
+        assert_eq!(
+            super::split_agent_model(&home, "codex:gpt-5.5"),
+            ("codex".to_string(), Some("gpt-5.5".to_string()))
+        );
+        match prev {
+            Some(v) => unsafe { std::env::set_var("OMNIX_HOME", v) },
+            None => unsafe { std::env::remove_var("OMNIX_HOME") },
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
 
 pub fn check_quota_in_snapshot(snapshot: &Value, agent: &str, model: Option<&str>) -> QuotaCheck {
@@ -1496,6 +1730,23 @@ mod tests {
     }
 
     #[test]
+    fn a_premium_only_rollout_falls_back_to_the_last_real_windows() {
+        let dir = crate::control::TestDir::new("omnix-usage-premium");
+        let sessions = dir.join("sessions").join("2026");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let future = unix_now() + 3600;
+        let older = format!(
+            r#"{{"payload":{{"rate_limits":{{"limit_id":"codex","primary":{{"used_percent":65.0,"window_minutes":300,"resets_at":{future}}},"secondary":null}}}}}}"#
+        );
+        std::fs::write(sessions.join("rollout-old.jsonl"), format!("{older}\n")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let newer = r#"{"payload":{"rate_limits":{"limit_id":"premium","primary":null,"secondary":null,"plan_type":null}}}"#;
+        std::fs::write(sessions.join("rollout-new.jsonl"), format!("{newer}\n")).unwrap();
+        let quota = codex_quota_at(&dir).expect("older windows are used");
+        assert_eq!(quota["windows"][0]["usedPercent"], 65.0, "{quota}");
+    }
+
+    #[test]
     fn parses_codex_resets_at_timestamps() {
         let future = unix_now() + 1800;
         let line = format!(
@@ -1644,5 +1895,56 @@ mod tests {
         let events = exhaustion_events(&root);
         assert_eq!(events.len(), 1, "duplicate events: {events:?}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod agy_cache_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_agy_read_keeps_the_last_quota() {
+        let good = json!({ "agent": "antigravity", "windows": [] });
+        let mut entry = AgyEntry::default();
+        agy_store(&mut entry, Some(good.clone()));
+        assert_eq!(entry.value, Some(good.clone()));
+        agy_store(&mut entry, None);
+        assert_eq!(entry.value, Some(good), "the row must not vanish");
+        assert!(
+            entry.at.unwrap().elapsed() + AGY_RETRY >= AGY_TTL,
+            "a failure is retried soon, not after a full TTL"
+        );
+        let mut never = AgyEntry::default();
+        agy_store(&mut never, None);
+        assert_eq!(never.value, None);
+    }
+
+    #[test]
+    fn each_antigravity_login_keeps_its_own_row() {
+        let mut snapshot = json!({ "agents": [] });
+        let home = std::env::temp_dir();
+        merge_antigravity(
+            &mut snapshot,
+            &home,
+            json!({ "agent": "antigravity", "windows": [] }),
+        );
+        merge_antigravity(
+            &mut snapshot,
+            &home,
+            json!({ "agent": "antigravity:akun2", "windows": [] }),
+        );
+        merge_antigravity(
+            &mut snapshot,
+            &home,
+            json!({ "agent": "antigravity", "windows": [] }),
+        );
+        let names: Vec<&str> = snapshot["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|a| a["agent"].as_str())
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(names.contains(&"antigravity:akun2"));
     }
 }

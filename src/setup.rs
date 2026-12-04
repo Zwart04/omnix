@@ -38,6 +38,47 @@ pub fn open_support() -> Result<()> {
     Ok(())
 }
 
+/// Open a web link in the user's default browser (the OS handler), e.g. a
+/// login page an agent prints. Windows uses `url.dll` rather than `cmd start`,
+/// which would cut an OAuth URL at its first `&`.
+pub fn open_url(url: &str) -> Result<()> {
+    let lower = url.trim().to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://"))
+        || url.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        anyhow::bail!("only http and https links open in the browser");
+    }
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut cmd = std::process::Command::new("open");
+        cmd.arg(url);
+        cmd
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut cmd = std::process::Command::new("rundll32");
+        cmd.args(["url.dll,FileProtocolHandler", url]);
+        cmd
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let mut cmd = std::process::Command::new("xdg-open");
+        cmd.arg(url);
+        cmd
+    };
+    let mut child = cmd
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .context("open the default browser")?;
+    // Reap it so no defunct opener stays behind.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 /// Open a local file or folder in the desktop's default handler. Callers pass
 /// paths that came from the history index or a session's working directory.
 pub fn open_path(path: &Path) -> Result<()> {

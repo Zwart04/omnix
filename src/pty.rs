@@ -83,6 +83,13 @@ pub fn harness_args(root: &Path, agent: &str, argv: &[String]) -> Result<Vec<Str
                 out.push("--append-system-prompt".into());
                 out.push(AGENT_GUIDE.to_string());
             }
+            // Status hooks for this launch only; a user `--settings` wins.
+            if !has_flag(argv, "--settings") {
+                if let Some(file) = crate::status_hooks::claude_settings_file(&guide_dir) {
+                    out.push("--settings".into());
+                    out.push(file.to_string_lossy().into_owned());
+                }
+            }
         }
         "codex" => {
             let already = argv.iter().any(|arg| {
@@ -94,6 +101,19 @@ pub fn harness_args(root: &Path, agent: &str, argv: &[String]) -> Result<Vec<Str
                     "developer_instructions=\"{}\"",
                     escape_toml(AGENT_GUIDE)
                 ));
+            }
+            let has_notify = argv
+                .iter()
+                .any(|arg| arg.trim_start().starts_with("notify"));
+            if !has_notify {
+                let home = crate::control::home();
+                let codex_home = crate::agent::profile_dir_at(&home, root, agent)
+                    .or_else(|| std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from))
+                    .unwrap_or_else(|| home.join(".codex"));
+                if let Some(arg) = crate::status_hooks::codex_notify_arg(&codex_home) {
+                    out.push("-c".into());
+                    out.push(arg);
+                }
             }
         }
         "antigravity" => {
@@ -473,9 +493,15 @@ mod tests {
         )
         .unwrap();
         assert!(
-            claude_again.is_empty(),
+            !claude_again.iter().any(|a| a == "--append-system-prompt"),
             "a user flag wins: {claude_again:?}"
         );
+        // Status hooks ride on this launch as a settings file next to the guide.
+        let settings = claude.iter().position(|a| a == "--settings").unwrap();
+        assert!(std::path::Path::new(&claude[settings + 1]).starts_with(&root));
+        let user_settings =
+            harness_args(&root, "claude", &["--settings".into(), "mine.json".into()]).unwrap();
+        assert!(!user_settings.iter().any(|a| a == "--settings"));
 
         let codex = harness_args(&root, "codex", &[]).unwrap();
         assert_eq!(codex[0], "-c");

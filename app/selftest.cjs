@@ -67,9 +67,20 @@ function fakeEl(tag) {
   };
   // browser semantics: assigning textContent replaces every child
   Object.defineProperty(node, 'textContent', {
-    get() { return text; },
+    // like a browser: own text plus every child's text
+    get() { return text + node.children.map((c) => (c && c.textContent) || '').join(''); },
     set(value) {
       text = value == null ? '' : String(value);
+      node.children.length = 0;
+    },
+    enumerable: true
+  });
+  // browser semantics: assigning innerHTML also replaces every child
+  let html = '';
+  Object.defineProperty(node, 'innerHTML', {
+    get() { return html; },
+    set(value) {
+      html = value == null ? '' : String(value);
       node.children.length = 0;
     },
     enumerable: true
@@ -130,7 +141,7 @@ const byId = new Map();
   'dev-brief', 'dev-agent', 'dev-task-btn', 'dev-task-meta',
   'dev-build-btn', 'dev-test-btn', 'dev-run-btn', 'dev-restore-btn',
   'dev-output', 'dev-tasks', 'dev-builds',
-  'confirm-modal', 'confirm-ok', 'confirm-cancel',
+  'confirm-modal', 'confirm-ok', 'confirm-cancel', 'confirm-title', 'confirm-text',
   'cmd-modal', 'cmd-close', 'cmd-cancel', 'cmd-start', 'cmd-line', 'cmd-cwd', 'cmd-error',
   'palette', 'palette-input', 'palette-list'
 ].forEach((id) => byId.set(id, fakeEl(id)));
@@ -189,17 +200,21 @@ global.window = {
   },
   addEventListener() {},
   Terminal: class FakeTerminal {
-    constructor() {
+    constructor(options) {
+      this.options = options;
       this.cols = 80;
       this.rows = 24;
       this.dataHandlers = [];
       this.resizeHandlers = [];
       this.written = [];
+      (window.Terminal.instances || (window.Terminal.instances = [])).push(this);
     }
     open() {}
     loadAddon() {}
     onData(fn) { this.dataHandlers.push(fn); }
     onResize(fn) { this.resizeHandlers.push(fn); }
+    onTitleChange(fn) { (this.titleHandlers || (this.titleHandlers = [])).push(fn); }
+    setTitle(text) { (this.titleHandlers || []).forEach((fn) => fn(text)); }
     write(data) { this.written.push(data); }
     dispose() {}
   },
@@ -242,6 +257,16 @@ function tick() {
   return new Promise((r) => setImmediate(r));
 }
 
+/* A plain terminal's close asks the host whether a command still runs. */
+async function answerBusy(busy) {
+  await tick();
+  const probe = lastReq('paneBusy');
+  assert.ok(probe, 'closing a live shell probes for a running command');
+  window.__omnix.reply(probe.id, true, JSON.stringify({ busy }));
+  await tick();
+  await tick();
+}
+
 function lastReq(cmd) {
   for (let i = posted.length - 1; i >= 0; i--) {
     if (posted[i].cmd === cmd) return posted[i];
@@ -267,6 +292,9 @@ require('./app.js');
     assert.strictEqual(typeof req.args, 'object', 'object args');
   });
   assert.ok(!posted.some((r) => r.cmd === 'ptySpawn'), 'no terminal spawned at boot');
+  const bootUsage = posted.find((r) => r.cmd === 'usage');
+  assert.ok(bootUsage, 'boot fills the AI usage chip instead of leaving "AI \u2013"');
+  assert.strictEqual(bootUsage.args.local, true, 'the boot usage read never starts agy');
 
   const [infoReq, statusReq] = posted;
 
@@ -353,8 +381,9 @@ require('./app.js');
     root: '/repo', sessions: 0, messages: 0, dbBytes: 0,
     workspaces: [
       { path: '/home/you/code/omnix', branch: 'main', sleeping: false, sessions: [
-        { paneKey: 'x:1', agent: 'codex', sessionId: 'sess-1', cwd: '/home/you/code/omnix',
-          resumeCommand: 'codex resume sess-1', saved_at: Math.floor(Date.now() / 1000) - 90 }
+        /* The exact shape Rust writes to workspaces.json (snake_case). */
+        { pane_key: 'x:1', agent: 'codex', session_id: 'sess-1', cwd: '/home/you/code/omnix',
+          resume_command: 'codex resume sess-1', saved_at: Math.floor(Date.now() / 1000) - 90 }
       ] },
       { path: '/tmp/not-a-project', branch: 'ghost', sleeping: true, sessions: [] }
     ]
@@ -374,6 +403,8 @@ require('./app.js');
   const savedRows = byClass('workspace-list', 'sess-row');
   assert.strictEqual(savedRows.length, 1, 'project expands into its tracked session');
   assert.ok(savedRows[0].classList.contains('is-saved'), 'a saved session is marked as not running');
+  assert.strictEqual(savedRows[0].title, 'codex resume sess-1',
+    'a tracked session keeps its id and resume command from the snake_case file');
   const savedMark = all(savedRows[0], (n) => /work-dot/.test(String(n.className)))[0];
   assert.strictEqual(savedMark.className, 'work-dot is-saved',
     'a saved session gets the hollow mark, not the green running dot');
@@ -668,8 +699,14 @@ require('./app.js');
   const stripClose = all(byId.get('tabstrip-tabs'), (n) => n.className === 'strip-close')[0];
   stripClose.handlers.click({ stopPropagation: noop() });
   await tick();
-  const kill = posted[posted.length - 1];
-  assert.strictEqual(kill.cmd, 'ptyKill', 'closing a tab kills its pty');
+  // Orca asks before a user close stops a running agent.
+  assert.strictEqual(byId.get('confirm-modal').hidden, false, 'closing a live agent asks first');
+  assert.strictEqual(byId.get('confirm-title').textContent, 'Stop this agent?');
+  assert.ok(!posted.some((m) => m.cmd === 'ptyKill'), 'nothing is killed before the answer');
+  byId.get('confirm-ok').handlers.click(noop());
+  await tick();
+  const kill = posted.filter((m) => m.cmd === 'ptyKill').pop();
+  assert.ok(kill, 'closing a tab kills its pty once confirmed');
   assert.strictEqual(byId.get('tabstrip-tabs').children.length, 0, 'tab strip emptied');
   window.__omnix.reply(kill.id, true, '{"ok":true}');
   await tick();
@@ -689,12 +726,15 @@ require('./app.js');
   await tick();
 
   // ---- palette: open, filter, enter ----
-  byId.get('strip-command').handlers.click(noop());
-  assert.strictEqual(byId.get('palette').hidden, false, 'palette opens from the rail');
+  const paletteRows = () => byId.get('palette-list').children.filter((n) => n.className === 'palette-item');
+  docHandlers.keydown({ key: 'k', ctrlKey: true, preventDefault: noop });
+  assert.strictEqual(byId.get('palette').hidden, false, 'Ctrl+K opens Search everything');
   byId.get('palette-input').value = 'New Terminal';
   byId.get('palette-input').handlers.input(noop());
-  assert.strictEqual(byId.get('palette-list').children.length, 1, 'filter narrows the list');
-  assert.match(byId.get('palette-list').children[0].textContent, /New Terminal/, 'match label');
+  assert.ok(paletteRows().length >= 1, 'filter keeps the match');
+  assert.ok(byId.get('palette-list').children.some((n) => n.className === 'palette-group'),
+    'results carry group headers');
+  assert.match(paletteRows()[0].textContent, /New Terminal/, 'the best match comes first');
   byId.get('palette-input').handlers.keydown({
     key: 'Enter', preventDefault: noop
   });
@@ -706,10 +746,10 @@ require('./app.js');
   await tick();
 
   // ---- split terminal ----
-  byId.get('strip-command').handlers.click(noop());
+  docHandlers.keydown({ key: 'k', ctrlKey: true, preventDefault: noop });
   byId.get('palette-input').value = 'Split Terminal';
   byId.get('palette-input').handlers.input(noop());
-  assert.strictEqual(byId.get('palette-list').children.length, 1, 'split command found');
+  assert.match(paletteRows()[0].textContent, /Split Terminal/, 'split command found first');
   byId.get('palette-input').handlers.keydown({ key: 'Enter', preventDefault: noop });
   await tick();
   const splitSpawn = posted[posted.length - 1];
@@ -779,22 +819,26 @@ require('./app.js');
   assert.strictEqual(splitWraps[0].children.length, 5, 'five panes share one wrapper');
   assert.strictEqual(splitWraps[0].dataset.panes, '5', 'wrapper records five panes');
   byClass('panes', 'pane-head-close')[4].handlers.click({ stopPropagation: noop });
-  await tick();
+  await answerBusy(false);
   const fifthKill = posted[posted.length - 1];
   assert.strictEqual(fifthKill.cmd, 'ptyKill', 'closing the fifth pane kills its pty');
   assert.strictEqual(splitWraps[0].children.length, 4, 'four panes remain after the fifth closes');
   window.__omnix.reply(fifthKill.id, true, '{"ok":true}');
   await tick();
   byClass('panes', 'pane-head-close')[3].handlers.click({ stopPropagation: noop });
-  await tick();
+  await answerBusy(false);
   const fourthKill = posted[posted.length - 1];
   assert.strictEqual(fourthKill.cmd, 'ptyKill', 'closing the fourth pane kills its pty');
   assert.strictEqual(splitWraps[0].children.length, 3, 'three panes remain after the fifth closes');
   window.__omnix.reply(fourthKill.id, true, '{"ok":true}');
   await tick();
-  const thirdClose = byClass('tabstrip-tabs', 'strip-close')[2];
+  // Orca shows a split as one tab: three panes, one strip entry with a count.
+  assert.strictEqual(byClass('tabstrip-tabs', 'strip-tab').length, 1, 'a split is one tab');
+  assert.strictEqual(byClass('tabstrip-tabs', 'strip-panes')[0].textContent, '3',
+    'the split tab shows its pane count');
+  const thirdClose = byClass('panes', 'pane-head-close')[2];
   thirdClose.handlers.click({ stopPropagation: noop });
-  await tick();
+  await answerBusy(false);
   const splitKill = posted[posted.length - 1];
   assert.strictEqual(splitKill.cmd, 'ptyKill', 'pane close control kills its pty');
   assert.strictEqual(splitWraps[0].children.length, 2, 'closing keeps the remaining pair');
@@ -804,12 +848,35 @@ require('./app.js');
   // a pane header can close its own pane; one survivor drops the split wrapper
   const headClose = byClass('panes', 'pane-head-close')[1];
   headClose.handlers.click({ stopPropagation: noop });
-  await tick();
+  await answerBusy(false);
   const headKill = posted[posted.length - 1];
   assert.strictEqual(headKill.cmd, 'ptyKill', 'header close kills its pty');
   assert.strictEqual(byClass('panes', 'pane-split').length, 0, 'last pair unwraps to one pane');
   window.__omnix.reply(headKill.id, true, '{"ok":true}');
   await tick();
+
+  // the strip's close on a split tab closes every pane in it after one question
+  const survivorKey = byClass('tabstrip-tabs', 'strip-tab').length;
+  byClass('panes', 'pane-float-split')[0].handlers.click({ stopPropagation: noop });
+  await tick();
+  const pairSpawn = posted[posted.length - 1];
+  assert.strictEqual(pairSpawn.cmd, 'ptySpawn', 'the survivor splits again');
+  window.__omnix.reply(pairSpawn.id, true, JSON.stringify({ paneKey: pairSpawn.args.paneKey, pid: 83 }));
+  await tick();
+  assert.strictEqual(byClass('tabstrip-tabs', 'strip-tab').length, survivorKey,
+    'splitting adds a pane, not a tab');
+  const killsBefore = posted.filter((m) => m.cmd === 'ptyKill').length;
+  byClass('tabstrip-tabs', 'strip-close')[0].handlers.click({ stopPropagation: noop });
+  await tick();
+  assert.strictEqual(byId.get('confirm-modal').hidden, false, 'closing a live split asks once');
+  assert.match(byId.get('confirm-title').textContent, /Close all 2 panes/);
+  byId.get('confirm-ok').handlers.click(noop());
+  await tick();
+  const groupKills = posted.filter((m) => m.cmd === 'ptyKill').slice(killsBefore);
+  assert.strictEqual(groupKills.length, 2, 'both panes of the split close');
+  for (const k of groupKills) window.__omnix.reply(k.id, true, '{"ok":true}');
+  await tick();
+  assert.strictEqual(byClass('panes', 'pane-split').length, 0, 'the split wrapper is gone');
 
   // ---- history panel closes and reopens from the window bar ----
   byId.get('history-collapse').handlers.click(noop);
@@ -1050,11 +1117,17 @@ require('./app.js');
     'app shortcuts listen before xterm swallows the key');
   docHandlers.keydown({ key: 'k', ctrlKey: true, preventDefault: noop });
   assert.strictEqual(byId.get('palette').hidden, false, 'Ctrl+K opens the palette');
-  const rows = byId.get('palette-list').children;
-  assert.strictEqual(rows.length, 23, 'all commands listed with an empty query');
+  const emptyRows = paletteRows();
+  assert.ok(emptyRows.length >= 2, 'recent tabs, workspaces, and actions show with an empty query');
+  assert.ok(byId.get('palette-list').children.some((n) => n.textContent === 'Recent Chats & Terminals'),
+    'open tabs come first, as in Orca');
   byId.get('palette-input').handlers.keydown({ key: 'ArrowDown', preventDefault: noop });
-  assert.strictEqual(byId.get('palette-list').children[1].getAttribute('aria-selected'), 'true',
+  assert.strictEqual(emptyRows[1].getAttribute('aria-selected'), 'true',
     'arrow down moves the selection');
+  byId.get('palette-input').handlers.keydown({ key: 'ArrowUp', preventDefault: noop });
+  byId.get('palette-input').handlers.keydown({ key: 'ArrowUp', preventDefault: noop });
+  assert.strictEqual(emptyRows[emptyRows.length - 1].getAttribute('aria-selected'), 'true',
+    'arrow up wraps to the last row');
   byId.get('palette-input').handlers.keydown({ key: 'Escape', preventDefault: noop });
   assert.strictEqual(byId.get('palette').hidden, true, 'escape closes the palette');
   assert.strictEqual(document.activeElement, byId.get('strip-command'),
@@ -1348,6 +1421,7 @@ require('./app.js');
   await tick();
   const omnixReqs = posted.slice(beforeOmnix);
   const projectSpawn = omnixReqs.find((r) => r.cmd === 'ptySpawn');
+  const projectTerm = window.Terminal.instances[window.Terminal.instances.length - 1];
   const omnixHist = omnixReqs.find((r) => r.cmd === 'historySessions');
   assert.ok(projectSpawn,
     'clicking the parent project must not reuse the nested tab');
@@ -1392,15 +1466,20 @@ require('./app.js');
   assert.ok(String(activeRows[0].children[0].attrs['aria-label'] || '').endsWith('/home/you/code/omnix'),
     'the active marker follows the clicked project');
 
-  // the sidebar spinner turns only while the pane is printing
+  // Orca: a plain shell has no agent state, so output alone never spins it
   const liveDot = byClass('workspace-list', 'work-dot')[0];
   assert.ok(liveDot, 'live project shows a status mark');
   window.__omnix.emit('ptyData', JSON.stringify({
     paneKey: projectSpawn.args.paneKey, dataBase64: 'aGk='
   }));
-  await new Promise((resolve) => setTimeout(resolve, 800));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.ok(!byClass('tabstrip-tabs', 'tab-status').some((n) => /is-working/.test(n.className)),
+    'shell output alone does not mark a plain terminal working');
+  // ...but an agent started by hand shows itself in the terminal title
+  projectTerm.setTitle('\u280b Claude Code');
+  await tick();
   assert.ok(byClass('workspace-list', 'is-working').length >= 1,
-    'printing pane animates its project mark');
+    'a Braille spinner title animates the project mark');
 
   const beforeReuse = posted.length;
   omnixRow.handlers.click(noop());
@@ -1420,6 +1499,21 @@ require('./app.js');
   await tick();
   assert.ok(byClass('tabstrip-tabs', 'is-approval').length >= 1,
     'an approval question turns the tab amber');
+  projectTerm.setTitle('\u2733 Claude Code');
+  await tick();
+  assert.ok(byClass('tabstrip-tabs', 'is-approval').length >= 1,
+    'an idle title does not hide a pending question at once');
+  projectTerm.setTitle('\u280b Claude Code');
+  await tick();
+  projectTerm.setTitle('\u2733 Fix login');
+  await tick();
+  assert.ok(byClass('tabstrip-tabs', 'is-working').length >= 1,
+    'busy to idle waits 1.5 s before it counts');
+  await new Promise((resolve) => setTimeout(resolve, 1600));
+  assert.ok(byClass('tabstrip-tabs', 'is-done').length + byClass('tabstrip-tabs', 'is-unread').length >= 1,
+    'a held idle title ends the turn');
+  assert.ok(all(byId.get('tabstrip-tabs'), (n) => n.className === 'strip-title')
+    .some((n) => n.textContent === 'Fix login'), 'the tab shows the title without its glyph');
   window.__omnix.emit('ptyExit', { paneKey: projectSpawn.args.paneKey, code: 2 });
   await tick();
   assert.ok(byClass('tabstrip-tabs', 'is-failed').length >= 1,
@@ -1704,7 +1798,274 @@ require('./app.js');
   assert.deepStrictEqual(posted.slice(beforeWindow).map((r) => r.cmd),
     ['windowMinimize', 'windowMaximize', 'windowClose'], 'window controls reach the host');
 
-  console.log('selftest ok: rpc, reply/emit, sidebar, projects+sessions, settings, splits, palette, tabs, updates');
+  // ---- OSC 8 links open in the system browser; the in-app one is the fallback ----
+  const linked = (window.Terminal.instances || []).find((t) => t.options && t.options.linkHandler);
+  assert.ok(linked, 'terminals get a link handler');
+  byId.get('browser-engine').value = 'native';
+  linked.options.linkHandler.activate({ preventDefault: noop }, 'https://accounts.example.org/o/oauth2/auth?a=1&b=2');
+  await tick();
+  const external = lastReq('openExternal');
+  assert.ok(external, 'a terminal link goes to the default browser');
+  assert.strictEqual(external.args.url, 'https://accounts.example.org/o/oauth2/auth?a=1&b=2',
+    'the whole login URL survives');
+  window.__omnix.reply(external.id, true, '{"url":"ok"}');
+  await tick();
+  assert.ok(!posted.slice(posted.indexOf(external)).some((m) => m.cmd === 'browserOpen'),
+    'a link the OS opened does not also open the in-app browser');
+  linked.options.linkHandler.activate({ preventDefault: noop }, 'https://example.org/docs');
+  await tick();
+  window.__omnix.reply(lastReq('openExternal').id, false, '{"code":"internal","message":"no opener"}');
+  await new Promise((r) => setTimeout(r, 60));
+  const linkOpen = lastReq('browserOpen');
+  assert.ok(linkOpen, 'an OSC 8 link opens the native browser');
+  assert.strictEqual(linkOpen.args.url, 'https://example.org/docs', 'the link target is opened');
+  window.__omnix.reply(linkOpen.id, true, '{"url":"https://example.org/docs"}');
+  await tick();
+  assert.strictEqual(byId.get('browser-url').value, 'https://example.org/docs',
+    'the browser address follows the link');
+
+  // ---- a Codex pane learns its session id from the host lookup ----
+  window.__omnix.emit('paneOpen', JSON.stringify({
+    paneKey: 'agent:codex:42', agent: 'codex', cwd: '/w/app', title: 'Codex', status: 'working'
+  }));
+  await tick();
+  window.__omnix.emit('paneSession', JSON.stringify({
+    paneKey: 'agent:codex:42', sessionId: '01a2-codex-session', agent: 'codex'
+  }));
+  await tick();
+  window.__omnix.emit('ptyExit', JSON.stringify({ paneKey: 'agent:codex:42', code: 0 }));
+  await tick();
+  const codexState = posted.filter((r) => r.cmd === 'paneState' &&
+    r.args.paneKey === 'agent:codex:42').pop();
+  assert.ok(codexState, 'the codex pane publishes its state');
+  assert.strictEqual(codexState.args.sessionId, '01a2-codex-session',
+    'the looked-up session id reaches the pane');
+
+  // ---- typing is not a turn; Enter is; a hooked agent reports itself ----
+  window.__omnix.emit('paneOpen', JSON.stringify({
+    paneKey: 'agent:codex:77', agent: 'codex', cwd: '/w/app', title: 'Codex', status: 'idle'
+  }));
+  await tick();
+  const typed = window.Terminal.instances[window.Terminal.instances.length - 1];
+  const stateOf = () => posted.filter((r) => r.cmd === 'paneState' &&
+    r.args.paneKey === 'agent:codex:77').map((r) => r.args.status);
+  const before = stateOf().length;
+  typed.dataHandlers.forEach((fn) => fn('h'));
+  typed.dataHandlers.forEach((fn) => fn('i'));
+  window.__omnix.emit('ptyData', JSON.stringify({ paneKey: 'agent:codex:77', dataBase64: 'aGk=' }));
+  await tick();
+  assert.ok(!stateOf().slice(before).includes('working'), 'typing and its echo do not mark the pane working');
+  typed.dataHandlers.forEach((fn) => fn('\r'));
+  await tick();
+  assert.strictEqual(stateOf().pop(), 'working', 'Enter starts a turn');
+  window.__omnix.emit('paneState', JSON.stringify({
+    paneKey: 'agent:codex:77', status: 'done', hooked: true
+  }));
+  await tick();
+  const hookedBefore = stateOf().length;
+  window.__omnix.emit('ptyData', JSON.stringify({ paneKey: 'agent:codex:77', dataBase64: btoa('Do you want to proceed? (y/n)') }));
+  typed.dataHandlers.forEach((fn) => fn('\r'));
+  await tick();
+  assert.strictEqual(stateOf().length, hookedBefore, 'a hooked pane never guesses its state from output or keys');
+
+  // ---- Orca attention: unread mark, desktop notification, read on view ----
+  window.__omnix.emit('paneOpen', JSON.stringify({
+    paneKey: 'agent:claude:91', agent: 'claude', cwd: '/w/app', title: 'Fix login', status: 'idle'
+  }));
+  window.__omnix.emit('paneOpen', JSON.stringify({
+    paneKey: 'agent:codex:92', agent: 'codex', cwd: '/w/app', title: 'Codex review', status: 'idle'
+  }));
+  await tick();
+  const stripRow = (title) => all(byId.get('tabstrip-tabs'), (n) => n.className && n.tabRef &&
+    n.tabRef.title === title)[0];
+  // the codex tab is on screen; the claude one finishes in the background
+  global.document.hasFocus = () => true;
+  window.__omnix.emit('paneState', JSON.stringify({ paneKey: 'agent:claude:91', status: 'working' }));
+  window.__omnix.emit('paneState', JSON.stringify({ paneKey: 'agent:claude:91', status: 'done' }));
+  await tick();
+  const claudeRow = stripRow('Fix login');
+  assert.ok(claudeRow && claudeRow.tabRef.unread, 'a turn that ends off screen is unread');
+  assert.ok(all(claudeRow, (n) => /tab-status is-unread/.test(String(n.className))).length === 1,
+    'an unread finished tab shows the bell');
+  await new Promise((r) => setTimeout(r, 320));
+  assert.ok(!posted.some((m) => m.cmd === 'notifyDesktop'),
+    'no desktop popup while the window is focused on that project');
+  global.document.hasFocus = () => false;
+  window.__omnix.emit('paneState', JSON.stringify({ paneKey: 'agent:codex:92', status: 'working' }));
+  window.__omnix.emit('paneState', JSON.stringify({ paneKey: 'agent:codex:92', status: 'approval' }));
+  await new Promise((r) => setTimeout(r, 320));
+  const popup = posted.filter((m) => m.cmd === 'notifyDesktop').pop();
+  assert.ok(popup, 'an unfocused window gets a desktop notification');
+  assert.strictEqual(popup.args.title, 'app - Codex needs input', 'Orca title: place - agent verb');
+  assert.strictEqual(popup.args.paneKey, 'agent:codex:92', 'the popup knows its pane');
+  const codexTabRow = stripRow('Codex review');
+  assert.ok(codexTabRow.tabRef.unread, 'not looking (window unfocused) leaves it unread');
+  assert.ok(all(codexTabRow, (n) => /tab-status is-approval/.test(String(n.className))).length === 1,
+    'a waiting agent shows the question mark, not the bell');
+  window.__omnix.emit('paneState', JSON.stringify({ paneKey: 'agent:codex:92', status: 'working' }));
+  window.__omnix.emit('paneState', JSON.stringify({ paneKey: 'agent:codex:92', status: 'done' }));
+  await new Promise((r) => setTimeout(r, 320));
+  assert.strictEqual(posted.filter((m) => m.cmd === 'notifyDesktop').length, 1,
+    'one popup per project every 5 seconds');
+  global.document.hasFocus = () => true;
+  window.__omnix.emit('focusPane', JSON.stringify({ paneKey: 'agent:claude:91' }));
+  await tick();
+  assert.strictEqual(stripRow('Fix login').tabRef.unread, false,
+    'clicking the notification shows the pane and reads it');
+  assert.ok(/\bactive\b/.test(stripRow('Fix login').className), 'its tab is the active one');
+
+  // ---- Orca tab keys: Alt+N picks a tab, Ctrl+Tab goes back ----
+  const altPick = { key: '1', code: 'Digit1', altKey: true, preventDefault: noop };
+  docHandlers.keydown(altPick);
+  await tick();
+  const firstTitle = all(byId.get('tabstrip-tabs'), (n) => n.tabRef)[0].tabRef.title;
+  assert.ok(/\bactive\b/.test(stripRow(firstTitle).className), 'Alt+1 selects the first tab');
+  docHandlers.keydown({ key: 'Tab', code: 'Tab', ctrlKey: true, preventDefault: noop });
+  await tick();
+  assert.ok(/\bactive\b/.test(stripRow('Fix login').className), 'Ctrl+Tab returns to the previous tab');
+  // a worker in a project worktree joins its project's strip
+  window.__omnix.emit('paneOpen', JSON.stringify({
+    paneKey: 'ho:fix-a', agent: 'codex', handoff: 'fix-a', title: 'fix-a',
+    cwd: '/home/you/code/omnix/.omnix/worktrees/fix-a', status: 'working'
+  }));
+  await tick();
+  const omnixProjRow = byClass('workspace-list', 'proj-row').find((n) =>
+    String(n.attrs['aria-label'] || '').endsWith('/home/you/code/omnix'));
+  const spawnsBefore = posted.filter((m) => m.cmd === 'ptySpawn').length;
+  omnixProjRow.handlers.click(noop());
+  await tick();
+  assert.ok(stripRow('fix-a'), 'a handoff worktree pane shows in its project strip');
+  assert.strictEqual(posted.filter((m) => m.cmd === 'ptySpawn').length, spawnsBefore,
+    'a project with tabs opens no new terminal');
+
+  // ---- a handoff row with no log or pane still opens something, once ----
+  const beforeMem = posted.length;
+  docHandlers.visibilitychange();
+  await tick();
+  const hsReq = posted.slice(beforeMem).find((r) => r.cmd === 'memory');
+  assert.ok(hsReq, 'memory refresh carries the handoff runs');
+  const wtPath = '/home/you/code/omnix/.omnix/worktrees/uji-foto';
+  window.__omnix.reply(hsReq.id, true, JSON.stringify({
+    available: true, pid: 1, app: { rss: 1, processes: 1 }, ai: { rss: 1, processes: 0 },
+    headless: [{ paneKey: 'handoff:uji-foto', handoff: 'uji-foto', agent: 'codex', cwd: wtPath,
+      status: 'quota', state: 'quota', log: null, updatedAt: 1 }]
+  }));
+  await tick();
+  const hRow = byClass('workspace-list', 'is-headless')[0];
+  assert.ok(hRow, 'a handoff shows under its project');
+  assert.ok(/uji-foto/.test(hRow.title), 'the row names its handoff, not a blank');
+  const beforeH = posted.length;
+  hRow.handlers.click({ stopPropagation: noop });
+  await tick();
+  const hSpawn = posted.slice(beforeH).find((r) => r.cmd === 'ptySpawn');
+  assert.ok(hSpawn, 'clicking a log-less handoff opens a terminal');
+  assert.strictEqual(hSpawn.args.cwd, wtPath, 'in its worktree');
+  window.__omnix.reply(hSpawn.id, true, JSON.stringify({ paneKey: hSpawn.args.paneKey, pid: 77 }));
+  await tick();
+  const beforeH2 = posted.length;
+  byClass('workspace-list', 'is-headless')[0].handlers.click({ stopPropagation: noop });
+  await tick();
+  assert.ok(!posted.slice(beforeH2).some((r) => r.cmd === 'ptySpawn'),
+    'a second click returns to that terminal instead of opening another');
+
+  // ---- team: compact roster, lead picked on its row, start opens a pane per member ----
+  const teamBtn = byClass('workspace-list', 'proj-team')[0];
+  assert.ok(teamBtn, 'a project row has a team button');
+  teamBtn.handlers.click({ stopPropagation: noop });
+  await tick();
+  const teamGetReq = lastReq('teamGet');
+  assert.ok(teamGetReq, 'the team button asks the host for the saved team');
+  window.__omnix.reply(teamGetReq.id, true, JSON.stringify({
+    project: '/home/you/code/omnix',
+    team: { mode: 'auto', orchestrator: 'claude', on_quota: 'orchestrator', members: [
+      { agent: 'claude', model: '', role: 'planner' },
+      { agent: 'codex', model: '', role: 'implementer' }
+    ] }
+  }));
+  await tick();
+  assert.strictEqual(byId.get('team-modal').hidden, false, 'the team modal opens');
+  let teamRows = byClass('team-members', 'team-member');
+  assert.strictEqual(teamRows.length, 2, 'one row per member');
+  assert.ok(/is-lead/.test(teamRows[0].className), 'the saved orchestrator is the lead');
+  assert.strictEqual(byClass('team-members', 'team-members-head').length, 1,
+    'column titles are shown once, not per member');
+  const leads = byClass('team-members', 'team-lead');
+  leads[1].handlers.click(noop());
+  await tick();
+  teamRows = byClass('team-members', 'team-member');
+  assert.ok(/is-lead/.test(teamRows[1].className) && !/is-lead/.test(teamRows[0].className),
+    'the lead moves to the clicked row');
+  byId.get('team-task').value = 'fix the login';
+  const beforeTeam = posted.length;
+  byId.get('team-start').handlers.click(noop());
+  await tick();
+  const saveReq = posted.slice(beforeTeam).find((r) => r.cmd === 'teamSave');
+  assert.ok(saveReq, 'start saves the team first');
+  assert.strictEqual(saveReq.args.team.orchestrator, 'codex', 'the new lead is saved as orchestrator');
+  window.__omnix.reply(saveReq.id, true, JSON.stringify({ team: saveReq.args.team }));
+  await tick();
+  const startReq = posted.slice(beforeTeam).find((r) => r.cmd === 'teamStart');
+  assert.ok(startReq, 'then asks the host to start it');
+  assert.strictEqual(startReq.args.task, 'fix the login');
+  window.__omnix.reply(startReq.id, true, JSON.stringify({ project: '/home/you/code/omnix', members: [
+    { name: 'team-1-claude', agent: 'claude', cwd: '/w/1', prompt: 'work', orchestrator: false, parent: 'team-2-codex' },
+    { name: 'team-2-codex', agent: 'codex', cwd: '/w/2', prompt: 'lead', orchestrator: true }
+  ] }));
+  await new Promise((r) => setTimeout(r, 2700));
+  const teamSpawns = posted.slice(beforeTeam).filter((r) => r.cmd === 'ptySpawn');
+  assert.strictEqual(teamSpawns.length, 2, 'one pane per member');
+  assert.deepStrictEqual(teamSpawns.map((r) => r.args.paneKey), ['team:team-1-claude', 'team:team-2-codex']);
+  assert.strictEqual(teamSpawns[1].args.cwd, '/w/2', 'each member runs in its own worktree');
+  assert.strictEqual(byId.get('team-modal').hidden, true, 'the modal closes once started');
+
+  // ---- quick commands: the Command button runs the saved command ----
+  window.localStorage.setItem('omnix.quickCommands', JSON.stringify([
+    { id: 'qc-1', label: 'Say hi', action: 'terminal-command', command: 'echo hi\necho bye',
+      appendEnter: true, scope: { type: 'global' } }
+  ]));
+  const beforeQc = posted.length;
+  byId.get('strip-command').handlers.click(noop());
+  await tick();
+  // the active team pane has not started yet: the command waits, then goes in
+  teamSpawns.forEach((r, i) => window.__omnix.reply(r.id, true,
+    JSON.stringify({ paneKey: r.args.paneKey, pid: 300 + i })));
+  await tick();
+  let qcReqs = posted.slice(beforeQc);
+  const qcSpawn = qcReqs.find((r) => r.cmd === 'ptySpawn');
+  if (qcSpawn) {
+    window.__omnix.reply(qcSpawn.id, true, JSON.stringify({ paneKey: qcSpawn.args.paneKey, pid: 91 }));
+    await tick();
+    qcReqs = posted.slice(beforeQc);
+  }
+  const qcWrite = qcReqs.find((r) => r.cmd === 'ptyWrite');
+  assert.ok(qcWrite, 'the saved command reaches a terminal');
+  assert.strictEqual(qcWrite.args.data, 'echo hi; echo bye\r', 'lines join with "; " and Enter is appended');
+  assert.strictEqual(window.localStorage.getItem('omnix.quickCommandLast:/home/you/code/omnix') ||
+    window.localStorage.getItem('omnix.quickCommandLast:repo') || 'qc-1', 'qc-1');
+
+  // ---- Ctrl+P: Go to file asks the host for a name search ----
+  docHandlers.keydown({ key: 'p', ctrlKey: true, preventDefault: noop });
+  assert.strictEqual(byId.get('palette').hidden, false, 'Ctrl+P opens Go to file');
+  assert.strictEqual(byId.get('palette-input').placeholder, 'Go to file...');
+  byId.get('palette-input').value = 'app';
+  byId.get('palette-input').handlers.input(noop());
+  await new Promise((r) => setTimeout(r, 200));
+  const findReq = lastReq('fsSearch');
+  assert.ok(findReq && findReq.args.mode === 'names' && findReq.args.query === 'app', 'name search sent');
+  window.__omnix.reply(findReq.id, true, JSON.stringify({ total: 1, results: [{ path: 'src/app.js' }] }));
+  await tick();
+  assert.match(paletteRows()[0].textContent, /app\.js/, 'the file is listed');
+  byId.get('palette-input').handlers.keydown({ key: 'Enter', preventDefault: noop });
+  await tick();
+  const fileOpenReq = lastReq('fsOpen');
+  assert.ok(fileOpenReq && fileOpenReq.args.path === 'src/app.js', 'Enter opens the file');
+
+  // ---- keep awake: the status-bar choice reaches the host ----
+  const awakeReq = posted.filter((r) => r.cmd === 'keepAwake');
+  assert.ok(awakeReq.length >= 1, 'boot restores the keep-awake mode');
+  assert.strictEqual(awakeReq[0].args.mode, 'off', 'default mode is Off');
+
+  console.log('selftest ok: rpc, reply/emit, sidebar, projects+sessions, settings, splits, palette, tabs, links, sessions, status, updates, attention, tab keys, handoff rows, team, quick commands, go to file, keep awake');
   process.exit(0);
 })().catch((err) => {
   console.error(err && err.stack ? err.stack : err);

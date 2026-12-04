@@ -157,6 +157,22 @@ pub fn events_path() -> PathBuf {
     home().join(".omnix").join("events.jsonl")
 }
 
+/// Every reader takes only the recent tail, but reads the whole file to get
+/// it (`agent send` re-reads it while it waits). Past this size the log moves
+/// to `events.jsonl.1`, replacing the older copy, so disk use stays bounded.
+const EVENTS_MAX_BYTES: u64 = 4 << 20;
+
+fn rotate_events(path: &Path) {
+    let big = fs::metadata(path)
+        .map(|meta| meta.len() > EVENTS_MAX_BYTES)
+        .unwrap_or(false);
+    if big {
+        let mut old = path.as_os_str().to_owned();
+        old.push(".1");
+        let _ = fs::rename(path, PathBuf::from(old));
+    }
+}
+
 /// One JSON object per line. Appends are a single write under the OS append
 /// flag, so the GUI and worker CLIs can share the file without a lock.
 pub fn append_event(path: &Path, kind: &str, fields: Value) -> Result<()> {
@@ -175,6 +191,7 @@ pub fn append_event(path: &Path, kind: &str, fields: Value) -> Result<()> {
     }
     let mut body = serde_json::to_vec(&line)?;
     body.push(b'\n');
+    rotate_events(path);
     let mut file = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -226,6 +243,12 @@ pub fn notify(title: &str, body: &str) {
             .arg(body)
             .spawn();
     }
+    notify_webhook(title, body);
+}
+
+/// The webhook half of `notify`. The GUI shows its own desktop popups (with
+/// focus rules and click-to-open), so it only forwards to the webhook.
+pub fn notify_webhook(title: &str, body: &str) {
     if let Ok(url) = std::env::var("OMNIX_NOTIFY_WEBHOOK") {
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             return;
@@ -472,6 +495,17 @@ pub fn read_control(dir: &Path) -> Option<ControlInfo> {
     if let Some(pid) = value.get("pid").and_then(Value::as_u64) {
         if !crate::procs::alive(pid as u32) {
             return None;
+        }
+        // A recycled PID (another program now) is not the app either.
+        #[cfg(target_os = "linux")]
+        if let Some((_, exe)) = crate::procs::identity(pid as u32) {
+            let name = Path::new(&exe)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            if !name.contains("omnix") {
+                return None;
+            }
         }
     }
     Some(ControlInfo {
@@ -740,6 +774,19 @@ mod tests {
         assert_eq!(rows[0]["kind"], "handoff-created");
         assert_eq!(rows[1]["code"], 2);
         assert!(rows[0]["at"].as_u64().unwrap() > 0);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_full_event_log_moves_aside_instead_of_growing_forever() {
+        let dir = temp_dir("events-rotate");
+        let path = dir.join("events.jsonl");
+        fs::write(&path, vec![b'x'; (EVENTS_MAX_BYTES + 1) as usize]).unwrap();
+        append_event(&path, "agent-exited", json!({"code": 0})).unwrap();
+        let fresh = fs::read_to_string(&path).unwrap();
+        assert_eq!(fresh.lines().count(), 1, "new events start a fresh file");
+        let old = fs::metadata(dir.join("events.jsonl.1")).unwrap().len();
+        assert_eq!(old, EVENTS_MAX_BYTES + 1, "the full log is kept once as .1");
         fs::remove_dir_all(&dir).ok();
     }
 

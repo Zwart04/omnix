@@ -118,9 +118,21 @@
       <div id="tabstrip-tabs" class="strip-tabs"></div>
       <button class="strip-new" type="button" id="tab-new" title="New Tab" aria-label="New Tab"
               aria-haspopup="menu" aria-expanded="false">+</button>
-      <button class="strip-command" type="button" id="strip-command" title="Command palette (Ctrl+K)">
-        Command
-      </button>
+      <div class="qc" id="qc">
+        <button class="strip-command" type="button" id="strip-command" title="Save a quick command for this repo"
+                aria-label="Add quick command">
+          <span class="qc-icon" id="qc-icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+                 stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
+          </span>
+          <span class="qc-label" id="qc-label">Command</span>
+        </button>
+        <button class="qc-more" type="button" id="qc-more" aria-label="More quick commands"
+                title="More quick commands" aria-haspopup="menu" aria-expanded="false" hidden>
+          <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 4.5 3 3 3-3" /></svg>
+        </button>
+      </div>
       <button class="icon-btn strip-panel" type="button" id="rail-agents" title="Toggle Agents History"
               aria-label="Toggle agents history" aria-expanded="false">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
@@ -386,8 +398,67 @@
       </div>
     </main>
 
-    <aside id="agents-panel" aria-label="Agents">
-      <div class="hist-body">
+    <aside id="agents-panel" aria-label="Right sidebar">
+      <nav class="rs-tabs" role="tablist" aria-label="Right sidebar">
+        <button class="rs-tab" type="button" role="tab" id="rs-tab-files" data-pane="files"
+                aria-selected="false" aria-controls="files-pane" title="Files" aria-label="Files">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+            <path d="M14 3v5h5" />
+          </svg>
+        </button>
+        <button class="rs-tab" type="button" role="tab" id="rs-tab-agents" data-pane="agents"
+                aria-selected="true" aria-controls="agents-pane" title="Agents" aria-label="Agents">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 3-6.7" />
+            <path d="M3 4v4h4" />
+            <path d="M12 8v4l3 2" />
+          </svg>
+        </button>
+      </nav>
+
+      <section id="files-pane" class="files-pane" role="tabpanel" aria-labelledby="rs-tab-files" hidden>
+        <header class="files-head">
+          <span id="files-root" class="files-root">Files</span>
+          <div class="hist-actions">
+            <button class="icon-btn" type="button" id="files-collapse"
+                    title="Collapse folders" aria-label="Collapse all folders">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 13 6-6 6 6" /><path d="m6 19 6-6 6 6" />
+              </svg>
+            </button>
+            <button class="icon-btn" type="button" id="files-refresh"
+                    title="Refresh files" aria-label="Refresh files">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" />
+              </svg>
+            </button>
+          </div>
+        </header>
+        <div class="hist-seg files-seg" role="group" aria-label="Search by">
+          <button class="seg-item" type="button" id="files-mode-names" data-mode="names" aria-pressed="true">Names</button>
+          <button class="seg-item" type="button" id="files-mode-contents" data-mode="contents" aria-pressed="false">Contents</button>
+        </div>
+        <div class="hist-search">
+          <label class="side-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 6h16M7 12h10M10 18h4" />
+            </svg>
+            <input id="files-query" type="search" placeholder="Find files"
+                   spellcheck="false" autocomplete="off" aria-label="Find files" />
+          </label>
+        </div>
+        <p id="files-note" class="files-note" hidden></p>
+        <div id="files-tree" class="files-tree" role="tree" aria-label="Project files"></div>
+        <div id="files-results" class="files-results" role="list" aria-label="Search results" hidden></div>
+      </section>
+
+      <div class="hist-body" id="agents-pane" role="tabpanel" aria-labelledby="rs-tab-agents">
         <header class="hist-head">
           <div class="hist-head-text">
             <h2 class="hist-title">Agents</h2>
@@ -547,6 +618,15 @@
         </svg>
       </button>
     </div>
+    <button id="awake-chip" class="awake-chip" type="button" aria-haspopup="listbox"
+            aria-expanded="false" aria-label="Keep computer awake: Off">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 6.5h8v3.5a3.5 3.5 0 0 1-3.5 3.5h-1A3.5 3.5 0 0 1 3 10z" />
+        <path d="M11 7.5h.8a1.7 1.7 0 0 1 0 3.4H11" />
+        <path class="awake-steam" d="M5.5 2.5c-.6.8.6 1.2 0 2M8 2.5c-.6.8.6 1.2 0 2" />
+      </svg>
+    </button>
     <button id="memory-chip" class="memory-chip mono" type="button" title="Memory">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"
            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -753,36 +833,31 @@
           </svg>
         </button>
       </header>
-      <p class="modal-sub">
-        Limit handoffs to a known set of agents and models, then start the team
-        with one orchestrator and a worker per member.
-      </p>
       <div class="team-project mono" id="team-project"></div>
 
-      <div class="team-mode" role="radiogroup" aria-label="Team mode">
-        <label class="team-radio">
-          <input type="radio" name="team-mode" value="manual" />
-          <span>Manual handoff</span>
-        </label>
-        <label class="team-radio">
-          <input type="radio" name="team-mode" value="auto" />
-          <span>Auto start</span>
-        </label>
+      <div class="team-top">
+        <div class="team-mode" role="radiogroup" aria-label="Team mode">
+          <label class="team-radio">
+            <input type="radio" name="team-mode" value="manual" />
+            <span>Manual handoff</span>
+          </label>
+          <label class="team-radio">
+            <input type="radio" name="team-mode" value="auto" />
+            <span>Auto start</span>
+          </label>
+        </div>
+        <p class="team-mode-hint" id="team-mode-hint"></p>
       </div>
 
-      <div class="team-members" id="team-members"></div>
-      <button class="btn team-add" type="button" id="team-add-member">Add member</button>
+      <div class="team-members" id="team-members" role="list" aria-label="Team members"></div>
+      <button class="team-add" type="button" id="team-add-member">
+        <span aria-hidden="true">+</span> Add member
+      </button>
 
       <div class="team-field">
-        <span class="field-label">Orchestrator</span>
-        <div class="team-orch" id="team-orchestrator" role="radiogroup"
-             aria-label="Orchestrator"></div>
-      </div>
-
-      <div class="team-field">
-        <label class="field-label" for="team-on-quota">When quota runs out (Orchestrator &amp; Fallback)</label>
+        <label class="field-label" for="team-on-quota">When a member runs out of quota</label>
         <div class="handoff-fallback-row">
-          <select class="select" id="team-on-quota">
+          <select class="input select team-quota" id="team-on-quota">
             <option value="orchestrator">Auto notify orchestrator &amp; save WIP (Recommended)</option>
             <option value="fallback">Auto switch to fallback agent</option>
             <option value="wait">Wait for quota reset &amp; resume</option>
@@ -802,6 +877,57 @@
           <button class="btn" type="button" id="team-cancel">Cancel</button>
           <button class="btn" type="button" id="team-save">Save</button>
           <button class="btn primary" type="button" id="team-start">Start team</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="qc-modal" class="modal" hidden>
+    <div class="modal-box qc-box" role="dialog" aria-modal="true" aria-labelledby="qc-title">
+      <header class="modal-head">
+        <h2 id="qc-title">Add Quick Command</h2>
+        <button class="icon-btn" type="button" id="qc-close" aria-label="Close">
+          <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"
+               stroke-linecap="round" aria-hidden="true"><path d="m5 5 8 8M13 5l-8 8" /></svg>
+        </button>
+      </header>
+      <p class="modal-sub">Saved items appear in the tab bar menu for one-click run.</p>
+      <span class="field-label" id="qc-action-label">Action</span>
+      <div class="hist-seg qc-seg" role="group" aria-labelledby="qc-action-label">
+        <button class="seg-item" type="button" id="qc-act-terminal" aria-pressed="true">Terminal</button>
+        <button class="seg-item" type="button" id="qc-act-agent" aria-pressed="false">Agent</button>
+      </div>
+      <label class="field-label" for="qc-name">Label</label>
+      <input class="input" id="qc-name" type="text" placeholder="Start dev server" maxlength="80"
+             spellcheck="false" autocomplete="off" data-autofocus />
+      <div id="qc-terminal-fields">
+        <label class="field-label" for="qc-command">Command</label>
+        <textarea class="input mono" id="qc-command" rows="3" placeholder="npm run dev" maxlength="4000"
+                  spellcheck="false"></textarea>
+        <label class="qc-check">
+          <input type="checkbox" id="qc-enter" checked />
+          <span>Append Enter &mdash; run immediately</span>
+        </label>
+        <p class="qc-help">Submit immediately instead of only inserting text.</p>
+      </div>
+      <div id="qc-agent-fields" hidden>
+        <label class="field-label" for="qc-agent">Agent</label>
+        <select class="input select" id="qc-agent"></select>
+        <label class="field-label" for="qc-prompt">Prompt</label>
+        <textarea class="input" id="qc-prompt" rows="4" maxlength="20000"
+                  placeholder="Ask the agent to investigate this workspace"></textarea>
+        <p class="qc-help">Multi-line prompts are fine &mdash; keep them focused.</p>
+      </div>
+      <label class="field-label" for="qc-scope">Scope</label>
+      <select class="input select" id="qc-scope">
+        <option value="repo">Project</option>
+        <option value="global">Global</option>
+      </select>
+      <div class="modal-foot">
+        <span class="modal-note" id="qc-error"></span>
+        <div class="modal-actions">
+          <button class="btn" type="button" id="qc-cancel">Cancel</button>
+          <button class="btn primary" type="button" id="qc-save">Save</button>
         </div>
       </div>
     </div>
@@ -1070,12 +1196,20 @@
 
   <div id="palette" class="palette" hidden>
     <div class="palette-box" role="dialog" aria-modal="true" aria-labelledby="palette-label">
-      <h2 class="sr-only" id="palette-label">Command palette</h2>
-      <label class="sr-only" for="palette-input">Command</label>
-      <input class="palette-input" id="palette-input" type="text" placeholder="Type a command"
+      <h2 class="sr-only" id="palette-label">Jump to...</h2>
+      <p class="sr-only" id="palette-desc">Search chats, terminals, workspaces, settings, and actions</p>
+      <label class="sr-only" for="palette-input">Search</label>
+      <input class="palette-input" id="palette-input" type="text"
+             placeholder="Search chats, terminals, workspaces, settings, and actions..."
              role="combobox" aria-expanded="true" aria-controls="palette-list"
              aria-autocomplete="list" spellcheck="false" autocomplete="off" />
-      <div class="palette-list" id="palette-list" role="listbox" aria-label="Commands"></div>
+      <div class="palette-list" id="palette-list" role="listbox" aria-label="Results"></div>
+      <footer class="palette-foot" id="palette-foot">
+        <span><kbd>Enter</kbd> Open</span>
+        <span><kbd>Esc</kbd> Close</span>
+        <span><kbd>&uarr;&darr;</kbd> Move</span>
+        <span id="palette-foot-extra"></span>
+      </footer>
     </div>
   </div>
 

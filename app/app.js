@@ -457,6 +457,39 @@
     return out;
   }
 
+  /* Orca shows a split as one tab: the panes of a group share a single
+     strip entry, named after the pane focused last. */
+  function groupLead(group) {
+    if (!group || !group.panes || !group.panes.length) return null;
+    if (activeTab && activeTab.group === group) return activeTab;
+    var last = group.lastActive;
+    if (last && !last.closed && group.panes.indexOf(last) >= 0) return last;
+    return group.panes[0];
+  }
+
+  function stripTabs() {
+    var out = [];
+    var seen = [];
+    var list = scopedTabs();
+    for (var i = 0; i < list.length; i++) {
+      var t = list[i];
+      if (t.kind === 'terminal' && t.group) {
+        if (seen.indexOf(t.group) >= 0) continue;
+        seen.push(t.group);
+        out.push(groupLead(t.group) || t);
+      } else {
+        out.push(t);
+      }
+    }
+    return out;
+  }
+
+  /* A tab together with its split siblings, in strip order. */
+  function tabBlock(tab) {
+    if (!tab || tab.kind !== 'terminal' || !tab.group) return [tab];
+    return tabs.filter(function (t) { return t.group === tab.group; });
+  }
+
   var PANEL_TITLE = { browser: 'Browser', search: 'Search', docs: 'Docs', settings: 'Settings' };
 
   function byPaneKey(key) {
@@ -483,13 +516,19 @@
     var box = $('tabstrip-tabs');
     if (!box) return;
     box.textContent = '';
-    var list = scopedTabs();
+    for (var k = 0; k < tabs.length; k++) tabs[k].statusNode = null;
+    var list = stripTabs();
     for (var i = 0; i < list.length; i++) {
       (function (tab) {
-        var row = el('div', 'strip-tab' + (tab === activeTab ? ' active' : ''));
+        var block = tabBlock(tab);
+        var current = block.indexOf(activeTab) >= 0;
+        var unread = block.some(function (t) { return t.unread; });
+        var row = el('div', 'strip-tab' + (current ? ' active' : '') +
+          (unread ? ' is-unread' : '') + (block.length > 1 ? ' is-split' : ''));
+        row.tabRef = tab;
         var main = el('button', 'strip-main');
         main.type = 'button';
-        if (tab === activeTab) main.setAttribute('aria-current', 'page');
+        if (current) main.setAttribute('aria-current', 'page');
         if (tab.kind === 'terminal') {
           var mark = el('span', null);
           tab.statusNode = mark;
@@ -498,12 +537,32 @@
         } else {
           tab.statusNode = null;
         }
-        var title = el('span', 'strip-title', tab.title);
-        title.title = tab.cwd ? tab.title + ' · ' + tab.cwd : tab.title;
+        var title = el('span', 'strip-title', tabLabel(tab));
+        title.title = (tab.cwd ? tab.title + ' · ' + tab.cwd : tab.title) +
+          (block.length > 1 ? ' · ' + block.length + ' panes' : '');
         var badge = profileBadge(tab.agent, 'strip-profile');
         if (badge) main.appendChild(badge);
         main.appendChild(title);
-        main.addEventListener('click', guard(function () { activate(tab); }));
+        if (block.length > 1) {
+          var count = el('span', 'strip-panes', String(block.length));
+          count.title = block.length + ' split panes';
+          main.appendChild(count);
+        }
+        main.addEventListener('click', guard(function () {
+          if (row.suppressClick) { row.suppressClick = false; return; }
+          activate(tab);
+        }));
+        main.addEventListener('dblclick', guard(function () { startRename(tab, title); }));
+        /* Middle click closes, as in every tabbed app and in Orca. */
+        row.addEventListener('auxclick', guard(function (ev) {
+          if (ev.button !== 1 || tab.renaming) return;
+          ev.preventDefault();
+          closeStripTabAsk(tab);
+        }));
+        row.addEventListener('mousedown', function (ev) {
+          if (ev.button === 1) ev.preventDefault();
+        });
+        wireTabDrag(row, tab);
         main.addEventListener('pointerdown', guard(function () {
           if (tab.kind === 'terminal') focusTerm(tab);
         }));
@@ -513,7 +572,7 @@
         close.setAttribute('aria-label', 'Close ' + tab.title);
         close.addEventListener('click', function (ev) {
           if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
-          guard(function () { closeTab(tab); })(ev);
+          guard(function () { closeStripTabAsk(tab); })(ev);
         });
 
         row.appendChild(main);
@@ -558,7 +617,10 @@
       hideBrowser();
     }
     var scopeChanged = !!(tab.scope && tab.scope !== activeScope);
-    if (scopeChanged) activeScope = tab.scope;
+    if (scopeChanged) {
+      activeScope = tab.scope;
+      fxScopeSoon();
+    }
     activeTab = tab;
     var activeGroup = tab.kind === 'terminal' ? tab.group : null;
     for (var i = 0; i < tabs.length; i++) {
@@ -580,9 +642,12 @@
         t.el.hidden = t !== tab;
       }
     }
+    if (tab.kind === 'terminal') rememberActive(tab);
+    if (tab.kind === 'terminal' && tab.group) tab.group.lastActive = tab;
     renderTabs();
     markRail();
     if (scopeChanged && savedProjects.length) renderProjects(savedProjects);
+    readOnScreen();
     if (tab.kind === 'terminal') {
       var panes = tab.group ? tab.group.panes : [tab];
       for (var p = 0; p < panes.length; p++) scheduleFit(panes[p]);
@@ -597,6 +662,283 @@
     } else if (tab.kind === 'settings') {
       loadSettingsSection();
     }
+  }
+
+  /* Orca keeps the last active tab per workspace and a most-recent order for
+     Ctrl+Tab. */
+  var lastActiveByScope = Object.create(null);
+  var recentTabs = [];
+  var closedTabs = [];
+
+  function rememberActive(tab) {
+    if (!tab) return;
+    lastActiveByScope[tab.scope || ''] = tab;
+    var at = recentTabs.indexOf(tab);
+    if (at >= 0) recentTabs.splice(at, 1);
+    recentTabs.unshift(tab);
+    if (recentTabs.length > 50) recentTabs.length = 50;
+  }
+
+  function forgetTab(tab) {
+    var at = recentTabs.indexOf(tab);
+    if (at >= 0) recentTabs.splice(at, 1);
+    if (lastActiveByScope[tab.scope || ''] === tab) delete lastActiveByScope[tab.scope || ''];
+  }
+
+  function liveAgentTab(tab) {
+    return !!(tab && tab.kind === 'terminal' && !tab.closed && tab.spawned && !tab.exited);
+  }
+
+  /* Orca asks before a user close stops a running agent or command; a pane
+     whose process already ended closes without asking. */
+  function closeTabAsk(tab) {
+    if (!tab || tab.closed) return Promise.resolve(false);
+    var running = liveAgentTab(tab) && !tab.readOnly;
+    if (!running) {
+      closeTab(tab);
+      return Promise.resolve(true);
+    }
+    var agent = !!tab.agent;
+    /* A plain shell asks only when a command runs in it. The probe gets 4 s,
+       as in Orca; no answer counts as busy. */
+    var probe = agent ? Promise.resolve(true) : new Promise(function (resolve) {
+      var timer = setTimeout(function () { resolve(true); }, 4000);
+      call('paneBusy', { paneKey: tab.paneKey }, { quiet: true }).then(function (res) {
+        clearTimeout(timer);
+        resolve(!!(res && res.busy));
+      }, function () {
+        clearTimeout(timer);
+        resolve(true);
+      });
+    });
+    return probe.then(function (busy) {
+      if (tab.closed) return false;
+      if (!busy) {
+        closeTab(tab);
+        return true;
+      }
+      var title = agent ? 'Stop this agent?' : 'Stop the running command?';
+      var text = agent ? 'Its current work stops and won\u2019t resume.'
+        : 'The command running in this terminal stops.';
+      return askConfirm(title, text, agent ? 'Stop agent' : 'Stop and close').then(function (ok) {
+        if (ok && !tab.closed) closeTab(tab);
+        return ok;
+      });
+    });
+  }
+
+  /* Closing a split tab closes every pane in it, as in Orca. One question
+     covers the whole group when something in it is still running. */
+  function closeStripTabAsk(tab) {
+    var block = tabBlock(tab).filter(function (t) { return t && !t.closed; });
+    if (block.length < 2) return closeTabAsk(tab);
+    var live = block.filter(function (t) { return liveAgentTab(t) && !t.readOnly; });
+    var ask = live.length
+      ? askConfirm('Close all ' + block.length + ' panes?',
+        'Every terminal in this tab closes; running commands and agents stop.', 'Close all')
+      : Promise.resolve(true);
+    return ask.then(function (ok) {
+      if (!ok) return false;
+      for (var i = block.length - 1; i >= 0; i--) {
+        if (!block[i].closed) closeTab(block[i]);
+      }
+      return true;
+    });
+  }
+
+  function cycleTab(step, terminalsOnly) {
+    var list = stripTabs().filter(function (t) {
+      return !terminalsOnly || t.kind === 'terminal';
+    });
+    if (list.length < 2) return;
+    var at = list.indexOf(activeTab && activeTab.group ? groupLead(activeTab.group) : activeTab);
+    var next = list[((at < 0 ? 0 : at) + step + list.length) % list.length];
+    activate(next);
+  }
+
+  function previousRecentTab() {
+    for (var i = 0; i < recentTabs.length; i++) {
+      var t = recentTabs[i];
+      if (t !== activeTab && !t.closed && tabs.indexOf(t) >= 0 && tabInScope(t)) {
+        activate(t);
+        return;
+      }
+    }
+  }
+
+  /* Ctrl+Shift+T: a new shell in the same folder and slot, with the old
+     title; the old process and scrollback are gone, as in Orca. */
+  function reopenClosedTab() {
+    var last = closedTabs.pop();
+    if (!last) return;
+    createTerminal({ title: last.title, cwd: last.cwd, scope: last.scope });
+  }
+
+  function startRename(tab, titleNode) {
+    if (!tab || !titleNode || tab.renaming) return;
+    tab.renaming = true;
+    var input = el('input', 'strip-rename');
+    input.type = 'text';
+    input.value = tab.title || '';
+    input.setAttribute('aria-label', 'Tab title');
+    titleNode.replaceWith(input);
+    var done = false;
+    function finish(commit) {
+      if (done) return;
+      done = true;
+      tab.renaming = false;
+      if (commit) {
+        var value = input.value.trim();
+        if (!tab.autoTitle) tab.autoTitle = tab.title;
+        /* An empty title goes back to the automatic one. */
+        tab.title = value || tab.autoTitle || tab.title;
+        tab.customTitle = value ? value : null;
+        if (tab.kind === 'terminal') publishPane(tab);
+      }
+      renderTabs();
+      if (tab.kind === 'terminal' && tab === activeTab) focusTerm(tab);
+    }
+    input.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') { ev.preventDefault(); finish(true); }
+      else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(false); }
+    });
+    input.addEventListener('blur', function () { finish(true); });
+    requestAnimationFrame(function () {
+      input.focus();
+      input.select();
+    });
+  }
+
+  /* Drag to reorder, starting after 12 px of travel like Orca's dnd-kit
+     setup, so a click never turns into a drag. */
+  function wireTabDrag(row, tab) {
+    row.addEventListener('pointerdown', function (ev) {
+      if (ev.button !== 0 || tab.renaming) return;
+      var startX = ev.clientX;
+      var dragging = false;
+      var target = null;
+      var after = false;
+      function clearMarks() {
+        var marked = document.querySelectorAll('.strip-tab.drop-before, .strip-tab.drop-after');
+        for (var i = 0; i < marked.length; i++) marked[i].classList.remove('drop-before', 'drop-after');
+      }
+      function move(e) {
+        if (!dragging) {
+          if (Math.abs(e.clientX - startX) < 12) return;
+          dragging = true;
+          row.classList.add('is-dragging');
+        }
+        clearMarks();
+        target = null;
+        var rows = document.querySelectorAll('#tabstrip-tabs .strip-tab');
+        for (var i = 0; i < rows.length; i++) {
+          var r = rows[i].getBoundingClientRect();
+          if (e.clientX >= r.left && e.clientX <= r.right && rows[i] !== row) {
+            target = rows[i];
+            after = e.clientX > r.left + r.width / 2;
+            target.classList.add(after ? 'drop-after' : 'drop-before');
+          }
+        }
+      }
+      function stop() {
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', stop);
+        window.removeEventListener('pointercancel', stop);
+        row.classList.remove('is-dragging');
+        clearMarks();
+        if (!dragging || !target || !target.tabRef) return;
+        var moving = tabBlock(tab);
+        var dest = tabBlock(target.tabRef);
+        if (dest.indexOf(tab) >= 0) return;
+        var from = tabs.indexOf(moving[0]);
+        if (from < 0) return;
+        var rest = tabs.filter(function (t) { return moving.indexOf(t) < 0; });
+        var anchor = after ? dest[dest.length - 1] : dest[0];
+        var to = rest.indexOf(anchor);
+        if (to < 0) return;
+        tabs.length = 0;
+        Array.prototype.push.apply(tabs, rest);
+        Array.prototype.splice.apply(tabs, [after ? to + 1 : to, 0].concat(moving));
+        row.suppressClick = true;
+        renderTabs();
+      }
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', stop);
+      window.addEventListener('pointercancel', stop);
+    });
+  }
+
+  /* Agent state from the terminal title (OSC 0/2), Orca's second source
+     after hooks. Agents draw it themselves: Claude Code a Braille spinner
+     while working and ✳ when idle; Gemini-style CLIs ⏳/❓/🔐/✅; others
+     "action required", ✋ (needs you), ✦ ⏲ (busy), ◇ (idle). */
+  var TITLE_BUSY = /[\u2800-\u28ff\u25d0-\u25d3]/;
+  var TITLE_NEEDS = /(^|[^\w./\\-])(action required|permission|waiting for (you|input|confirmation|approval))(?![\w-])/i;
+
+  function classifyTitle(raw) {
+    var t = String(raw || '').trim();
+    if (!t) return null;
+    if (/^\u26a0\ufe0f?\s*action required/i.test(t) || TITLE_NEEDS.test(t)) return 'approval';
+    if (/\u2753|\ud83d\udd10/.test(t)) return 'approval';
+    var lead = t.charAt(0);
+    if (lead === '\u270b') return 'approval';
+    if (TITLE_BUSY.test(t)) return 'working';
+    if (lead === '\u2726' || lead === '\u23f2' || /\u23f3/.test(t)) return 'working';
+    if (lead === '\u2733' || lead === '\u25c7' || /\u2705/.test(t)) return 'idle';
+    return null;
+  }
+
+  /* Busy and "needs you" apply at once; busy -> idle must hold 1.5 s, as in
+     Orca, so a spinner frame gap is not a finished turn. */
+  function applyTitleStatus(tab, raw) {
+    tab.rawTitle = String(raw || '');
+    if (!tab || tab.hooked || tab.readOnly || tab.exited || tab.closed) return;
+    var state = classifyTitle(raw);
+    if (!state) return;
+    tab.titleDriven = true;
+    if (tab.titleIdleTimer) {
+      clearTimeout(tab.titleIdleTimer);
+      tab.titleIdleTimer = 0;
+    }
+    if (tab.settleTimer) {
+      clearTimeout(tab.settleTimer);
+      tab.settleTimer = 0;
+    }
+    if (state === 'working') {
+      tab.turnSeen = true;
+      setTabStatus(tab, 'working');
+      return;
+    }
+    if (state === 'approval') {
+      setTabStatus(tab, 'approval');
+      return;
+    }
+    if (tab.status !== 'working' && tab.status !== 'approval') {
+      if (tab.status !== 'done') setTabStatus(tab, 'idle');
+      return;
+    }
+    tab.titleIdleTimer = setTimeout(function () {
+      tab.titleIdleTimer = 0;
+      if (tab.closed || tab.exited || classifyTitle(tab.rawTitle) !== 'idle') return;
+      setTabStatus(tab, tab.turnSeen ? 'done' : 'idle');
+      tab.turnSeen = false;
+    }, 1500);
+  }
+
+  /* Leading status glyphs from agent titles: ✳ ✦ ⏲ ◇ ✋ ▲, Braille spinner
+     frames, half circles, and "* " / ". " prefixes. */
+  function stripTitleGlyphs(raw) {
+    return String(raw || '')
+      .replace(/[\u0000-\u001f\u007f]/g, '')
+      .replace(/^(?:[\u2733\u2726\u23f2\u25c7\u270b\u25b2\u2800-\u28ff\u25d0-\u25d3]\ufe0f?\s*|[*.]\s+)+/, '')
+      .trim()
+      .slice(0, 80);
+  }
+
+  function tabLabel(tab) {
+    if (tab.customTitle) return tab.customTitle;
+    if (tab.handoff || !tab.liveTitle) return tab.title;
+    return tab.liveTitle;
   }
 
   function markRail() {
@@ -641,6 +983,7 @@
 
   function closeTab(tab) {
     if (!tab) return;
+    var siblingHeir = null;
     if (tab.kind === 'browser' && activeTab === tab) {
       closeBrowser({ quiet: true });
     }
@@ -652,6 +995,14 @@
       tab.handoffSend = null;
       tab.onHandoffSent = null;
       var group = tab.group;
+      if (group) {
+        var siblings = group.panes.filter(function (p) { return p !== tab && !p.closed; });
+        if (siblings.length) {
+          siblingHeir = group.lastActive && group.lastActive !== tab &&
+            siblings.indexOf(group.lastActive) >= 0 ? group.lastActive : siblings[0];
+        }
+        if (group.lastActive === tab) group.lastActive = null;
+      }
       if (group) {
         group.panes = group.panes.filter(function (p) { return p !== tab; });
         if (tab.el && tab.el.parentNode) tab.el.parentNode.removeChild(tab.el);
@@ -683,12 +1034,23 @@
     } else if (tab.el) {
       tab.el.hidden = true;
     }
+    if (tab.kind === 'terminal' && !tab.readOnly && !tab.handoff) {
+      closedTabs.push({ title: tab.customTitle || String(tab.title || 'Terminal').replace(/\s*\(exited\)$/, ''),
+        cwd: tab.cwd, scope: tab.scope });
+      if (closedTabs.length > 20) closedTabs.shift();
+    }
+    forgetTab(tab);
+    /* A split pane hands focus to its group; otherwise, as in Orca, the tab
+       to the right takes over, else the one to the left. */
+    var strip = scopedTabs();
+    var at = strip.indexOf(tab);
+    var heir = siblingHeir ||
+      (at >= 0 ? (strip[at + 1] || strip[at - 1] || null) : null);
     var index = tabs.indexOf(tab);
     if (index >= 0) tabs.splice(index, 1);
     if (activeTab === tab) {
       activeTab = null;
-      var list = scopedTabs();
-      if (list.length) activate(list[list.length - 1]);
+      if (heir) activate(heir);
       else renderTabs();
     } else {
       renderTabs();
@@ -976,7 +1338,7 @@
         : null);
     });
     var close = paneHeadBtn('pane-head-close', 'Close terminal', CLOSE_ICON, function () {
-      closeTab(tab);
+      closeTabAsk(tab);
     });
     actions.appendChild(role);
     actions.appendChild(split);
@@ -1058,9 +1420,15 @@
       ro: null,
       title: title,
       cwd: opts.cwd || (anchor && anchor.cwd) || null,
-      scope: normScope(opts.scope || opts.cwd || (anchor && anchor.cwd) || activeScope),
+      /* A pane belongs to the project that owns its folder, so a worker in
+         .omnix/worktrees/<name> shows up in its project's tab strip. */
+      scope: opts.scope ? normScope(opts.scope)
+        : anchor && anchor.scope ? anchor.scope
+          : opts.cwd ? normScope(projectForPath(opts.cwd))
+            : normScope(activeScope),
       lastOutput: 0,
-      status: 'working',
+      /* Orca: a plain shell has no agent state; only an agent starts busy. */
+      status: opts.agent ? 'working' : 'idle',
       oscState: '',
       readOnly: !!opts.readOnly,
       statusNode: null,
@@ -1090,7 +1458,22 @@
       updateSplitControls(g);
     }
     makePaneHead(tab);
-    tabs.push(tab);
+    /* A split pane sits next to its group, so the group stays one tab. */
+    var slot = -1;
+    if (tab.group) {
+      for (var ti = 0; ti < tabs.length; ti++) {
+        if (tabs[ti].group === tab.group) slot = ti;
+      }
+    }
+    if (slot >= 0) tabs.splice(slot + 1, 0, tab);
+    else tabs.push(tab);
+    /* Clicking into a split pane makes it the active one, so the tab title,
+       quick commands and shortcuts follow the pane the user is typing in. */
+    var claim = function () {
+      if (!tab.closed && activeTab !== tab && tabs.indexOf(tab) >= 0) activate(tab);
+    };
+    pane.addEventListener('pointerdown', claim);
+    pane.addEventListener('focusin', claim);
     if (tab.cwd) lastLaunchCwd = tab.cwd;
     activate(tab);
     tab.splitCtl = makePaneFloat(tab);
@@ -1120,6 +1503,22 @@
            frames and felt laggy on software-rendered WebKitGTK. */
         smoothScrollDuration: 0,
         macOptionIsMeta: true,
+        /* xterm's default link handler opens window.open after a scary
+           confirm(). A link an agent prints (a login page, docs) opens in
+           the system's default browser, where the user's accounts live; the
+           in-app browser is the fallback if that fails. */
+        linkHandler: {
+          activate: function (event, uri) {
+            if (event && event.preventDefault) event.preventDefault();
+            var url = normalizeUrl(uri);
+            if (!url) return;
+            /* call() resolves null on failure instead of rejecting. */
+            call('openExternal', { url: url }, { quiet: true }).then(function (res) {
+              if (res) setLast('Opened in your browser \u00b7 ' + url);
+              else EVENTS.browserNav({ url: url, open: true });
+            });
+          }
+        },
         theme: termTheme()
       });
     } catch (err) {
@@ -1172,11 +1571,32 @@
     setTimeout(function () { focusTerm(tab); }, 80);
     setTimeout(function () { focusTerm(tab); }, 300);
 
+    /* Orca: the tab shows the terminal's own title (OSC 0/2), minus the
+       status glyphs agents put in front, which the status icon already says.
+       A name the user typed wins; a worker keeps its handoff name. The
+       registry title is left alone, so `omnix agent send <title>` still
+       finds the pane. */
+    if (typeof term.onTitleChange === 'function') {
+      term.onTitleChange(function (raw) {
+        applyTitleStatus(tab, raw);
+        var text = stripTitleGlyphs(raw);
+        if (text === (tab.liveTitle || '')) return;
+        tab.liveTitle = text;
+        if (!tab.customTitle && !tab.handoff) renderTabStrip();
+      });
+    }
+
     term.onData(function (data) {
       traceLine({ kind: 'ptyData', len: data.length, pane: paneKey });
       /* typing can beat the spawn reply; hold keystrokes until the pty exists */
       if (tab.exited || tab.readOnly) return;
-      noteInput(tab);
+      /* Typing in the composer is not a turn. Only Enter (or answering a
+         permission prompt) starts one; a hooked agent reports it itself. */
+      if (!tab.hooked && (/[\r\n]/.test(data) || tab.status === 'approval')) {
+        noteInput(tab);
+      } else {
+        tab.lastKeyAt = Date.now();
+      }
       if (!tab.spawned) {
         var queued = tab.pendingWrites || '';
         if (queued.length < 4096) tab.pendingWrites = (queued + data).slice(0, 4096);
@@ -1218,6 +1638,12 @@
         return;
       }
       tab.spawned = true;
+      /* The host names a fresh Claude session up front; keep its id so
+         handoff, copy, and resume work before any lookup. */
+      if (res.sessionId && !tab.sessionId) tab.sessionId = res.sessionId;
+      if (res.fresh && tab.term) {
+        tab.term.write('\x1b[38;5;244m--- previous session unavailable, started fresh ---\x1b[0m\r\n');
+      }
       pushResize(tab);
       updateWorkingMarks();
       if (tab.pendingWrites) {
@@ -3576,6 +4002,7 @@
         }
       }
       applyWorkspaceTitle();
+      fxScopeSoon();
       TRACE_KEYS = !!info.traceKeys;
       pluginCommands = Array.isArray(info.pluginCommands) ? info.pluginCommands : [];
       pluginPanels = Array.isArray(info.pluginPanels) ? info.pluginPanels : [];
@@ -3845,8 +4272,9 @@
 
   var usageData = { ram: null, agents: [] };
 
-  function refreshUsage() {
-    return call('usage', {}, { quiet: true }).then(function (res) {
+  function refreshUsage(opts) {
+    var args = opts && opts.local ? { local: true } : {};
+    return call('usage', args, { quiet: true }).then(function (res) {
       if (!res) return null;
       usageData = res;
       renderUsage();
@@ -3876,20 +4304,20 @@
     });
   }
 
-  /* Stepped spinner: four transforms per second instead of a 60fps CSS
-     animation. The CSS version repainted the whole window on this WebKitGTK
-     build, so an agent TUI that redraws its status line made typing lag. */
+  /* Orca's spinner: one turn a second in 12 steps of 30 degrees, every ring
+     in phase. One JS interval turns the 12px marks; a CSS animation repainted
+     the whole window on this WebKitGTK build and made typing lag. */
   function startWorkingSpin() {
-    var angle = 0;
+    var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
     setInterval(function () {
-      if (document.hidden) return;
+      if (document.hidden || (reduce && reduce.matches)) return;
       var nodes = document.querySelectorAll('.tab-status.is-working, .work-dot.is-working');
       if (!nodes.length) return;
-      angle = (angle + 90) % 360;
+      var angle = Math.floor(Date.now() / 83.333) % 12 * 30;
       for (var i = 0; i < nodes.length; i++) {
         nodes[i].style.transform = 'rotate(' + angle + 'deg)';
       }
-    }, 250);
+    }, 83);
   }
 
   function startMemoryPoll() {
@@ -4271,8 +4699,30 @@
     return refreshMemory();
   }
 
-  /* Usage is fetched only when the owner opens the modal or presses refresh:
-     no timer, because a logged-out `agy` can raise a login window. */
+  /* A live read (which may start `agy`) happens only when the owner opens
+     the modal or presses refresh, because a logged-out `agy` can raise a
+     login window. The status bar still fills itself from local files at
+     startup and every few minutes, instead of sitting on "AI –". */
+  var usageLocalTimer = null;
+  /* `agy` answers in the background a few seconds after the first read, so
+     read again a few times until its row shows (like Orca's status bar). */
+  function refreshUsageLocal(tries) {
+    return refreshUsage({ local: true }).then(function (res) {
+      if (tries > 0 && res && res.agyPending && !usageHasAntigravity()) {
+        setTimeout(function () { refreshUsageLocal(tries - 1); }, 4000);
+      }
+      return res;
+    });
+  }
+  function startUsageLocal() {
+    if (usageLocalTimer) return;
+    /* A cold `agy` can take 20-30 s on the first read after boot. */
+    refreshUsageLocal(12);
+    usageLocalTimer = setInterval(function () {
+      if (document.hidden) return;
+      refreshUsageLocal(6);
+    }, 5 * 60 * 1000);
+  }
 
   /* The sidebar lists the projects the user added, like Orca. Indexed history
      only fills in the session count and agent marks for those paths. */
@@ -4493,11 +4943,18 @@
     menu.style.top = Math.round(top) + 'px';
   }
 
-  function openTeamMenu(anchor, items, onPick) {
+  function openTeamMenu(anchor, items, onPick, head) {
     closeTeamMenu();
-    var menu = el('div', 'team-menu');
+    var menu = el('div', 'team-menu' + (head && head.className ? ' ' + head.className : ''));
     menu.setAttribute('role', 'listbox');
     menu.style.visibility = 'hidden';
+    if (head && head.title) {
+      menu.setAttribute('aria-label', head.title);
+      var top = el('div', 'team-menu-head');
+      top.appendChild(el('span', 'team-menu-title', head.title));
+      if (head.note) top.appendChild(el('span', 'team-menu-note', head.note));
+      menu.appendChild(top);
+    }
     items.forEach(function (item) {
       var option = el('button', 'team-menu-option' + (item.selected ? ' is-on' : ''));
       option.type = 'button';
@@ -4550,6 +5007,72 @@
     var selected = menu.querySelector('.team-menu-option.is-on:not(:disabled)') ||
       menu.querySelector('.team-menu-option:not(:disabled)');
     if (selected) selected.focus();
+  }
+
+  /* ---------- keep computer awake (Orca's status-bar cup) ---------- */
+  var awake = { mode: 'off', active: false };
+  var AWAKE_MODES = [
+    { value: 'on', label: 'On', brief: 'Keep this computer awake continuously' },
+    { value: 'agent', label: 'Agent', brief: 'Stay awake while an agent is working' },
+    { value: 'off', label: 'Off', brief: 'Allow normal system sleep behavior' }
+  ];
+
+  function awakeLabel(mode) {
+    for (var i = 0; i < AWAKE_MODES.length; i++) {
+      if (AWAKE_MODES[i].value === mode) return AWAKE_MODES[i].label;
+    }
+    return 'Off';
+  }
+
+  function paintAwake() {
+    var btn = $('awake-chip');
+    if (!btn) return;
+    var state = awake.mode === 'agent' ? (awake.active ? 'Active' : 'Idle') : awakeLabel(awake.mode);
+    btn.title = 'Keep computer awake: ' + state;
+    btn.setAttribute('aria-label', 'Keep computer awake, ' + awakeLabel(awake.mode) + ' \u00b7 ' +
+      (awake.active ? 'Active' : 'Inactive'));
+    btn.classList.toggle('is-on', awake.mode !== 'off');
+    btn.classList.toggle('is-active', !!awake.active);
+  }
+
+  function setAwake(mode, quiet) {
+    try { localStorage.setItem('omnix.keepAwake', mode); } catch (err) { /* private mode */ }
+    return call('keepAwake', { mode: mode }, { quiet: true }).then(function (res) {
+      if (res) {
+        awake.mode = res.mode || mode;
+        awake.active = !!res.active;
+        if (res.error && !quiet) toast('warn', 'Keep awake: ' + res.error);
+      }
+      paintAwake();
+      return res;
+    });
+  }
+
+  function refreshAwake() {
+    return call('keepAwake', {}, { quiet: true }).then(function (res) {
+      if (res) {
+        awake.mode = res.mode || awake.mode;
+        awake.active = !!res.active;
+        paintAwake();
+      }
+      return res;
+    });
+  }
+
+  function openAwakeMenu() {
+    var btn = $('awake-chip');
+    if (!btn) return;
+    if (teamMenuNode && teamMenuAnchor === btn) {
+      closeTeamMenu();
+      return;
+    }
+    refreshAwake().then(function () {
+      var note = awakeLabel(awake.mode) + ' \u00b7 ' + (awake.active ? 'Active' : 'Inactive');
+      openTeamMenu(btn, AWAKE_MODES.map(function (m) {
+        return { value: m.value, label: m.label, brief: m.brief, selected: awake.mode === m.value };
+      }), function (mode) { setAwake(mode); },
+      { title: 'Keep computer awake', note: note, className: 'awake-menu' });
+    });
   }
 
   function teamPickerField(label, kind, onOpen) {
@@ -4676,11 +5199,20 @@
     wrap.innerHTML = '';
     closeTeamMenu();
     var choices = teamAgentChoices();
+    /* Orca-style roster: one compact row per member, column titles once. */
+    var cols = el('div', 'team-members-head');
+    cols.setAttribute('aria-hidden', 'true');
+    ['', 'Agent', 'Model', 'Role', 'Lead', ''].forEach(function (text) {
+      cols.appendChild(el('span', null, text));
+    });
+    wrap.appendChild(cols);
     teamDraft.members.forEach(function (member, index) {
-      var card = el('div', 'team-member');
+      var isLead = teamMemberKey(member) === teamDraft.orchestrator;
+      var card = el('div', 'team-member' + (isLead ? ' is-lead' : ''));
+      card.setAttribute('role', 'listitem');
+      var fields = el('div', 'team-member-fields');
+      fields.appendChild(el('span', 'team-member-index', String(index + 1)));
 
-      var head = el('div', 'team-member-head');
-      head.appendChild(el('span', 'team-member-index', 'Member ' + (index + 1)));
       var remove = el('button', 'icon-btn team-remove', '\u00d7');
       remove.type = 'button';
       remove.setAttribute('aria-label', 'Remove member ' + (index + 1));
@@ -4692,10 +5224,6 @@
         renderTeamMembers();
         renderTeamOrchestrator();
       }));
-      head.appendChild(remove);
-      card.appendChild(head);
-
-      var fields = el('div', 'team-member-fields');
 
       var agentField = teamPickerField('Agent', 'agent', function () {
         openTeamMenu(agentField.btn, choices.map(function (choice) {
@@ -4760,10 +5288,11 @@
       modelField.value.textContent = teamModelLabel(member.model);
       fields.appendChild(modelField.field);
       card.appendChild(fields);
+      var extra = el('div', 'team-member-extra');
 
-      var customModel = member.customModel ||
-        (!!member.model && teamModelsFor({ agent: member.agent, model: '' }).indexOf(member.model) < 0);
-      if (customModel) {
+      /* The picker already shows a saved model; the text box opens only when
+         the user picks "Custom model…" to type one. */
+      if (member.customModel) {
         var modelInput = el('input', 'input mono team-model-custom');
         modelInput.type = 'text';
         modelInput.placeholder = 'provider/model';
@@ -4776,7 +5305,7 @@
           ensureTeamOrchestrator();
           renderTeamOrchestrator();
         }));
-        modelField.field.appendChild(modelInput);
+        extra.appendChild(modelInput);
       }
 
       var roleId = teamRoleId(member);
@@ -4813,7 +5342,23 @@
       });
       var rolePreset = roleId === 'custom' ? null : (teamRolePreset(roleId) || TEAM_ROLES[0]);
       roleField.value.textContent = rolePreset ? rolePreset.label : (member.role || 'Custom');
-      card.appendChild(roleField.field);
+      fields.appendChild(roleField.field);
+
+      /* The lead is the orchestrator: picked on its own row, one at a time. */
+      var lead = el('button', 'team-lead' + (isLead ? ' is-on' : ''));
+      lead.type = 'button';
+      lead.setAttribute('role', 'radio');
+      lead.setAttribute('aria-checked', isLead ? 'true' : 'false');
+      lead.setAttribute('aria-label', 'Make member ' + (index + 1) + ' the orchestrator');
+      lead.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z"/></svg>';
+      lead.appendChild(el('span', null, isLead ? 'Lead' : ''));
+      lead.addEventListener('click', guard(function () {
+        teamDraft.orchestrator = teamMemberKey(member);
+        renderTeamMembers();
+        renderTeamOrchestrator();
+      }));
+      fields.appendChild(lead);
+      fields.appendChild(remove);
 
       if (roleId === 'custom') {
         var customInput = el('input', 'input team-role-custom');
@@ -4827,15 +5372,15 @@
           member.roleCustom = true;
           roleField.value.textContent = member.role || 'Custom';
         }));
-        card.appendChild(customInput);
-        card.appendChild(el('p', 'team-role-brief team-role-brief-note',
-          'The brief is added to this member\u2019s prompt.'));
-      } else {
-        var brief = el('div', 'team-role-brief');
-        brief.appendChild(el('span', 'team-role-brief-label', 'Instruction'));
-        brief.appendChild(el('p', null, rolePreset.brief));
-        card.appendChild(brief);
+        extra.appendChild(customInput);
       }
+      if (extra.firstChild || (extra.children && extra.children.length)) card.appendChild(extra);
+      var briefText = isLead
+        ? 'Orchestrator \u00b7 splits the task, sends work to each member, reads their results.'
+        : (rolePreset ? rolePreset.brief : 'This text is added to the member\u2019s prompt.');
+      var brief = el('p', 'team-role-brief', briefText);
+      brief.title = briefText;
+      card.appendChild(brief);
 
       wrap.appendChild(card);
     });
@@ -4874,13 +5419,25 @@
       : 'Switch the team to Auto start first');
   }
 
-  function renderTeam() {
-    var project = $('team-project');
-    if (project) project.textContent = teamProjectPath || '';
+  function renderTeamMode() {
     var radios = document.querySelectorAll('#team-modal input[name="team-mode"]');
     for (var i = 0; i < radios.length; i++) {
       radios[i].checked = radios[i].value === teamDraft.mode;
+      var label = radios[i].parentNode;
+      if (label && label.classList) label.classList.toggle('is-on', radios[i].checked);
     }
+    var hint = $('team-mode-hint');
+    if (hint) {
+      hint.textContent = teamDraft.mode === 'auto'
+        ? 'Start team opens the lead and one pane per member, each in its own worktree.'
+        : 'Only these agents may take handoffs in this project. You start them yourself.';
+    }
+  }
+
+  function renderTeam() {
+    var project = $('team-project');
+    if (project) project.textContent = teamProjectPath || '';
+    renderTeamMode();
     var add = $('team-add-member');
     if (add) add.disabled = teamDraft.members.length >= 8;
     var onQuota = $('team-on-quota');
@@ -5019,29 +5576,56 @@
     });
   }
 
-  /* A project row opens a terminal rooted at that project, the same gesture
-     Orca uses when a workspace row is clicked. */
+  /* A project row works like an Orca workspace row: switch to that
+     project's own tabs and bring back the tab used last there. Sessions put
+     to sleep are resumed. A new terminal opens only when the project has no
+     tab at all; an ordinary past session is never resumed on its own (that
+     is the History panel's "resume"). */
   function openProject(p) {
     if (!p || !p.path) return;
     var name = disambiguatedName(p.name || baseName(p.path), p.path, savedProjects);
     var scope = normScope(p.path);
     var scopeChanged = scope !== activeScope;
     activeScope = scope;
-    var existing = null;
-    for (var i = 0; i < tabs.length; i++) {
-      if (tabs[i].kind === 'terminal' && normPath(tabs[i].cwd || appRoot) === normPath(p.path)) {
-        existing = tabs[i];
-        break;
-      }
+    if (scopeChanged) fxScopeSoon();
+    var target = lastActiveByScope[scope];
+    if (!target || target.closed || tabs.indexOf(target) < 0 || !tabInScope(target)) target = null;
+    if (!target) {
+      var own = scopedTabs().filter(function (t) { return t.scope === scope; });
+      if (own.length) target = own[0];
     }
-    if (existing) {
-      activate(existing);
+    if (target) {
+      activate(target);
     } else {
-      lastLaunchCwd = p.path;
-      createTerminal({ title: name, cwd: p.path, scope: scope });
+      var ws = trackedByPath()[scope] || null;
+      if (ws && ws.sleeping && ws.sessions.length) {
+        wakeProject(p.path, ws.sessions);
+      } else {
+        lastLaunchCwd = p.path;
+        createTerminal({ title: name, cwd: p.path, scope: scope });
+      }
     }
     if (scopeChanged && savedProjects.length) renderProjects(savedProjects);
     return scopeHistoryToProject(p.path);
+  }
+
+  /* Orca's "Sleeping — click to resume": each saved agent session comes back
+     in its own tab, then the project is marked awake. */
+  function wakeProject(path, sessions) {
+    for (var i = 0; i < sessions.length; i++) {
+      var s = sessions[i];
+      if (!s || !s.sessionId) continue;
+      resumeSession({
+        paneKey: s.paneKey && !byPaneKey(s.paneKey) ? s.paneKey : 'h:' + s.agent + ':' + s.sessionId,
+        agent: s.agent,
+        sessionId: s.sessionId,
+        cwd: s.cwd || path,
+        title: agentLabel(s.agent)
+      });
+    }
+    return call('workspaceWake', { path: path }, { quiet: true }).then(function () {
+      return refreshStatus();
+    }, function () { return null; });
   }
 
   function normPath(path) {
@@ -5115,6 +5699,7 @@
     var scope = normScope(p.path);
     var scopeChanged = scope !== activeScope;
     activeScope = scope;
+    if (scopeChanged) fxScopeSoon();
     for (var i = 0; i < tabs.length; i++) {
       if (tabs[i].kind === 'terminal' && normPath(tabs[i].cwd || appRoot) === normPath(tree.path)) {
         activate(tabs[i]);
@@ -5168,9 +5753,12 @@
     return best;
   }
 
-  function paintStatus(node, status, label) {
+  function paintStatus(node, status, label, unread) {
     if (!node) return;
-    node.className = 'work-dot is-' + (status || 'idle');
+    node.className = 'work-dot is-' + (status || 'idle') +
+      (node.dataset && node.dataset.kind === 'project' ? ' is-proj' : '') +
+      (unread ? ' has-unread' : '');
+    if (unread) label = (label || '') + ' \u00b7 unread';
     /* The spinner uses an inline rotation. Clear it as soon as the pane is no
        longer working, or a finished checkmark keeps that stale angle. */
     if (status !== 'working') node.style.transform = '';
@@ -5218,11 +5806,91 @@
       .replace(/\r/g, '\n');
   }
 
+  /* ---------- attention: unread marks and desktop notifications ----------
+     Orca's rules. A turn that ends (done, needs you, failed) on a pane the
+     user is not looking at gets an unread mark; looking at it (its tab shown
+     in a focused window) clears it. A desktop notification goes out 250 ms
+     later if the state still holds, unless the window is focused on that
+     project, and at most once per 5 s per project. Plain shells never ping. */
+  var NOTIFY_GRACE_MS = 250;
+  var NOTIFY_COOLDOWN_MS = 5000;
+  var lastNotifyAt = Object.create(null);
+
+  function windowFocused() {
+    if (document.hidden) return false;
+    return typeof document.hasFocus !== 'function' || document.hasFocus();
+  }
+
+  function paneOnScreen(tab) {
+    if (!tab || !activeTab) return false;
+    if (tab === activeTab) return true;
+    return !!(tab.group && activeTab.group === tab.group);
+  }
+
+  function noteAttention(tab, old) {
+    var now = tab.status;
+    if ((!tab.agent && !tab.titleDriven) || tab.readOnly) return;
+    var ended = (now === 'done' && old === 'working') ||
+      (now === 'approval' && old !== 'approval') ||
+      ((now === 'failed' || now === 'quota') && old === 'working');
+    if (!ended) return;
+    if (!(paneOnScreen(tab) && windowFocused())) {
+      tab.unread = true;
+      refreshBusyDots();
+    }
+    scheduleAttentionNotify(tab, now);
+  }
+
+  function scheduleAttentionNotify(tab, state) {
+    setTimeout(function () {
+      if (tab.closed || tab.status !== state) return;
+      if (windowFocused() && (tab.scope || '') === (activeScope || '')) return;
+      var scopeKey = tab.scope || '';
+      var at = Date.now();
+      if (lastNotifyAt[scopeKey] && at - lastNotifyAt[scopeKey] < NOTIFY_COOLDOWN_MS) return;
+      lastNotifyAt[scopeKey] = at;
+      var verb = state === 'approval' ? 'needs input'
+        : state === 'done' ? 'finished' : 'failed';
+      var who = tab.agent ? agentLabel(tab.agent)
+        : /claude/i.test(tab.rawTitle || '') ? 'Claude Code' : 'Agent';
+      var place = baseName(tab.scope || tab.cwd || appRoot) || 'Omnix';
+      if (tab.cwd && tab.scope && normPath(tab.cwd) !== normPath(tab.scope)) {
+        place += ' / ' + baseName(tab.cwd);
+      }
+      var label = String(tab.handoff || tab.title || '').replace(/\s*\(exited\)$/, '');
+      call('notifyDesktop', {
+        title: place + ' - ' + who + ' ' + verb,
+        body: label && label !== who ? label : who + ' ' + verb + '.',
+        paneKey: tab.paneKey || ''
+      }, { quiet: true });
+    }, NOTIFY_GRACE_MS);
+  }
+
+  /* What is on screen in a focused window counts as read. */
+  function readOnScreen() {
+    if (!activeTab || !windowFocused()) return;
+    var panes = activeTab.group ? activeTab.group.panes : [activeTab];
+    var changed = false;
+    for (var i = 0; i < panes.length; i++) {
+      if (panes[i] && panes[i].unread) {
+        panes[i].unread = false;
+        paintTabStatus(panes[i]);
+        changed = true;
+      }
+    }
+    if (changed) {
+      refreshBusyDots();
+      renderWorkers();
+    }
+  }
+
   function setTabStatus(tab, status) {
     if (!tab || tab.kind !== 'terminal' || tab.closed) return;
     if (!status) status = 'idle';
     if (tab.status === status) return;
+    var old = tab.status || '';
     tab.status = status;
+    noteAttention(tab, old);
     paintTabStatus(tab);
     refreshBusyDots();
     publishPane(tab);
@@ -5248,19 +5916,42 @@
   }
 
   function paintTabStatus(tab) {
+    /* A split tab has one mark for all its panes: the loudest state wins, so
+       an agent working in an unfocused pane still shows. */
+    if (tab && !tab.statusNode && tab.group) {
+      tab = tab.group.panes.filter(function (p) { return p.statusNode; })[0] || tab;
+    }
     if (!tab || !tab.statusNode) return;
-    var label = statusLabel(tab.status || 'idle', 1);
-    tab.statusNode.className = 'tab-status is-' + (tab.status || 'idle');
-    if (tab.status !== 'working') tab.statusNode.style.transform = '';
+    var block = tab.group ? tab.group.panes : [tab];
+    var status = aggregateStatus(block) || 'idle';
+    var unread = block.some(function (p) { return p.unread; });
+    var label = statusLabel(status, 1);
+    /* Orca: an unread result shows a bell, unless the agent is busy again or
+       waiting for you, which say more. */
+    var bell = unread && status !== 'working' && status !== 'approval';
+    tab.statusNode.className = 'tab-status is-' + (bell ? 'unread' : status);
+    if (bell) label = label + ' \u00b7 unread';
+    var row = tab.statusNode.parentNode && tab.statusNode.parentNode.parentNode;
+    if (row && row.classList) row.classList.toggle('is-unread', unread);
+    if (status !== 'working') tab.statusNode.style.transform = '';
     tab.statusNode.setAttribute('role', 'status');
     tab.statusNode.setAttribute('aria-label', label);
     tab.statusNode.title = label;
   }
 
-  function trackBusy(node, tabsAt) {
+  function trackBusy(node, tabsAt, kind) {
+    if (kind && node.dataset) node.dataset.kind = kind;
     busyMarks.push({ node: node, tabsAt: tabsAt });
-    paintStatus(node, aggregateStatus(tabsAt()), aggregateLabel(tabsAt()));
+    var list = tabsAt() || [];
+    paintStatus(node, aggregateStatus(list), aggregateLabel(list), anyUnread(list));
     return node;
+  }
+
+  function anyUnread(list) {
+    for (var i = 0; i < (list ? list.length : 0); i++) {
+      if (list[i] && list[i].unread) return true;
+    }
+    return false;
   }
 
   var busyMarks = [];
@@ -5269,12 +5960,14 @@
     for (var i = 0; i < busyMarks.length; i++) {
       var mark = busyMarks[i];
       var list = mark.tabsAt() || [];
-      paintStatus(mark.node, aggregateStatus(list), aggregateLabel(list));
+      paintStatus(mark.node, aggregateStatus(list), aggregateLabel(list), anyUnread(list));
     }
   }
 
   function noteInput(tab) {
     if (!tab || tab.kind !== 'terminal') return;
+    if (!tab.agent && !tab.titleDriven) return;
+    tab.turnSeen = true;
     tab.oscState = '';
     tab.tailText = '';
     if (tab.settleTimer) {
@@ -5287,8 +5980,20 @@
   function noteOutput(tab, text) {
     if (!tab) return;
     tab.lastOutput = Date.now();
+    if (text) tab.tailText = ((tab.tailText || '') + stripAnsi(text)).slice(-4000);
+    /* Hooks (Claude) are the truth: no guessing from repaints at all. A plain
+       shell has no agent state (Orca), unless its title shows an agent. */
+    if (tab.hooked) return;
+    if (!tab.agent && !tab.titleDriven) return;
+    if (tab.titleDriven) {
+      if (text && tab.status !== 'approval' && looksLikeApproval(tab.tailText)) {
+        setTabStatus(tab, 'approval');
+      }
+      return;
+    }
+    /* The echo of a keystroke is not the agent working. */
+    if (tab.lastKeyAt && Date.now() - tab.lastKeyAt < 400 && tab.status !== 'working') return;
     if (text) {
-      tab.tailText = ((tab.tailText || '') + stripAnsi(text)).slice(-4000);
       if (looksLikeApproval(tab.tailText)) {
         if (tab.settleTimer) {
           clearTimeout(tab.settleTimer);
@@ -5321,11 +6026,35 @@
   }
   var wsCollapsed = storeGet('omnix.workspaceCollapsed') === '1';
 
+  /* workspaces.json is written by Rust with snake_case fields; the sidebar
+     reads camelCase. Without this every tracked session had no id and its
+     resume click failed. */
+  function trackedSession(s) {
+    if (!s) return null;
+    return {
+      paneKey: s.paneKey || s.pane_key || '',
+      agent: s.agent || '',
+      sessionId: s.sessionId || s.session_id || '',
+      cwd: s.cwd || '',
+      resumeCommand: s.resumeCommand || s.resume_command || '',
+      saved_at: s.saved_at || s.savedAt || 0,
+      title: s.title || ''
+    };
+  }
+
   function trackedByPath() {
     var map = {};
     var list = lastStatus && Array.isArray(lastStatus.workspaces) ? lastStatus.workspaces : [];
     for (var i = 0; i < list.length; i++) {
-      if (list[i] && list[i].path) map[normPath(list[i].path)] = list[i];
+      var ws = list[i];
+      if (!ws || !ws.path) continue;
+      map[normPath(ws.path)] = {
+        path: ws.path,
+        branch: ws.branch || null,
+        sleeping: !!ws.sleeping,
+        sessions: (Array.isArray(ws.sessions) ? ws.sessions : []).map(trackedSession)
+          .filter(function (x) { return x && x.sessionId; })
+      };
     }
     return map;
   }
@@ -5417,7 +6146,8 @@
         running.push({
           paneKey: lt.paneKey,
           agent: lt.agent || 'terminal',
-          sessionId: lt.sessionId || lt.paneKey,
+          /* A pane key is not a session id: resuming with it fails. */
+          sessionId: lt.sessionId || '',
           cwd: lt.cwd || p.path,
           saved_at: Math.floor(Date.now() / 1000),
           live: true,
@@ -5469,7 +6199,8 @@
       if (marks.length) {
         top.appendChild(trackBusy(
           workingGlyph(aggregateLabel(marks), aggregateStatus(marks)),
-          function () { return statusTabsAt(p.path); }
+          function () { return statusTabsAt(p.path); },
+          'project'
         ));
       }
       if (ws && ws.sleeping) top.appendChild(el('span', 'ws-state sleeping', 'Sleeping'));
@@ -5596,7 +6327,9 @@
     line.appendChild(el('span', 'inv-title', label));
     line.appendChild(el('span', 'proj-time', relTime(session.saved_at)));
     line.addEventListener('click', guard(function () {
-      if (session.live && liveTab) activate(liveTab);
+      /* A tracked session whose pane is still open jumps to that pane
+         instead of a second spawn and an "already open" warning. */
+      if (liveTab && !liveTab.closed) activate(liveTab);
       else resumeSession(session);
     }));
     return line;
@@ -6017,11 +6750,19 @@
 
   var confirmResolve = null;
 
+  var confirmReturnFocus = null;
+
   function settleConfirm(value) {
     var modal = $('confirm-modal');
     if (modal) modal.hidden = true;
     var resolve = confirmResolve;
     confirmResolve = null;
+    /* Give focus back to what had it (usually the terminal). */
+    var back = confirmReturnFocus;
+    confirmReturnFocus = null;
+    if (back && typeof back.focus === 'function') {
+      try { back.focus(); } catch (err) { /* gone */ }
+    }
     if (resolve) resolve(value);
   }
 
@@ -6029,6 +6770,7 @@
     var modal = $('confirm-modal');
     if (!modal) return Promise.resolve(false);
     if (confirmResolve) settleConfirm(false);
+    confirmReturnFocus = document.activeElement || null;
     var titleNode = $('confirm-title');
     var textNode = $('confirm-text');
     var ok = $('confirm-ok');
@@ -6415,6 +7157,861 @@
     return query ? runSearch(null) : null;
   }
 
+  /* ---------- right sidebar: Files (Orca's explorer) ---------- */
+
+  /* One folder is read at a time and kept until Refresh, so a big repo costs
+     only what the user opens. Git status is one `git status` per refresh,
+     polled slowly and only while the Files tab is on screen. */
+  var fx = {
+    root: '',
+    mode: 'names',
+    open: {},
+    dirs: {},
+    loading: {},
+    status: {},
+    dirty: {},
+    ignored: [],
+    repo: false,
+    query: '',
+    seq: 0,
+    selected: '',
+    timer: null,
+    poll: null
+  };
+
+  function fxRoot() {
+    return normPath(activeScope || appRoot || '');
+  }
+
+  function rsPane() {
+    return storeGet('omnix.rsPane') === 'files' ? 'files' : 'agents';
+  }
+
+  function setRsPane(name, quiet) {
+    var files = name === 'files';
+    storeSet('omnix.rsPane', files ? 'files' : 'agents');
+    var pairs = [['rs-tab-files', 'files-pane', files], ['rs-tab-agents', 'agents-pane', !files]];
+    for (var i = 0; i < pairs.length; i++) {
+      var tab = $(pairs[i][0]);
+      var pane = $(pairs[i][1]);
+      if (tab) {
+        tab.setAttribute('aria-selected', pairs[i][2] ? 'true' : 'false');
+        tab.classList.toggle('is-on', pairs[i][2]);
+        tab.tabIndex = pairs[i][2] ? 0 : -1;
+      }
+      if (pane) pane.hidden = !pairs[i][2];
+    }
+    if (quiet) return;
+    if (files) ensureFiles(false);
+    else ensureHistory();
+    fxPollUpdate();
+  }
+
+  function filesVisible() {
+    var pane = $('files-pane');
+    var panel = $('agents-panel');
+    return !!pane && !pane.hidden && !!panel && !panel.classList.contains('collapsed');
+  }
+
+  function fxPollUpdate() {
+    var want = filesVisible() && !document.hidden;
+    if (want && !fx.poll) {
+      fx.poll = setInterval(function () {
+        if (filesVisible() && !document.hidden) fxLoadStatus();
+      }, 10000);
+    } else if (!want && fx.poll) {
+      clearInterval(fx.poll);
+      fx.poll = null;
+    }
+  }
+
+  /* Called when the tab opens, the project changes, or Refresh is pressed. */
+  function ensureFiles(force) {
+    var root = fxRoot();
+    var label = $('files-root');
+    if (label) {
+      var parts = root.split(/[\\/]/);
+      label.textContent = parts[parts.length - 1] || 'Files';
+      label.title = root;
+    }
+    if (!root) {
+      fxNote('Open a project to browse its files.');
+      return null;
+    }
+    if (force || root !== fx.root) {
+      if (root !== fx.root) {
+        fx.open = {};
+        fx.selected = '';
+      }
+      fx.root = root;
+      fx.dirs = {};
+      fx.loading = {};
+    }
+    var jobs = [fxLoadStatus()];
+    var want = [''].concat(Object.keys(fx.open).filter(function (p) { return fx.open[p]; }));
+    for (var i = 0; i < want.length; i++) {
+      if (!fx.dirs[want[i]]) jobs.push(fxLoadDir(want[i]));
+    }
+    if (fx.query) jobs.push(fxSearch());
+    renderFiles();
+    return Promise.all(jobs);
+  }
+
+  function fxScopeSoon() {
+    setTimeout(function () {
+      paintQuickCommands();
+      if (filesVisible() && fxRoot() !== fx.root) ensureFiles(false);
+    }, 0);
+  }
+
+  function fxNote(text) {
+    var note = $('files-note');
+    if (!note) return;
+    note.textContent = text || '';
+    note.hidden = !text;
+  }
+
+  function fxLoadDir(path) {
+    var root = fx.root;
+    if (fx.loading[path]) return fx.loading[path];
+    var job = call('fsList', { root: root, path: path }, { quiet: true }).then(function (res) {
+      delete fx.loading[path];
+      if (root !== fx.root) return;
+      fx.dirs[path] = res ? (res.entries || []) : [];
+      if (res && res.truncated) fx.dirs[path].truncated = true;
+      if (!res && path === '') fxNote('Could not read this folder.');
+      renderFiles();
+    });
+    fx.loading[path] = job;
+    return job;
+  }
+
+  function fxLoadStatus() {
+    var root = fx.root;
+    if (!root) return null;
+    return call('fsStatus', { root: root }, { quiet: true }).then(function (res) {
+      if (!res || root !== fx.root) return;
+      fx.repo = !!res.repo;
+      fx.status = res.status || {};
+      fx.ignored = res.ignored || [];
+      /* A folder shows the strongest change found under it. */
+      var dirty = {};
+      Object.keys(fx.status).forEach(function (path) {
+        var parts = path.split('/');
+        for (var i = 1; i < parts.length; i++) {
+          var dir = parts.slice(0, i).join('/');
+          dirty[dir] = dirty[dir] === 'U' || !dirty[dir] ? fx.status[path] : dirty[dir];
+        }
+      });
+      fx.dirty = dirty;
+      renderFiles();
+    });
+  }
+
+  function fxIgnored(path) {
+    for (var i = 0; i < fx.ignored.length; i++) {
+      var ig = fx.ignored[i];
+      if (path === ig || path.indexOf(ig + '/') === 0) return true;
+    }
+    return false;
+  }
+
+  var FX_LETTER_NAME = { M: 'Modified', U: 'Untracked', A: 'Added', D: 'Deleted', R: 'Renamed', C: 'Conflict' };
+
+  function fxRow(entry, depth) {
+    var row = el('div', 'fx-row');
+    row.setAttribute('role', 'treeitem');
+    row.tabIndex = entry.path === fx.selected ? 0 : -1;
+    row.dataset.path = entry.path;
+    row.dataset.dir = entry.dir ? '1' : '';
+    row.style.paddingLeft = (6 + depth * 12) + 'px';
+    if (entry.dir) row.setAttribute('aria-expanded', fx.open[entry.path] ? 'true' : 'false');
+    if (entry.path === fx.selected) row.classList.add('is-selected');
+    var chevron = el('span', 'fx-chevron');
+    if (entry.dir) {
+      chevron.innerHTML = ICONS.chevron;
+      if (fx.open[entry.path]) chevron.classList.add('is-open');
+    }
+    row.appendChild(chevron);
+    var icon = el('span', 'fx-icon');
+    icon.innerHTML = entry.dir ? ICONS.folder : ICONS.file;
+    row.appendChild(icon);
+    var name = el('span', 'fx-name', entry.name);
+    row.appendChild(name);
+    var letter = entry.dir ? fx.dirty[entry.path] : fx.status[entry.path];
+    if (fxIgnored(entry.path)) {
+      row.classList.add('is-ignored');
+      var mark = el('span', 'fx-ignored', '⊘');
+      mark.title = 'Ignored by git';
+      row.appendChild(mark);
+    } else if (letter) {
+      row.classList.add('git-' + letter);
+      var badge = el('span', 'fx-git' + (entry.dir ? ' is-dot' : ''), entry.dir ? '' : letter);
+      badge.title = entry.dir ? 'Contains changes' : (FX_LETTER_NAME[letter] || letter);
+      row.appendChild(badge);
+    }
+    row.title = entry.path;
+    return row;
+  }
+
+  function renderFiles() {
+    var tree = $('files-tree');
+    var results = $('files-results');
+    if (!tree) return;
+    var searching = !!fx.query;
+    tree.hidden = searching;
+    if (results) results.hidden = !searching;
+    if (searching) return;
+    tree.innerHTML = '';
+    if (!fx.root) return;
+    var top = fx.dirs[''];
+    if (!top) {
+      tree.appendChild(el('div', 'fx-empty', 'Loading files…'));
+      return;
+    }
+    fxNote('');
+    if (!top.length) tree.appendChild(el('div', 'fx-empty', 'This folder is empty.'));
+    (function walk(entries, depth) {
+      for (var i = 0; i < entries.length; i++) {
+        var entry = entries[i];
+        tree.appendChild(fxRow(entry, depth));
+        if (entry.dir && fx.open[entry.path]) {
+          var kids = fx.dirs[entry.path];
+          if (kids) walk(kids, depth + 1);
+          else {
+            var wait = el('div', 'fx-empty', 'Loading…');
+            wait.style.paddingLeft = (30 + depth * 12) + 'px';
+            tree.appendChild(wait);
+          }
+        }
+      }
+      if (entries.truncated) tree.appendChild(el('div', 'fx-empty', 'Showing the first 3000 entries.'));
+    })(top, 0);
+    if (!tree.querySelector || !tree.querySelector('.fx-row[tabindex="0"]')) {
+      var first = tree.firstChild;
+      if (first && first.classList && first.classList.contains('fx-row')) first.tabIndex = 0;
+    }
+  }
+
+  function fxToggle(path) {
+    fx.open[path] = !fx.open[path];
+    if (fx.open[path] && !fx.dirs[path]) fxLoadDir(path);
+    renderFiles();
+    fxFocus(path);
+  }
+
+  function fxFocus(path) {
+    var tree = $('files-tree');
+    if (!tree || !tree.querySelectorAll) return;
+    fx.selected = path;
+    var rows = tree.querySelectorAll('.fx-row');
+    for (var i = 0; i < rows.length; i++) {
+      var on = rows[i].dataset.path === path;
+      rows[i].tabIndex = on ? 0 : -1;
+      rows[i].classList.toggle('is-selected', on);
+      if (on && rows[i].focus) rows[i].focus();
+    }
+  }
+
+  function fxAbs(path) {
+    return fx.root + '/' + path;
+  }
+
+  function fxOpenFile(path) {
+    return call('fsOpen', { root: fx.root, path: path }).then(function (res) {
+      if (res) toast('ok', 'Opened ' + path.split('/').pop());
+    });
+  }
+
+  function fxShellQuote(text) {
+    return /^[\w@%+=:,./-]+$/.test(text) ? text : "'" + text.replace(/'/g, "'\\''") + "'";
+  }
+
+  function fxInsertPath(path) {
+    var tab = activeTab;
+    if (!tab || tab.kind !== 'terminal' || !tab.paneKey) {
+      toast('warn', 'Focus a terminal first.');
+      return null;
+    }
+    return call('ptyWrite', { paneKey: tab.paneKey, data: fxShellQuote(fxAbs(path)) + ' ' }, { quiet: true })
+      .then(function () { if (tab.term && tab.term.focus) tab.term.focus(); });
+  }
+
+  function fxMenu(anchor, path, isDir) {
+    var items = [];
+    if (isDir) items.push({ value: 'toggle', label: fx.open[path] ? 'Collapse' : 'Expand' });
+    else items.push({ value: 'open', label: 'Open with Default App' });
+    items.push({ value: 'insert', label: 'Insert Path in Terminal' });
+    items.push({ value: 'terminal', label: isDir ? 'New Terminal Here' : 'New Terminal in Folder' });
+    items.push({ value: 'copy', label: 'Copy Path' });
+    items.push({ value: 'copyRel', label: 'Copy Relative Path' });
+    items.push({ value: 'reveal', label: 'Reveal in File Manager' });
+    openTeamMenu(anchor, items, function (what) {
+      var dir = isDir ? path : path.split('/').slice(0, -1).join('/');
+      if (what === 'toggle') fxToggle(path);
+      else if (what === 'open') fxOpenFile(path);
+      else if (what === 'insert') fxInsertPath(path);
+      else if (what === 'terminal') createTerminal({ title: 'Terminal', cwd: dir ? fxAbs(dir) : fx.root });
+      else if (what === 'copy') copyText(fxAbs(path), 'Path');
+      else if (what === 'copyRel') copyText(path, 'Relative path');
+      else if (what === 'reveal') call('fsOpen', { root: fx.root, path: dir });
+    }, { className: 'fx-menu' });
+  }
+
+  function onFilesClick(ev) {
+    var row = ev.target && ev.target.closest ? ev.target.closest('.fx-row') : null;
+    if (!row) return;
+    var path = row.dataset.path;
+    if (row.dataset.dir) fxToggle(path);
+    else fxFocus(path);
+  }
+
+  function onFilesDblClick(ev) {
+    var row = ev.target && ev.target.closest ? ev.target.closest('.fx-row') : null;
+    if (row && !row.dataset.dir) fxOpenFile(row.dataset.path);
+  }
+
+  function onFilesContext(ev) {
+    var row = ev.target && ev.target.closest ? ev.target.closest('.fx-row') : null;
+    if (!row) return;
+    ev.preventDefault();
+    fxFocus(row.dataset.path);
+    fxMenu(row, row.dataset.path, !!row.dataset.dir);
+  }
+
+  function onFilesKey(ev) {
+    var tree = $('files-tree');
+    var row = ev.target && ev.target.closest ? ev.target.closest('.fx-row') : null;
+    if (!tree || !row) return;
+    var rows = Array.prototype.slice.call(tree.querySelectorAll('.fx-row'));
+    var at = rows.indexOf(row);
+    var path = row.dataset.path;
+    var isDir = !!row.dataset.dir;
+    var move = function (i) {
+      var next = rows[Math.max(0, Math.min(rows.length - 1, i))];
+      if (next) fxFocus(next.dataset.path);
+    };
+    if (ev.key === 'ArrowDown') move(at + 1);
+    else if (ev.key === 'ArrowUp') move(at - 1);
+    else if (ev.key === 'Home') move(0);
+    else if (ev.key === 'End') move(rows.length - 1);
+    else if (ev.key === 'ArrowRight') {
+      if (isDir && !fx.open[path]) fxToggle(path);
+      else if (isDir) move(at + 1);
+    } else if (ev.key === 'ArrowLeft') {
+      if (isDir && fx.open[path]) fxToggle(path);
+      else if (path.indexOf('/') > 0) fxFocus(path.split('/').slice(0, -1).join('/'));
+    } else if (ev.key === 'Enter') {
+      if (isDir) fxToggle(path);
+      else fxOpenFile(path);
+    } else if (ev.key === 'ContextMenu' || (ev.shiftKey && ev.key === 'F10')) {
+      fxMenu(row, path, isDir);
+    } else return;
+    ev.preventDefault();
+  }
+
+  function setFilesMode(mode) {
+    fx.mode = mode === 'contents' ? 'contents' : 'names';
+    var names = $('files-mode-names');
+    var contents = $('files-mode-contents');
+    if (names) names.setAttribute('aria-pressed', fx.mode === 'names' ? 'true' : 'false');
+    if (contents) contents.setAttribute('aria-pressed', fx.mode === 'contents' ? 'true' : 'false');
+    var input = $('files-query');
+    if (input) {
+      input.placeholder = fx.mode === 'contents' ? 'Search in files' : 'Find files';
+      input.setAttribute('aria-label', input.placeholder);
+    }
+    if (fx.query) fxSearch();
+  }
+
+  function onFilesQuery() {
+    var input = $('files-query');
+    fx.query = input ? String(input.value || '').trim() : '';
+    clearTimeout(fx.timer);
+    if (!fx.query) {
+      fx.seq++;
+      renderFiles();
+      return;
+    }
+    fx.timer = setTimeout(fxSearch, fx.mode === 'contents' ? 300 : 150);
+  }
+
+  function fxSearch() {
+    var results = $('files-results');
+    var query = fx.query;
+    var mode = fx.mode;
+    var seq = ++fx.seq;
+    if (!results || !query || !fx.root) return null;
+    renderFiles();
+    if (mode === 'contents' && query.length < 2) {
+      results.innerHTML = '';
+      results.appendChild(el('div', 'fx-empty', 'Type at least 2 characters.'));
+      return null;
+    }
+    if (!results.firstChild) results.appendChild(el('div', 'fx-empty', 'Searching…'));
+    return call('fsSearch', { root: fx.root, query: query, mode: mode }, { quiet: true }).then(function (res) {
+      if (seq !== fx.seq) return;
+      results.innerHTML = '';
+      var rows = res && res.results ? res.results : [];
+      if (!rows.length) {
+        results.appendChild(el('div', 'fx-empty', 'No ' + (mode === 'contents' ? 'matches' : 'files') + ' found.'));
+        return;
+      }
+      var lastFile = '';
+      for (var i = 0; i < rows.length; i++) {
+        var hit = rows[i];
+        var parts = String(hit.path).split('/');
+        var base = parts.pop();
+        if (mode === 'contents' && hit.path !== lastFile) {
+          lastFile = hit.path;
+          var head = el('div', 'fx-hit-file');
+          var icon = el('span', 'fx-icon');
+          icon.innerHTML = ICONS.file;
+          head.appendChild(icon);
+          head.appendChild(el('span', 'fx-name', base));
+          head.appendChild(el('span', 'fx-dir', parts.join('/')));
+          head.dataset.path = hit.path;
+          head.title = hit.path;
+          results.appendChild(head);
+        }
+        var row = el('button', mode === 'contents' ? 'fx-hit fx-hit-line' : 'fx-hit');
+        row.type = 'button';
+        row.dataset.path = hit.path;
+        row.setAttribute('role', 'listitem');
+        if (mode === 'contents') {
+          row.appendChild(el('span', 'fx-line mono', String(hit.line)));
+          row.appendChild(el('span', 'fx-text', hit.text));
+          row.title = hit.path + ':' + hit.line;
+        } else {
+          var ic = el('span', 'fx-icon');
+          ic.innerHTML = ICONS.file;
+          row.appendChild(ic);
+          row.appendChild(el('span', 'fx-name', base));
+          row.appendChild(el('span', 'fx-dir', parts.join('/')));
+          var letter = fx.status[hit.path];
+          if (letter) {
+            row.classList.add('git-' + letter);
+            row.appendChild(el('span', 'fx-git', letter));
+          }
+          row.title = hit.path;
+        }
+        results.appendChild(row);
+      }
+      if (res.total > rows.length) {
+        results.appendChild(el('div', 'fx-empty', 'Showing ' + rows.length + ' of ' + res.total + '.'));
+      }
+    });
+  }
+
+  function onResultsClick(ev) {
+    var hit = ev.target && ev.target.closest ? ev.target.closest('[data-path]') : null;
+    if (hit) fxOpenFile(hit.dataset.path);
+  }
+
+  function onResultsContext(ev) {
+    var hit = ev.target && ev.target.closest ? ev.target.closest('[data-path]') : null;
+    if (!hit) return;
+    ev.preventDefault();
+    fxMenu(hit, hit.dataset.path, false);
+  }
+
+  function bindFiles() {
+    var on = function (id, type, fn) {
+      var node = $(id);
+      if (node) node.addEventListener(type, guard(fn));
+    };
+    on('rs-tab-files', 'click', function () { setRsPane('files'); });
+    on('rs-tab-agents', 'click', function () { setRsPane('agents'); });
+    on('files-mode-names', 'click', function () { setFilesMode('names'); });
+    on('files-mode-contents', 'click', function () { setFilesMode('contents'); });
+    on('files-refresh', 'click', function () { return ensureFiles(true); });
+    on('files-collapse', 'click', function () { fx.open = {}; renderFiles(); });
+    on('files-query', 'input', onFilesQuery);
+    on('files-query', 'keydown', function (ev) {
+      if (ev.key === 'Escape' && fx.query) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        ev.target.value = '';
+        onFilesQuery();
+      } else if (ev.key === 'ArrowDown') {
+        var first = fx.query ? $('files-results') : $('files-tree');
+        var node = first && first.querySelector ? first.querySelector('.fx-row, .fx-hit') : null;
+        if (node) {
+          ev.preventDefault();
+          if (node.dataset.path && !fx.query) fxFocus(node.dataset.path);
+          else node.focus();
+        }
+      }
+    });
+    on('files-tree', 'click', onFilesClick);
+    on('files-tree', 'dblclick', onFilesDblClick);
+    on('files-tree', 'contextmenu', onFilesContext);
+    on('files-tree', 'keydown', onFilesKey);
+    on('files-results', 'click', onResultsClick);
+    on('files-results', 'contextmenu', onResultsContext);
+    document.addEventListener('visibilitychange', fxPollUpdate);
+  }
+
+  /* ---------- quick commands (Orca's "Command" button in the tab strip) ---------- */
+
+  /* Saved per user in localStorage: { id, label, action, command, appendEnter,
+     agent, prompt, scope: { type: 'global' } | { type: 'repo', repoId } }. */
+  var QC_KEY = 'omnix.quickCommands';
+  var qcMenuNode = null;
+  var qcEditing = null;
+  var qcAction = 'terminal-command';
+
+  function qcRepo() {
+    var p = projectForPath(activeScope || appRoot || '');
+    return normPath(p && p.path ? p.path : (activeScope || appRoot || ''));
+  }
+
+  function qcAll() {
+    var raw = storeGet(QC_KEY);
+    var list = [];
+    try { list = JSON.parse(raw || '[]'); } catch (err) { list = []; }
+    return Array.isArray(list) ? list.filter(function (c) {
+      return c && c.id && c.label && (c.action === 'agent-prompt' ? c.prompt && c.agent : c.command);
+    }) : [];
+  }
+
+  function qcSaveAll(list) {
+    storeSet(QC_KEY, JSON.stringify(list));
+    paintQuickCommands();
+  }
+
+  /* This project's commands first, then the global ones, like Orca. */
+  function qcVisible() {
+    var repo = qcRepo();
+    var all = qcAll();
+    var own = all.filter(function (c) { return c.scope && c.scope.type === 'repo' && normPath(c.scope.repoId) === repo; });
+    var global = all.filter(function (c) { return !c.scope || c.scope.type !== 'repo'; });
+    return own.concat(global);
+  }
+
+  function qcLast() {
+    var list = qcVisible();
+    if (!list.length) return null;
+    var id = storeGet('omnix.quickCommandLast:' + qcRepo());
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return list[0];
+  }
+
+  function qcText(c) {
+    return c.action === 'agent-prompt' ? c.prompt : c.command;
+  }
+
+  function paintQuickCommands() {
+    var main = $('strip-command');
+    var more = $('qc-more');
+    var label = $('qc-label');
+    var icon = $('qc-icon');
+    var box = $('qc');
+    if (!main) return;
+    var last = qcLast();
+    if (box) box.classList.toggle('has-commands', !!last);
+    if (more) more.hidden = !last;
+    if (!last) {
+      if (label) label.textContent = 'Command';
+      if (icon) icon.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>';
+      main.setAttribute('aria-label', 'Add quick command');
+      main.title = 'Save a quick command for this repo';
+      return;
+    }
+    if (label) label.textContent = last.label;
+    if (icon) icon.innerHTML = '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M5 3.5v9l7-4.5z"/></svg>';
+    main.setAttribute('aria-label', 'Run quick command: ' + last.label);
+    main.title = last.action === 'agent-prompt'
+      ? 'Start ' + agentLabel(last.agent) + ': ' + last.prompt
+      : 'Run: ' + last.command;
+  }
+
+  function runQuickCommand(c) {
+    if (!c) return null;
+    storeSet('omnix.quickCommandLast:' + qcRepo(), c.id);
+    paintQuickCommands();
+    var cwd = qcRepo() || appRoot;
+    if (c.action === 'agent-prompt') {
+      var launch = launchPrompt(c.agent, c.prompt);
+      return createTerminal({
+        paneKey: 'qc:' + c.agent + ':' + Date.now(),
+        agent: c.agent,
+        cwd: cwd,
+        title: c.label,
+        handoffPrompt: launch.handoffPrompt,
+        prompt: launch.prompt
+      });
+    }
+    /* Several lines become one line joined with "; ", as Orca sends them. */
+    var text = String(c.command).split(/\r\n|\r|\n/).map(function (l) { return l.trim(); })
+      .filter(Boolean).join('; ');
+    var data = c.appendEnter === false ? text : text + '\r';
+    var tab = activeTab;
+    if (tab && tab.kind === 'terminal' && tab.paneKey && !tab.closed && !tab.exited && tabInScope(tab)) {
+      if (!tab.spawned) {
+        tab.pendingWrites = (tab.pendingWrites || '') + data;
+        return tab;
+      }
+      call('ptyWrite', { paneKey: tab.paneKey, data: data }, { quiet: true }).then(function () {
+        noteInput(tab);
+        focusTerm(tab);
+      });
+      return tab;
+    }
+    var fresh = createTerminal({ title: c.label, cwd: cwd });
+    if (fresh) fresh.pendingWrites = (fresh.pendingWrites || '') + data;
+    return fresh;
+  }
+
+  function closeQuickMenu() {
+    if (qcMenuNode && qcMenuNode.parentNode) qcMenuNode.parentNode.removeChild(qcMenuNode);
+    qcMenuNode = null;
+    var more = $('qc-more');
+    if (more) more.setAttribute('aria-expanded', 'false');
+  }
+
+  function openQuickMenu() {
+    if (qcMenuNode) {
+      closeQuickMenu();
+      return;
+    }
+    var more = $('qc-more');
+    var anchor = $('qc') || more;
+    var menu = el('div', 'qc-menu');
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', 'Quick commands');
+    var search = el('input', 'qc-search');
+    search.type = 'text';
+    search.placeholder = 'Search quick commands...';
+    search.setAttribute('aria-label', 'Search quick commands');
+    search.spellcheck = false;
+    menu.appendChild(search);
+    var list = el('div', 'qc-list');
+    menu.appendChild(list);
+    var add = el('button', 'qc-add', '+ Add Quick Command');
+    add.type = 'button';
+    add.addEventListener('click', guard(function () {
+      closeQuickMenu();
+      openQuickCommandDialog(null);
+    }));
+    menu.appendChild(add);
+    var at = 0;
+    var shown = [];
+    function draw() {
+      var q = String(search.value || '').trim().toLowerCase();
+      var all = qcVisible();
+      shown = all.filter(function (c) {
+        return !q || (c.label + ' ' + qcText(c)).toLowerCase().indexOf(q) >= 0;
+      });
+      list.innerHTML = '';
+      if (!shown.length) {
+        list.appendChild(el('div', 'qc-empty', all.length ? 'No commands match' : 'No commands'));
+        return;
+      }
+      at = Math.min(at, shown.length - 1);
+      shown.forEach(function (c, i) {
+        var row = el('div', 'qc-row' + (i === at ? ' is-active' : ''));
+        row.setAttribute('role', 'menuitem');
+        var run = el('button', 'qc-run');
+        run.type = 'button';
+        run.appendChild(el('span', 'qc-row-label', c.label));
+        run.appendChild(el('span', 'qc-row-cmd mono',
+          c.action === 'agent-prompt' ? agentLabel(c.agent) + ': ' + c.prompt : c.command));
+        if (c.scope && c.scope.type === 'repo') run.appendChild(el('span', 'qc-row-scope', 'Project'));
+        run.addEventListener('click', guard(function () {
+          closeQuickMenu();
+          runQuickCommand(c);
+        }));
+        row.appendChild(run);
+        var dots = el('button', 'qc-dots icon-btn');
+        dots.type = 'button';
+        dots.setAttribute('aria-label', 'Quick command actions');
+        dots.innerHTML = '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="12.5" cy="8" r="1.3"/></svg>';
+        dots.addEventListener('click', guard(function (ev) {
+          if (ev && ev.stopPropagation) ev.stopPropagation();
+          openTeamMenu(dots, [
+            { value: 'edit', label: 'Edit ' + c.label },
+            { value: 'copy', label: 'Copy ' + c.label },
+            { value: 'remove', label: 'Remove ' + c.label }
+          ], function (what) {
+            if (what === 'edit') {
+              closeQuickMenu();
+              openQuickCommandDialog(c);
+            } else if (what === 'copy') {
+              copyText(qcText(c), 'Command');
+            } else if (what === 'remove') {
+              closeQuickMenu();
+              askConfirm('Delete', 'This quick command will be removed from your saved list.', 'Delete')
+                .then(function (ok) {
+                  if (ok) qcSaveAll(qcAll().filter(function (x) { return x.id !== c.id; }));
+                });
+            }
+          }, { className: 'qc-actions' });
+        }));
+        row.appendChild(dots);
+        list.appendChild(row);
+      });
+    }
+    search.addEventListener('input', guard(function () { at = 0; draw(); }));
+    search.addEventListener('keydown', guard(function (ev) {
+      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        if (!shown.length) return;
+        at = (at + (ev.key === 'ArrowDown' ? 1 : -1) + shown.length) % shown.length;
+        draw();
+      } else if (ev.key === 'Home' || ev.key === 'End') {
+        ev.preventDefault();
+        at = ev.key === 'Home' ? 0 : Math.max(0, shown.length - 1);
+        draw();
+      } else if (ev.key === 'Enter') {
+        ev.preventDefault();
+        var pick = shown[at];
+        closeQuickMenu();
+        if (pick) runQuickCommand(pick);
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeQuickMenu();
+        if (more && more.focus) more.focus();
+      }
+    }));
+    draw();
+    document.body.appendChild(menu);
+    qcMenuNode = menu;
+    if (more) more.setAttribute('aria-expanded', 'true');
+    var rect = anchor.getBoundingClientRect();
+    var width = 320;
+    menu.style.width = width + 'px';
+    menu.style.left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8)) + 'px';
+    menu.style.top = Math.round(rect.bottom + 4) + 'px';
+    search.focus();
+  }
+
+  function setQcAction(action) {
+    qcAction = action === 'agent-prompt' ? 'agent-prompt' : 'terminal-command';
+    var agent = qcAction === 'agent-prompt';
+    var t = $('qc-act-terminal');
+    var a = $('qc-act-agent');
+    if (t) t.setAttribute('aria-pressed', agent ? 'false' : 'true');
+    if (a) a.setAttribute('aria-pressed', agent ? 'true' : 'false');
+    var tf = $('qc-terminal-fields');
+    var af = $('qc-agent-fields');
+    if (tf) tf.hidden = agent;
+    if (af) af.hidden = !agent;
+  }
+
+  function openQuickCommandDialog(c) {
+    var modal = $('qc-modal');
+    if (!modal) return;
+    qcEditing = c || null;
+    $('qc-title').textContent = c ? 'Edit Quick Command' : 'Add Quick Command';
+    $('qc-name').value = c ? c.label : '';
+    $('qc-command').value = c && c.action !== 'agent-prompt' ? c.command : '';
+    $('qc-prompt').value = c && c.action === 'agent-prompt' ? c.prompt : '';
+    $('qc-enter').checked = !c || c.appendEnter !== false;
+    var select = $('qc-agent');
+    select.innerHTML = '';
+    var names = (agentsInfo || []).filter(function (a) { return a.available !== false; })
+      .map(function (a) { return a.name; });
+    if (!names.length) names = ['claude', 'codex'];
+    names.forEach(function (name) {
+      var opt = el('option', null, agentLabel(name));
+      opt.value = name;
+      select.appendChild(opt);
+    });
+    if (c && c.agent) select.value = c.agent;
+    var scope = $('qc-scope');
+    var repo = qcRepo();
+    scope.options[0].textContent = 'Project' + (repo ? ' (' + repo.split(/[\\/]/).pop() + ')' : '');
+    scope.options[0].disabled = !repo;
+    scope.value = c ? (c.scope && c.scope.type === 'repo' ? 'repo' : 'global') : (repo ? 'repo' : 'global');
+    $('qc-error').textContent = '';
+    setQcAction(c ? c.action : 'terminal-command');
+    showModal(modal);
+    $('qc-name').focus();
+  }
+
+  function saveQuickCommand() {
+    var label = String($('qc-name').value || '').trim();
+    var agent = qcAction === 'agent-prompt';
+    var text = agent ? String($('qc-prompt').value || '').replace(/\s+$/, '')
+      : String($('qc-command').value || '').replace(/\s+$/, '');
+    var err = $('qc-error');
+    if (!label) { err.textContent = 'Give it a label.'; $('qc-name').focus(); return; }
+    if (!text) {
+      err.textContent = agent ? 'Write a prompt.' : 'Write a command.';
+      $(agent ? 'qc-prompt' : 'qc-command').focus();
+      return;
+    }
+    var repo = qcRepo();
+    var scope = $('qc-scope').value === 'repo' && repo ? { type: 'repo', repoId: repo } : { type: 'global' };
+    if (qcEditing && qcEditing.scope && qcEditing.scope.type === 'repo' && $('qc-scope').value === 'repo') {
+      scope = qcEditing.scope;
+    }
+    var item = {
+      id: qcEditing ? qcEditing.id : 'qc-' + Date.now().toString(36),
+      label: label.slice(0, 80),
+      scope: scope,
+      action: agent ? 'agent-prompt' : 'terminal-command'
+    };
+    if (agent) {
+      item.agent = $('qc-agent').value;
+      item.prompt = text;
+    } else {
+      item.command = text.slice(0, 4000);
+      item.appendEnter = !!$('qc-enter').checked;
+    }
+    var list = qcAll();
+    var at = -1;
+    for (var i = 0; i < list.length; i++) if (list[i].id === item.id) at = i;
+    if (at >= 0) list[at] = item;
+    else list.push(item);
+    qcSaveAll(list);
+    storeSet('omnix.quickCommandLast:' + repo, item.id);
+    paintQuickCommands();
+    hideModal($('qc-modal'));
+    toast('ok', 'Quick command saved');
+  }
+
+  function onQuickCommandMain() {
+    var last = qcLast();
+    if (last) return runQuickCommand(last);
+    openQuickCommandDialog(null);
+    return null;
+  }
+
+  function bindQuickCommands() {
+    var on = function (id, type, fn) {
+      var node = $(id);
+      if (node) node.addEventListener(type, guard(fn));
+    };
+    on('qc-more', 'click', openQuickMenu);
+    on('qc-act-terminal', 'click', function () { setQcAction('terminal-command'); });
+    on('qc-act-agent', 'click', function () { setQcAction('agent-prompt'); });
+    on('qc-save', 'click', saveQuickCommand);
+    on('qc-cancel', 'click', function () { hideModal($('qc-modal')); });
+    on('qc-close', 'click', function () { hideModal($('qc-modal')); });
+    on('qc-modal', 'keydown', function (ev) {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        hideModal($('qc-modal'));
+      } else if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
+        ev.preventDefault();
+        saveQuickCommand();
+      }
+    });
+    document.addEventListener('mousedown', function (ev) {
+      if (!qcMenuNode) return;
+      var t = ev.target;
+      if (qcMenuNode.contains(t)) return;
+      if (teamMenuNode && teamMenuNode.contains(t)) return;
+      var more = $('qc-more');
+      if (more && more.contains(t)) return;
+      closeQuickMenu();
+    }, true);
+    paintQuickCommands();
+  }
+
   /* ---------- command palette ---------- */
 
   function stopAgentBrowser() {
@@ -6483,7 +8080,7 @@
     'agent-send-modal', 'gc-modal', 'handoff-modal', 'fallback-modal',
     'confirm-modal', 'project-modal', 'team-modal', 'cmd-modal',
     'usage-modal', 'memory-modal', 'plugin-panel-modal', 'plugin-output-modal',
-    'setup-modal'
+    'setup-modal', 'qc-modal'
   ];
 
   function anyModalOpen() {
@@ -6499,16 +8096,35 @@
     return !!box && !box.hidden;
   }
 
-  function paletteOpen() {
+  /* "Search everything" (Ctrl+K), like Orca's Jump palette: open tabs,
+     workspaces, actions, and past sessions in one ranked, grouped list.
+     Ctrl+P is "Go to file" in the same box. */
+  var paletteMode = 'all';
+  var paletteRows = [];
+  var paletteSeq = 0;
+  var paletteTimer = null;
+
+  function paletteOpen(mode) {
     if (anyModalOpen() || paletteVisible()) return;
     var box = $('palette');
     if (!box) return;
+    closeQuickMenu();
+    paletteMode = mode === 'files' ? 'files' : 'all';
     paletteReturn = document.activeElement || null;
     box.hidden = false;
     var input = $('palette-input');
     if (input) {
       input.value = '';
+      input.placeholder = paletteMode === 'files' ? 'Go to file...'
+        : 'Search chats, terminals, workspaces, settings, and actions...';
+      input.setAttribute('aria-label', paletteMode === 'files' ? 'Go to file' : 'Search everything');
       input.focus();
+    }
+    var label = $('palette-label');
+    if (label) label.textContent = paletteMode === 'files' ? 'Go to file' : 'Jump to...';
+    var extra = $('palette-foot-extra');
+    if (extra) {
+      extra.innerHTML = paletteMode === 'files' ? '<kbd>Ctrl Enter</kbd> Insert path' : '';
     }
     paletteFilter('');
   }
@@ -6517,6 +8133,8 @@
     var box = $('palette');
     if (!box || box.hidden) return;
     box.hidden = true;
+    paletteSeq++;
+    clearTimeout(paletteTimer);
     var back = paletteReturn;
     paletteReturn = null;
     if (back && typeof back.focus === 'function') {
@@ -6546,46 +8164,367 @@
         });
       })(pluginPanels[p]);
     }
+    qcVisible().forEach(function (q) {
+      out.push({
+        label: 'Run Quick Command: ' + q.label,
+        hint: 'Command',
+        keywords: qcText(q),
+        run: function () { return runQuickCommand(q); }
+      });
+    });
+    AWAKE_MODES.forEach(function (m) {
+      out.push({
+        label: 'Keep Computer Awake: ' + m.label,
+        hint: awake.mode === m.value ? 'Current' : 'Power',
+        keywords: 'awake sleep power caffeinate ' + m.brief,
+        run: function () { return setAwake(m.value); }
+      });
+    });
     return out;
   }
 
-  function paletteFilter(query) {
-    var q = String(query == null ? '' : query).trim().toLowerCase();
-    var items = paletteItems.concat(dynamicPaletteItems());
-    paletteMatches = [];
-    for (var i = 0; i < items.length; i++) {
-      if (!q || items[i].label.toLowerCase().indexOf(q) >= 0) {
-        paletteMatches.push(items[i]);
-      }
-    }
-    paletteIndex = 0;
-    renderPalette();
+  /* ---- ranking: Orca's tiers, smaller is better ---- */
+  function paletteWords(text) {
+    return String(text || '')
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replace(/([A-Za-z])(\d)|(\d)([A-Za-z])/g, '$1$3 $2$4')
+      .toLowerCase()
+      .split(/[^a-z0-9À-￿]+/)
+      .filter(Boolean);
   }
 
-  function renderPalette() {
+  function oneEditApart(a, b) {
+    if (Math.abs(a.length - b.length) > 1) return false;
+    var i = 0;
+    var j = 0;
+    var edits = 0;
+    while (i < a.length && j < b.length) {
+      if (a[i] === b[j]) { i++; j++; continue; }
+      if (++edits > 1) return false;
+      if (a.length > b.length) i++;
+      else if (a.length < b.length) j++;
+      else { i++; j++; }
+    }
+    return edits + (a.length - i) + (b.length - j) <= 1;
+  }
+
+  function tokenTier(tok, field) {
+    var text = String(field || '').toLowerCase();
+    if (!text) return -1;
+    if (text === tok) return 0;
+    var words = paletteWords(field);
+    if (words.indexOf(tok) >= 0) return 0;
+    if (text.indexOf(tok) === 0) return 1;
+    for (var w = 0; w < words.length; w++) if (words[w].indexOf(tok) === 0) return 1;
+    var single = tok.length === 1 && /[a-z]/.test(tok);
+    if (single) return -1;
+    var at = text.indexOf(tok);
+    if (at > 0 && /[^a-z0-9]/.test(text.charAt(at - 1))) return 2;
+    if (at >= 0) return 3;
+    var squash = tok.replace(/[^a-z0-9]/g, '');
+    if (squash.length >= 2 && text.replace(/[^a-z0-9]/g, '').indexOf(squash) >= 0) return 4;
+    if (/^[a-z]{4,}$/.test(tok)) {
+      for (var k = 0; k < words.length; k++) {
+        if (words[k].length >= 4 && oneEditApart(tok, words[k])) return 5;
+      }
+    }
+    return -1;
+  }
+
+  /* Every token must match some field; the label counts a bit more. */
+  function paletteScore(tokens, fields) {
+    var total = 0;
+    for (var t = 0; t < tokens.length; t++) {
+      var best = -1;
+      for (var f = 0; f < fields.length; f++) {
+        var tier = tokenTier(tokens[t], fields[f]);
+        if (tier < 0) continue;
+        tier += f === 0 ? 0 : 0.5;
+        if (best < 0 || tier < best) best = tier;
+      }
+      if (best < 0) return -1;
+      total += best;
+    }
+    return total;
+  }
+
+  function paletteTokens(query) {
+    var norm = String(query || '').normalize ? String(query || '').normalize('NFC') : String(query || '');
+    var seen = {};
+    return norm.toLowerCase().slice(0, 2048).split(/\s+/).filter(function (t) {
+      if (!t || seen[t]) return false;
+      seen[t] = true;
+      return true;
+    }).slice(0, 16);
+  }
+
+  function scopeName(path) {
+    var p = projectForPath(path || '');
+    if (p && p.name) return p.name;
+    return baseName(path || '') || '';
+  }
+
+  function paletteTabItems() {
+    var out = [];
+    var list = tabs.filter(function (t) { return t && !t.closed && t.el; });
+    for (var i = list.length - 1; i >= 0; i--) {
+      (function (tab) {
+        var kind = tab.kind === 'browser' ? 'Browser' : (tab.agent ? agentLabel(tab.agent) : 'Terminal');
+        out.push({
+          label: tab.title || kind,
+          sub: kind + (tab.scope ? ' · ' + scopeName(tab.scope) : ''),
+          hint: tab === activeTab ? 'Current Tab' : '',
+          icon: tab.kind === 'browser' ? 'browser' : (tab.agent || 'terminal'),
+          fields: [tab.title, kind, tab.agent, tab.cwd, tab.scope ? scopeName(tab.scope) : ''],
+          run: function () {
+            if (tab.closed || tabs.indexOf(tab) < 0) {
+              toast('warn', 'Tab no longer exists');
+              return null;
+            }
+            if (tab.scope && tab.scope !== activeScope) {
+              activeScope = tab.scope;
+              fxScopeSoon();
+              renderProjects(savedProjects);
+            }
+            activate(tab);
+            return null;
+          }
+        });
+      })(list[i]);
+    }
+    return out;
+  }
+
+  function paletteWorkspaceItems() {
+    var out = [];
+    (savedProjects || []).forEach(function (p) {
+      if (!p || !p.path) return;
+      var name = p.name || baseName(p.path);
+      var current = normScope(p.path) === activeScope;
+      out.push({
+        label: name,
+        sub: p.path,
+        hint: current ? 'Current Worktree' : '',
+        icon: 'folder',
+        fields: [name, p.path],
+        run: function () { return openProject(p); }
+      });
+      (Array.isArray(p.worktrees) ? p.worktrees : []).forEach(function (tree) {
+        if (!tree || tree.primary || !tree.path) return;
+        var branch = tree.branch || baseName(tree.path);
+        out.push({
+          label: branch,
+          sub: name + ' · ' + tree.path,
+          hint: '',
+          icon: 'folder',
+          fields: [branch, name, tree.path, name + '/' + branch],
+          run: function () { return openWorktree(p, tree, name); }
+        });
+      });
+    });
+    return out;
+  }
+
+  function paletteSessionItems() {
+    return (hist.sessions || []).slice(0, 400).map(function (s) {
+      return {
+        label: s.title || s.sessionId,
+        sub: agentLabel(s.agent) + (s.cwd ? ' · ' + baseName(s.cwd) : '') +
+          (s.updatedAt ? ' · ' + relTime(s.updatedAt) : ''),
+        hint: '',
+        icon: s.agent,
+        fields: [s.title, s.agent, s.cwd],
+        run: function () { return openSession(s); }
+      };
+    });
+  }
+
+  function paletteActionItems() {
+    return paletteItems.concat(dynamicPaletteItems()).map(function (item) {
+      return {
+        label: item.label,
+        sub: '',
+        hint: item.hint || '',
+        icon: 'command',
+        fields: [item.label, item.hint, item.keywords],
+        run: item.run
+      };
+    });
+  }
+
+  function looksLikeUrl(text) {
+    var t = String(text || '').trim();
+    if (!t || /\s/.test(t)) return '';
+    if (/^https?:\/\/\S+$/i.test(t)) return t;
+    if (/^(localhost|127\.0\.0\.1)(:\d+)?(\/\S*)?$/i.test(t)) return 'http://' + t;
+    if (/^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(:\d+)?(\/\S*)?$/i.test(t)) return 'https://' + t;
+    return '';
+  }
+
+  function paletteFilter(query) {
+    var q = String(query == null ? '' : query).trim();
+    if (paletteMode === 'files') return paletteFiles(q);
+    var tokens = paletteTokens(q);
+    var groups = [];
+    if (!tokens.length) {
+      groups.push({ title: 'Recent Chats & Terminals', items: paletteTabItems().slice(0, 6) });
+      var tabCount = groups[0].items.length;
+      var cap = tabCount ? Math.max(1, Math.min(5, 10 - tabCount)) : 10;
+      groups.push({ title: 'Recent Workspaces', items: paletteWorkspaceItems().slice(0, cap) });
+      groups.push({ title: 'Actions', items: paletteActionItems().slice(0, 6) });
+    } else {
+      var url = looksLikeUrl(q);
+      if (url) {
+        groups.push({ title: 'Browser', order: -1, items: [{
+          label: 'Go to ' + q, sub: 'Open in a new browser tab', hint: '', icon: 'browser', score: 0,
+          run: function () { EVENTS.browserNav({ url: url, open: true }); }
+        }] });
+      }
+      var spec = [
+        { title: 'Open Tabs', items: paletteTabItems(), cap: 50 },
+        { title: 'Workspaces', items: paletteWorkspaceItems(), cap: 50 },
+        { title: 'Actions & Settings', items: q.replace(/\s+/g, '').length >= 2 ? paletteActionItems() : [], cap: 50 },
+        { title: 'Past Sessions', items: paletteSessionItems(), cap: 20 }
+      ];
+      spec.forEach(function (g, order) {
+        var hits = [];
+        g.items.forEach(function (item, at) {
+          var score = paletteScore(tokens, item.fields || [item.label]);
+          if (score >= 0) {
+            item.score = score;
+            item.at = at;
+            hits.push(item);
+          }
+        });
+        hits.sort(function (a, b) { return a.score - b.score || a.at - b.at; });
+        if (!hits.length) return;
+        groups.push({ title: g.title, order: order, best: hits[0].score, items: hits.slice(0, g.cap),
+          more: Math.max(0, hits.length - g.cap) });
+      });
+      /* The group holding the best match moves up, as in Orca. */
+      groups.sort(function (a, b) {
+        if (a.order < 0 || b.order < 0) return a.order - b.order;
+        return a.best - b.best || a.order - b.order;
+      });
+    }
+    paletteShow(groups, tokens, tokens.length ? 'No results match your search'
+      : 'No active worktrees, settings, actions, or open tabs');
+    return null;
+  }
+
+  function paletteFiles(q) {
+    var seq = ++paletteSeq;
+    clearTimeout(paletteTimer);
+    var root = fxRoot();
+    if (!root) {
+      paletteShow([], [], 'Open a project to search its files.');
+      return null;
+    }
+    if (!q) {
+      paletteShow([], [], 'Type to search files in ' + (scopeName(root) || root) + '.');
+      return null;
+    }
+    paletteTimer = setTimeout(function () {
+      call('fsSearch', { root: root, query: q, mode: 'names' }, { quiet: true }).then(function (res) {
+        if (seq !== paletteSeq || !paletteVisible()) return;
+        var rows = res && res.results ? res.results.slice(0, 50) : [];
+        var items = rows.map(function (hit) {
+          var parts = String(hit.path).split('/');
+          var base = parts.pop();
+          return {
+            label: base,
+            sub: parts.join('/'),
+            hint: fx.root === root && fx.status[hit.path] ? fx.status[hit.path] : '',
+            icon: 'file',
+            path: hit.path,
+            run: function () {
+              fx.root = fx.root || root;
+              return call('fsOpen', { root: root, path: hit.path });
+            },
+            alt: function () {
+              var tab = activeTab;
+              if (!tab || tab.kind !== 'terminal' || !tab.paneKey) {
+                toast('warn', 'Focus a terminal first.');
+                return null;
+              }
+              return call('ptyWrite', { paneKey: tab.paneKey, data: fxShellQuote(root + '/' + hit.path) + ' ' },
+                { quiet: true });
+            }
+          };
+        });
+        var groups = items.length ? [{ title: 'Files', items: items }] : [];
+        if (res && res.total > items.length) {
+          groups.push({ title: '', note: 'More matches may be available. Refine your search to narrow the results.', items: [] });
+        }
+        paletteShow(groups, paletteTokens(q), 'No matching files.');
+      });
+    }, 120);
+    if (!paletteMatches.length) paletteShow([], [], 'Loading files...');
+    return null;
+  }
+
+  function paletteMark(text, tokens) {
+    var frag = document.createDocumentFragment ? document.createDocumentFragment() : el('span');
+    var s = String(text || '');
+    var lower = s.toLowerCase();
+    var marks = [];
+    tokens.forEach(function (t) {
+      var at = lower.indexOf(t);
+      if (at >= 0) marks.push([at, at + t.length]);
+    });
+    marks.sort(function (a, b) { return a[0] - b[0]; });
+    var pos = 0;
+    marks.forEach(function (m) {
+      if (m[0] < pos) return;
+      if (m[0] > pos) frag.appendChild(document.createTextNode(s.slice(pos, m[0])));
+      frag.appendChild(el('b', null, s.slice(m[0], m[1])));
+      pos = m[1];
+    });
+    if (pos < s.length) frag.appendChild(document.createTextNode(s.slice(pos)));
+    return frag;
+  }
+
+  function paletteShow(groups, tokens, emptyText) {
     var list = $('palette-list');
     if (!list) return;
     list.textContent = '';
-
-    if (!paletteMatches.length) {
-      list.appendChild(el('div', 'palette-empty', 'No command matches.'));
-      syncPaletteSelection();
-      return;
-    }
-
-    for (var i = 0; i < paletteMatches.length; i++) {
-      (function (item, index) {
-        var row = el('div', 'palette-item', item.label);
+    paletteMatches = [];
+    paletteRows = [];
+    paletteIndex = 0;
+    groups.forEach(function (g) {
+      if (g.title && g.items.length) list.appendChild(el('div', 'palette-group', g.title));
+      g.items.forEach(function (item) {
+        var index = paletteMatches.length;
+        paletteMatches.push(item);
+        var row = el('div', 'palette-item');
         row.id = 'palette-item-' + index;
         row.dataset.index = String(index);
         row.setAttribute('role', 'option');
-        row.setAttribute('aria-selected', index === paletteIndex ? 'true' : 'false');
-        row.appendChild(el('span', 'palette-hint', item.hint));
+        row.setAttribute('aria-selected', index === 0 ? 'true' : 'false');
+        if (item.icon) row.appendChild(iconNode(item.icon, 'palette-icon'));
+        var text = el('span', 'palette-text');
+        var title = el('span', 'palette-label');
+        title.appendChild(paletteMark(item.label, tokens));
+        text.appendChild(title);
+        if (item.sub) text.appendChild(el('span', 'palette-sub', item.sub));
+        row.appendChild(text);
+        row.appendChild(el('span', 'palette-hint', item.hint || ''));
         row.addEventListener('click', guard(function () { paletteRun(index); }));
+        row.addEventListener('mousemove', function () {
+          if (paletteIndex !== index) paletteSelect(index, false);
+        });
+        paletteRows.push(row);
         list.appendChild(row);
-      })(paletteMatches[i], i);
-    }
+      });
+      if (g.more) list.appendChild(el('div', 'palette-more', g.more + ' more'));
+      if (g.note) list.appendChild(el('div', 'palette-empty', g.note));
+    });
+    if (!paletteMatches.length && !list.firstChild) list.appendChild(el('div', 'palette-empty', emptyText || 'No results'));
     syncPaletteSelection();
+  }
+
+  function renderPalette() {
+    paletteFilter(($('palette-input') || {}).value || '');
   }
 
   function syncPaletteSelection() {
@@ -6598,50 +8537,52 @@
     }
   }
 
-  function paletteMove(delta) {
-    if (!paletteMatches.length) return;
-    paletteIndex = (paletteIndex + delta + paletteMatches.length) % paletteMatches.length;
-    var list = $('palette-list');
-    if (list && list.children) {
-      for (var i = 0; i < list.children.length; i++) {
-        var row = list.children[i];
-        if (!row.id) continue;
-        row.setAttribute('aria-selected', i === paletteIndex ? 'true' : 'false');
-      }
+  function paletteSelect(index, scroll) {
+    var old = paletteRows[paletteIndex];
+    if (old) old.setAttribute('aria-selected', 'false');
+    paletteIndex = index;
+    var row = paletteRows[index];
+    if (row) {
+      row.setAttribute('aria-selected', 'true');
+      if (scroll && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
     }
     syncPaletteSelection();
   }
 
-  function paletteRun(index) {
+  function paletteMove(delta, clamp) {
+    if (!paletteMatches.length) return;
+    var n = paletteMatches.length;
+    var next = clamp ? Math.max(0, Math.min(n - 1, paletteIndex + delta))
+      : (paletteIndex + delta + n) % n;
+    paletteSelect(next, true);
+  }
+
+  function paletteRun(index, alt) {
     var item = paletteMatches[index];
     if (!item) return;
     paletteClose();
-    guard(item.run)();
+    guard(alt && item.alt ? item.alt : item.run)();
   }
 
   function onPaletteKey(ev) {
     if (!paletteVisible()) return;
-    if (ev.key === 'Escape') {
+    var key = ev.key;
+    if (key === 'Escape') {
       ev.preventDefault();
       paletteClose();
-      return;
-    }
-    if (ev.key === 'ArrowDown') {
+    } else if (key === 'ArrowDown' || key === 'ArrowUp') {
       ev.preventDefault();
-      paletteMove(1);
-      return;
-    }
-    if (ev.key === 'ArrowUp') {
+      paletteMove(key === 'ArrowDown' ? 1 : -1, false);
+    } else if (key === 'PageDown' || key === 'PageUp') {
       ev.preventDefault();
-      paletteMove(-1);
-      return;
-    }
-    if (ev.key === 'Enter') {
+      paletteMove(key === 'PageDown' ? 8 : -8, true);
+    } else if ((key === 'Home' || key === 'End') && (ev.ctrlKey || ev.metaKey)) {
       ev.preventDefault();
-      paletteRun(paletteIndex);
-      return;
-    }
-    if (ev.key === 'Tab') {
+      paletteSelect(key === 'Home' ? 0 : Math.max(0, paletteMatches.length - 1), true);
+    } else if (key === 'Enter') {
+      ev.preventDefault();
+      paletteRun(paletteIndex, !!(ev.ctrlKey || ev.metaKey));
+    } else if (key === 'Tab') {
       ev.preventDefault();
       var input = $('palette-input');
       if (input) input.focus();
@@ -6653,6 +8594,67 @@
     paletteFilter(input ? input.value : '');
   }
 
+  /* Orca's Linux tab keys. They also work while a terminal has focus (its
+     helper textarea), but not while typing in a field or a dialog. */
+  function tabKey(ev, take) {
+    var target = ev.target || document.activeElement;
+    var tag = target && target.tagName ? target.tagName.toLowerCase() : '';
+    var inTerm = target && target.classList && target.classList.contains('xterm-helper-textarea');
+    if ((tag === 'input' || tag === 'textarea' || tag === 'select') && !inTerm) return false;
+    if (target && target.closest && target.closest('.modal')) return false;
+    var confirm = $('confirm-modal');
+    if (confirm && !confirm.hidden) return false;
+    var ctrl = ev.ctrlKey && !ev.metaKey;
+    var code = ev.code || '';
+    var key = String(ev.key || '');
+    if (ctrl && !ev.altKey && !ev.shiftKey && (key === 't' || key === 'T')) {
+      take();
+      createTerminal({ title: 'Terminal', cwd: launchCwd() });
+      return true;
+    }
+    if (ctrl && !ev.altKey && !ev.shiftKey && (key === 'w' || key === 'W')) {
+      take();
+      if (activeTab) closeTabAsk(activeTab);
+      return true;
+    }
+    if (ctrl && ev.shiftKey && !ev.altKey && (key === 't' || key === 'T')) {
+      take();
+      reopenClosedTab();
+      return true;
+    }
+    if (ctrl && ev.shiftKey && !ev.altKey && (code === 'BracketRight' || code === 'BracketLeft')) {
+      take();
+      cycleTab(code === 'BracketRight' ? 1 : -1, false);
+      return true;
+    }
+    if (ctrl && !ev.shiftKey && !ev.altKey && (key === 'PageDown' || key === 'PageUp')) {
+      take();
+      cycleTab(key === 'PageDown' ? 1 : -1, true);
+      return true;
+    }
+    if (ctrl && !ev.shiftKey && !ev.altKey && key === 'Tab') {
+      take();
+      previousRecentTab();
+      return true;
+    }
+    var digit = /^Digit([1-9])$/.exec(code);
+    if (digit && ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey) {
+      take();
+      var list = stripTabs();
+      var pick = list[Number(digit[1]) - 1];
+      if (pick) activate(pick);
+      return true;
+    }
+    if (digit && ctrl && !ev.altKey && !ev.shiftKey) {
+      take();
+      var rows = document.querySelectorAll('#workspace-list .proj-row');
+      var row = rows[Number(digit[1]) - 1];
+      if (row) row.click();
+      return true;
+    }
+    return false;
+  }
+
   /* Capture phase: xterm stops keydown at its textarea, so a bubble listener
      never sees app shortcuts while a terminal has focus. */
   function onGlobalKey(ev) {
@@ -6662,10 +8664,26 @@
       ev.preventDefault();
       if (ev.stopPropagation) ev.stopPropagation();
     }
-    if (mod && (key === 'k' || key === 'K')) {
+    if (mod && !ev.shiftKey && (key === 'k' || key === 'K')) {
       take();
       if (paletteVisible()) paletteClose();
-      else paletteOpen();
+      else paletteOpen('all');
+      return;
+    }
+    /* Go to file. Inside a terminal Ctrl+P stays the shell's "previous
+       command", so it only fires from the rest of the window. */
+    var inTerm = document.activeElement && document.activeElement.classList &&
+      document.activeElement.classList.contains('xterm-helper-textarea');
+    if (mod && !ev.shiftKey && !ev.altKey && (key === 'p' || key === 'P') && !inTerm) {
+      take();
+      if (paletteVisible() && paletteMode === 'files') paletteClose();
+      else if (!paletteVisible()) paletteOpen('files');
+      return;
+    }
+    if (mod && ev.shiftKey && (key === 'e' || key === 'E')) {
+      take();
+      setHistoryCollapsed(false);
+      setRsPane('files');
       return;
     }
     if (mod && ev.shiftKey && (key === 'p' || key === 'P')) {
@@ -6678,10 +8696,12 @@
       splitActive();
       return;
     }
+    if (tabKey(ev, take)) return;
     if (key === 'Escape') {
       var pickerMenu = $('handoff-target-menu');
       if (pickerMenu && !pickerMenu.hidden) { take(); closeHandoffPicker(); }
       else if (teamMenuNode) { take(); closeTeamMenu(); }
+      else if (qcMenuNode) { take(); closeQuickMenu(); }
       else if (sessionMenuNode) { take(); closeSessionMenu(); }
       else if (!$('confirm-modal').hidden) { take(); settleConfirm(false); }
       else if (paletteVisible()) { take(); paletteClose(); }
@@ -6689,6 +8709,7 @@
       else if (!$('project-modal').hidden) { take(); hideModal($('project-modal')); }
       else if (!$('team-modal').hidden) { take(); hideModal($('team-modal')); }
       else if (!$('cmd-modal').hidden) { take(); hideModal($('cmd-modal')); }
+      else if ($('qc-modal') && !$('qc-modal').hidden) { take(); hideModal($('qc-modal')); }
       else if (!$('usage-modal').hidden) { take(); hideModal($('usage-modal')); }
       else if (!$('memory-modal').hidden) { take(); hideModal($('memory-modal')); }
       else if (!($('tab-new-menu') || {}).hidden) { take(); closeTabMenu(); }
@@ -6902,9 +8923,11 @@
     }
     storeSet('omnix.histCollapsed', collapsed ? '1' : '0');
     if (!collapsed) {
-      ensureHistory();
+      if (rsPane() === 'files') ensureFiles(false);
+      else ensureHistory();
       loadWorkers();
     }
+    fxPollUpdate();
   }
 
   /* Index work starts only while the panel is open. Saved rows render first,
@@ -6989,10 +9012,14 @@
   }
 
   function headlessRow(row) {
-    var status = row.uiStatus || row.state || 'working';
+    /* The host sends the handoff name as `handoff`/`title`, not `name`. */
+    if (!row.name) row.name = row.handoff || row.title || row.label || '';
+    var status = row.uiStatus || row.status || row.state || 'working';
     var line = el('div', 'sess-row is-headless');
-    line.setAttribute('role', 'listitem');
-    line.title = row.queued_reason || row.report || row.log || row.name;
+    line.setAttribute('role', 'button');
+    line.tabIndex = 0;
+    line.title = (row.name || 'handoff') + ' \u00b7 ' + statusLabel(status, 1) +
+      (row.log ? ' \u00b7 ' + row.log : row.cwd ? ' \u00b7 ' + row.cwd : '');
     line.appendChild(iconNode(row.agent || 'terminal'));
     line.appendChild(el('span', 'inv-title', row.name || 'handoff'));
     var meta = el('span', 'worker-meta');
@@ -7014,12 +9041,34 @@
       }));
       line.appendChild(open);
     }
-    if (row.log) {
-      line.addEventListener('click', guard(function (ev) {
-        if (ev && ev.stopPropagation) ev.stopPropagation();
-        openHeadlessLog(row);
-      }));
+    /* Orca: an agent row always does something. Its log if it has one,
+       else its session resumed, else a terminal in its worktree. */
+    function openRow(ev) {
+      if (ev && ev.stopPropagation) ev.stopPropagation();
+      var live = byPaneKey(row.paneKey);
+      if (live && !live.closed) return activate(live);
+      if (row.log) return openHeadlessLog(row);
+      if (row.sessionId && row.agent) {
+        return resumeSession({ agent: row.agent, sessionId: row.sessionId, cwd: row.cwd,
+          paneKey: 'h:' + row.agent + ':' + row.sessionId });
+      }
+      if (row.cwd) {
+        /* A second click returns to the terminal it opened, not another. */
+        var same = tabs.filter(function (t) {
+          return t.kind === 'terminal' && !t.closed && t.cwd === row.cwd;
+        })[0];
+        if (same) return activate(same);
+        return createTerminal({ title: row.name || baseName(row.cwd), cwd: row.cwd });
+      }
+      return null;
     }
+    line.addEventListener('click', guard(openRow));
+    line.addEventListener('keydown', guard(function (ev) {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        if (ev.preventDefault) ev.preventDefault();
+        openRow(ev);
+      }
+    }));
     return line;
   }
 
@@ -7196,8 +9245,11 @@
     var tab = byPaneKey(payload.paneKey);
     if (!tab || tab.kind !== 'terminal' || tab.closed) return;
     tab.oscState = payload.status || '';
+    if (payload.hooked) tab.hooked = true;
     if (tab.status === payload.status) return;
+    var old = tab.status || '';
     tab.status = payload.status || 'idle';
+    noteAttention(tab, old);
     paintTabStatus(tab);
     refreshBusyDots();
     renderWorkers();
@@ -7265,6 +9317,7 @@
       attach: true,
       title: payload.title || payload.handoff || payload.label || payload.agent,
       agent: payload.agent || null,
+      sessionId: payload.sessionId || null,
       cwd: payload.cwd || null,
       handoff: payload.handoff || null,
       parent: payload.parent || null,
@@ -7286,6 +9339,44 @@
     }
     renderWorkers();
     toast('ok', 'Worker pane opened: ' + (payload.handoff || payload.title || payload.paneKey));
+  };
+
+  /* Codex, OpenCode, OMP, and Antigravity pick their own session id; the
+     host reads it from the CLI's store once it exists. */
+  EVENTS.paneSession = function (payload) {
+    if (!payload || !payload.paneKey || !payload.sessionId) return;
+    var tab = byPaneKey(payload.paneKey);
+    if (!tab || tab.closed || tab.sessionId) return;
+    tab.sessionId = String(payload.sessionId);
+    if (savedProjects.length) renderProjects(savedProjects);
+    renderWorkers();
+  };
+
+  /* A desktop notification was clicked: show that pane, scrolled to the end. */
+  /* `omnix agent read`: the host asks for the rendered screen of a pane, so
+     an orchestrator reads a worker the way a person would see it, without
+     the cursor moves and repaints of the raw PTY stream. */
+  window.__omnixReadPane = function (paneKey, lines) {
+    var tab = byPaneKey(String(paneKey || ''));
+    if (!tab || !tab.term || !tab.term.buffer || !tab.term.buffer.active) return null;
+    var buf = tab.term.buffer.active;
+    var want = Math.max(1, Math.min(Number(lines) || 80, 2000));
+    var end = buf.length;
+    var out = [];
+    for (var i = Math.max(0, end - want - 400); i < end; i++) {
+      var line = buf.getLine(i);
+      out.push(line ? line.translateToString(true) : '');
+    }
+    while (out.length && !out[out.length - 1].trim()) out.pop();
+    return { text: out.slice(-want).join('\n') };
+  };
+
+  EVENTS.focusPane = function (payload) {
+    var tab = payload && byPaneKey(payload.paneKey);
+    if (!tab || tab.closed) return;
+    activate(tab);
+    if (tab.term && typeof tab.term.scrollToBottom === 'function') tab.term.scrollToBottom();
+    readOnScreen();
   };
 
   EVENTS.paneClosed = function (payload) {
@@ -7403,6 +9494,7 @@
       teamRadios[tr].addEventListener('change', guard(function (ev) {
         if (!ev.target || !ev.target.checked) return;
         teamDraft.mode = ev.target.value === 'auto' ? 'auto' : 'manual';
+        renderTeamMode();
         updateTeamStart();
       }));
     }
@@ -7630,6 +9722,10 @@
       if (ev && ev.target === usageModal) hideModal($('usage-modal'));
     }));
 
+    bindFiles();
+    setRsPane(rsPane(), true);
+    var awakeChip = $('awake-chip');
+    if (awakeChip) awakeChip.addEventListener('click', guard(openAwakeMenu));
     var memoryChip = $('memory-chip');
     if (memoryChip) memoryChip.addEventListener('click', guard(openMemory));
     var memoryRefresh = $('memory-refresh');
@@ -7808,7 +9904,11 @@
     }
 
     var stripCmd = $('strip-command');
-    if (stripCmd) stripCmd.addEventListener('click', guard(paletteOpen));
+    if (stripCmd) stripCmd.addEventListener('click', guard(function () {
+      if (anyModalOpen() || paletteVisible()) return null;
+      return onQuickCommandMain();
+    }));
+    bindQuickCommands();
 
 
     $('browser-open').addEventListener('click', guard(onBrowserOpen));
@@ -7940,6 +10040,10 @@
 
     window.addEventListener('focus', function () {
       if (activeTab && activeTab.kind === 'terminal') focusTerm(activeTab);
+      readOnScreen();
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) readOnScreen();
     });
 
     /* WebKitGTK sometimes keeps DOM focus on the body after a tab switch.
@@ -8059,7 +10163,12 @@
     refreshAppInfo().then(function () { checkUpdates(false); });
     refreshStatus().then(refreshProjects);
     startMemoryPoll();
+    startUsageLocal();
     startWorkingSpin();
+    var awakeSaved = 'off';
+    try { awakeSaved = localStorage.getItem('omnix.keepAwake') || 'off'; } catch (err) { /* none */ }
+    if (awakeSaved !== 'on' && awakeSaved !== 'agent') awakeSaved = 'off';
+    setAwake(awakeSaved, true);
     setInterval(function () { checkUpdates(false); }, 6 * 60 * 60 * 1000);
   }
 

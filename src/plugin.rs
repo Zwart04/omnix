@@ -1853,6 +1853,7 @@ mod catalog_message_tests {
 mod tests {
     use super::*;
 
+    #[cfg(unix)] // the plugin tests run `sh` scripts
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {
         crate::control::test_env_lock()
     }
@@ -1874,6 +1875,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)] // the plugin tests run `sh` scripts
     fn write_plugin(dir: &Path, name: &str, script: &str, extra: &str) {
         fs::create_dir_all(dir).unwrap();
         fs::write(dir.join("omnix-plugin.toml"), manifest_text(name, extra)).unwrap();
