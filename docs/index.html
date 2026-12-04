@@ -160,7 +160,7 @@ button{font:inherit;color:inherit}
   font-family:"Geist Mono",monospace;font-size:10.5px;color:#a1a1aa;
   animation:drift 7s ease-in-out infinite alternate
 }
-.orbit-item b{display:grid;place-items:center;width:21px;height:21px;border-radius:6px;background:#1a1a1f;color:#e4e4e7;font-size:8px;font-weight:500;border:1px solid rgba(255,255,255,.07)}
+.orbit-item img{width:21px;height:21px;border-radius:6px;background:#1a1a1f;padding:3px;border:1px solid rgba(255,255,255,.07);object-fit:contain}
 .orbit-item:nth-child(1){left:1.5%;top:26%;animation-delay:-1s}
 .orbit-item:nth-child(2){right:2%;top:20%;animation-delay:-3.2s}
 .orbit-item:nth-child(3){left:5.5%;top:56%;animation-delay:-4.5s}
@@ -209,7 +209,8 @@ button{font:inherit;color:inherit}
 .agent-card{position:relative;padding:23px 20px 21px;border-right:1px solid var(--line);border-bottom:1px solid var(--line);background:linear-gradient(180deg,rgba(255,255,255,.018),transparent);transition:background .2s}
 .agent-card:hover{background:rgba(255,255,255,.035)}
 .agent-card-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:27px}
-.agent-mark{display:grid;place-items:center;width:32px;height:32px;border-radius:8px;border:1px solid rgba(255,255,255,.1);background:#151519;color:#d7d7dc;font-family:"Geist Mono",monospace;font-size:9px;letter-spacing:-.02em}
+.agent-mark{display:grid;place-items:center;width:32px;height:32px;border-radius:8px;border:1px solid rgba(255,255,255,.1);background:#151519}
+.agent-mark img{width:18px;height:18px;object-fit:contain}
 .agent-dot{width:5px;height:5px;border-radius:50%;background:var(--c,var(--green));opacity:.9;box-shadow:0 0 9px color-mix(in srgb,var(--c,var(--green)) 60%,transparent)}
 .agent-card h3{margin:0;font-size:14.5px;font-weight:500;letter-spacing:-.01em}
 .agent-card p{margin:3px 0 0;font-family:"Geist Mono",monospace;font-size:10px;color:var(--dim)}
@@ -534,10 +535,10 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
   <section class="hero">
     <div class="wrap">
       <div class="orbit" aria-hidden="true">
-        <span class="orbit-item"><b>CL</b>Claude Code</span>
-        <span class="orbit-item"><b>CX</b>Codex</span>
-        <span class="orbit-item"><b>OC</b>OpenCode</span>
-        <span class="orbit-item"><b>AG</b>Antigravity</span>
+        <span class="orbit-item"><img src="assets/agents/claude-code.svg" alt="">Claude Code</span>
+        <span class="orbit-item"><img src="assets/agents/codex.svg" alt="">Codex</span>
+        <span class="orbit-item"><img src="assets/agents/opencode.svg" alt="">OpenCode</span>
+        <span class="orbit-item"><img src="assets/agents/antigravity.svg" alt="">Antigravity</span>
       </div>
 
       <a class="release-chip reveal" href="https://github.com/Zwart04/omnix/releases" target="_blank" rel="noopener">
@@ -622,42 +623,42 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
       </div>
       <div class="agent-grid reveal">
         <article class="agent-card">
-          <div class="agent-card-top"><span class="agent-mark">CC</span><span class="agent-dot" style="--c:#d9a27a"></span></div>
+          <div class="agent-card-top"><span class="agent-mark"><img src="assets/agents/claude-code.svg" alt=""></span><span class="agent-dot" style="--c:#d9a27a"></span></div>
           <h3>Claude Code</h3>
           <p>claude · profil akun</p>
         </article>
         <article class="agent-card">
-          <div class="agent-card-top"><span class="agent-mark">CX</span><span class="agent-dot" style="--c:#f0f0f2"></span></div>
+          <div class="agent-card-top"><span class="agent-mark"><img src="assets/agents/codex.svg" alt=""></span><span class="agent-dot" style="--c:#f0f0f2"></span></div>
           <h3>Codex</h3>
           <p>codex · kuota 5 jam</p>
         </article>
         <article class="agent-card">
-          <div class="agent-card-top"><span class="agent-mark">OC</span><span class="agent-dot" style="--c:#8ab4ff"></span></div>
+          <div class="agent-card-top"><span class="agent-mark"><img src="assets/agents/opencode.svg" alt=""></span><span class="agent-dot" style="--c:#8ab4ff"></span></div>
           <h3>OpenCode</h3>
           <p>opencode · opencode2</p>
         </article>
         <article class="agent-card">
-          <div class="agent-card-top"><span class="agent-mark">OM</span><span class="agent-dot" style="--c:#9ee8c4"></span></div>
+          <div class="agent-card-top"><span class="agent-mark"><img src="assets/agents/omp.svg" alt=""></span><span class="agent-dot" style="--c:#9ee8c4"></span></div>
           <h3>OMP</h3>
           <p>omp · profile native</p>
         </article>
         <article class="agent-card">
-          <div class="agent-card-top"><span class="agent-mark">AG</span><span class="agent-dot" style="--c:#d7b6ff"></span></div>
+          <div class="agent-card-top"><span class="agent-mark"><img src="assets/agents/antigravity.svg" alt=""></span><span class="agent-dot" style="--c:#d7b6ff"></span></div>
           <h3>Antigravity</h3>
           <p>agy · login terpisah</p>
         </article>
         <article class="agent-card">
-          <div class="agent-card-top"><span class="agent-mark">CU</span><span class="agent-dot" style="--c:#e4e4e7"></span></div>
+          <div class="agent-card-top"><span class="agent-mark"><img src="assets/agents/cursor.svg" alt=""></span><span class="agent-dot" style="--c:#e4e4e7"></span></div>
           <h3>Cursor CLI</h3>
           <p>cursor-agent · sesi</p>
         </article>
         <article class="agent-card">
-          <div class="agent-card-top"><span class="agent-mark">GM</span><span class="agent-dot" style="--c:#9fc5ff"></span></div>
+          <div class="agent-card-top"><span class="agent-mark"><img src="assets/agents/gemini-cli.svg" alt=""></span><span class="agent-dot" style="--c:#9fc5ff"></span></div>
           <h3>Gemini CLI</h3>
           <p>gemini · terminal</p>
         </article>
         <article class="agent-card">
-          <div class="agent-card-top"><span class="agent-mark">GR</span><span class="agent-dot" style="--c:#bdbdc4"></span></div>
+          <div class="agent-card-top"><span class="agent-mark"><img src="assets/agents/grok.svg" alt=""></span><span class="agent-dot" style="--c:#bdbdc4"></span></div>
           <h3>Grok CLI</h3>
           <p>grok · terminal</p>
         </article>
