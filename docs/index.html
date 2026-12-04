@@ -158,20 +158,13 @@ button{font:inherit;color:inherit}
 .hero-note{display:flex;align-items:center;justify-content:center;gap:14px;margin-top:17px;color:var(--dim);font-size:12px}
 .hero-note span{display:inline-flex;align-items:center;gap:6px}
 .hero-note i{width:3px;height:3px;border-radius:50%;background:#3f3f46;font-style:normal}
-.orbit{position:absolute;inset:0;pointer-events:none;z-index:-1}
-.orbit-item{
-  position:absolute;display:inline-flex;align-items:center;gap:7px;height:33px;padding:0 11px 0 7px;
-  border:1px solid rgba(255,255,255,.09);border-radius:999px;background:rgba(15,15,18,.72);
-  box-shadow:0 10px 40px rgba(0,0,0,.25);backdrop-filter:blur(12px);
-  font-family:"Geist Mono",monospace;font-size:10.5px;color:#a1a1aa;
-  animation:drift 7s ease-in-out infinite alternate
-}
-.orbit-item img{width:21px;height:21px;border-radius:6px;background:#1a1a1f;padding:3px;border:1px solid rgba(255,255,255,.07);object-fit:contain}
-.orbit-item:nth-child(1){left:1.5%;top:26%;animation-delay:-1s}
-.orbit-item:nth-child(2){right:2%;top:20%;animation-delay:-3.2s}
-.orbit-item:nth-child(3){left:5.5%;top:56%;animation-delay:-4.5s}
-.orbit-item:nth-child(4){right:5.5%;top:51%;animation-delay:-2.2s}
-@keyframes drift{from{transform:translateY(-5px)}to{transform:translateY(7px)}}
+.hero-agents{display:flex;align-items:center;justify-content:center;gap:14px;max-width:1040px;margin:30px auto 0}
+.hero-agents-label{flex:none;font-family:"Geist Mono",monospace;font-size:9.5px;letter-spacing:.12em;text-transform:uppercase;color:#71717a;white-space:nowrap}
+.hero-agent-grid{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:7px}
+.hero-agent{display:grid;place-items:center;width:40px;height:40px;border:1px solid rgba(255,255,255,.09);border-radius:11px;background:rgba(15,15,18,.78);transition:transform .18s ease,border-color .18s ease,background .18s ease}
+.hero-agent:hover{transform:translateY(-2px);border-color:rgba(255,255,255,.2);background:#18181d}
+.hero-agent img{width:22px;height:22px;object-fit:contain}
+.hero-agent-more{font-family:"Geist Mono",monospace;font-size:9px;color:#71717a;letter-spacing:-.02em}
 
 /* hero shot */
 .hero-shot-wrap{position:relative;margin-top:66px}
@@ -403,8 +396,6 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
 .foot-bottom .status i{width:4px;height:4px;border-radius:50%;background:var(--green)}
 
 @media (max-width:1050px){
-  .orbit-item:nth-child(1),.orbit-item:nth-child(3){left:-.5%}
-  .orbit-item:nth-child(2),.orbit-item:nth-child(4){right:-.5%}
   .agent-grid{grid-template-columns:repeat(3,1fr)}
   .bento.a{grid-column:span 6}.bento.b{grid-column:span 3}.bento.c{grid-column:span 3}.bento.d{grid-column:span 3}.bento.e{grid-column:span 3}
   .foot-top{grid-template-columns:1.5fr 1fr 1fr 1fr}
@@ -418,7 +409,11 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
   .hero{padding-top:74px}
   .hero h1{font-size:clamp(3rem,11.5vw,5rem);letter-spacing:-.06em}
   .hero-sub{margin-top:25px;max-width:520px;font-size:15.5px}
-  .orbit{display:none}
+  .hero-agents{margin-top:26px;gap:0}
+  .hero-agents-label{display:none}
+  .hero-agent-grid{display:grid;grid-template-columns:repeat(10,34px);gap:5px}
+  .hero-agent{width:34px;height:34px;border-radius:9px}
+  .hero-agent img{width:19px;height:19px}
   .hero-shot-wrap{margin-top:50px}
   .hero-shot{transform:none;border-radius:12px}
   .shot-caption .right{display:none}
@@ -504,6 +499,10 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
   .foot-col:last-child{grid-column:1/-1}
   .foot-bottom{align-items:flex-start;flex-direction:column;gap:8px}
 }
+@media (max-width:430px){
+  .hero-agent-grid{grid-template-columns:repeat(9,34px)}
+  .hero-agent-more{display:none}
+}
 @media (prefers-reduced-motion:reduce){
   html{scroll-behavior:auto}
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
@@ -541,13 +540,6 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
 <main>
   <section class="hero">
     <div class="wrap">
-      <div class="orbit" aria-hidden="true">
-        <span class="orbit-item"><img src="assets/agents/claude-code.svg" alt="">Claude Code</span>
-        <span class="orbit-item"><img src="assets/agents/codex.svg" alt="">Codex</span>
-        <span class="orbit-item"><img src="assets/agents/opencode.svg" alt="">OpenCode</span>
-        <span class="orbit-item"><img src="assets/agents/antigravity.svg" alt="">Antigravity</span>
-      </div>
-
       <a class="release-chip reveal" href="https://github.com/Zwart04/omnix/releases" target="_blank" rel="noopener">
         <span class="version-dot"></span>
         <span><span data-tag>v0.9.6</span> · GPL-3.0 · local-first</span>
@@ -573,6 +565,31 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
         <span>Linux · macOS · Windows</span>
         <i aria-hidden="true"></i>
         <a href="#pasang" style="color:#8f8f98;border-bottom:1px solid var(--line)">Cara pasang</a>
+      </div>
+
+      <div class="hero-agents" role="group" aria-label="Coding agent yang didukung">
+        <span class="hero-agents-label">27 CLI agent</span>
+        <div class="hero-agent-grid">
+          <span class="hero-agent" role="img" aria-label="Claude Code" title="Claude Code"><img src="assets/agents/claude-code.svg" alt=""></span>
+          <span class="hero-agent" role="img" aria-label="Codex" title="Codex"><img src="assets/agents/codex.svg" alt=""></span>
+          <span class="hero-agent" role="img" aria-label="OpenCode" title="OpenCode"><img src="assets/agents/opencode.svg" alt=""></span>
+          <span class="hero-agent" role="img" aria-label="OMP" title="OMP"><img src="assets/agents/omp.svg" alt=""></span>
+          <span class="hero-agent" role="img" aria-label="Antigravity" title="Antigravity"><img src="assets/agents/antigravity.svg" alt=""></span>
+          <span class="hero-agent" role="img" aria-label="Cursor CLI" title="Cursor CLI"><img src="assets/agents/cursor.svg" alt=""></span>
+          <span class="hero-agent" role="img" aria-label="Gemini CLI" title="Gemini CLI"><img src="assets/agents/gemini-cli.svg" alt=""></span>
+          <span class="hero-agent" role="img" aria-label="Grok CLI" title="Grok CLI"><img src="assets/agents/grok.svg" alt=""></span>
+          <span class="hero-agent" role="img" aria-label="GitHub Copilot" title="GitHub Copilot"><img src="assets/agents/copilot.svg" alt=""></span>
+          <span class="hero-agent" role="img" aria-label="Qwen Code" title="Qwen Code"><img src="assets/agents/qwen.svg" alt=""></span>
+          <span class="hero-agent" role="img" aria-label="Goose" title="Goose"><img src="assets/agents/goose.svg" alt=""></span>
+          <span class="hero-agent" role="img" aria-label="Aider" title="Aider"><img src="assets/agents/aider.svg" alt=""></span>
+          <span class="hero-agent" role="img" aria-label="Amp" title="Amp"><img src="assets/agents/amp.svg" alt=""></span>
+          <span class="hero-agent" role="img" aria-label="Continue" title="Continue"><img src="assets/agents/continue.svg" alt=""></span>
+          <span class="hero-agent" role="img" aria-label="Droid" title="Droid"><img src="assets/agents/droid.svg" alt=""></span>
+          <span class="hero-agent" role="img" aria-label="Junie" title="Junie"><img src="assets/agents/junie.svg" alt=""></span>
+          <span class="hero-agent" role="img" aria-label="OpenHands" title="OpenHands"><img src="assets/agents/openhands.svg" alt=""></span>
+          <span class="hero-agent" role="img" aria-label="Vibe" title="Vibe"><img src="assets/agents/vibe.svg" alt=""></span>
+          <span class="hero-agent hero-agent-more" title="9 agent CLI lain">+9</span>
+        </div>
       </div>
     </div>
 
@@ -669,9 +686,29 @@ footer{border-top:1px solid var(--line-soft);padding:55px 0 32px;background:#040
           <h3>Grok CLI</h3>
           <p>grok · terminal</p>
         </article>
+        <article class="agent-card">
+          <div class="agent-card-top"><span class="agent-mark"><img src="assets/agents/copilot.svg" alt=""></span><span class="agent-dot" style="--c:#a5b4fc"></span></div>
+          <h3>GitHub Copilot</h3>
+          <p>copilot · CLI</p>
+        </article>
+        <article class="agent-card">
+          <div class="agent-card-top"><span class="agent-mark"><img src="assets/agents/qwen.svg" alt=""></span><span class="agent-dot" style="--c:#c4b5fd"></span></div>
+          <h3>Qwen Code</h3>
+          <p>qwen · terminal</p>
+        </article>
+        <article class="agent-card">
+          <div class="agent-card-top"><span class="agent-mark"><img src="assets/agents/goose.svg" alt=""></span><span class="agent-dot" style="--c:#e7e5e4"></span></div>
+          <h3>Goose</h3>
+          <p>goose · CLI</p>
+        </article>
+        <article class="agent-card">
+          <div class="agent-card-top"><span class="agent-mark"><img src="assets/agents/aider.svg" alt=""></span><span class="agent-dot" style="--c:#86efac"></span></div>
+          <h3>Aider</h3>
+          <p>aider · terminal</p>
+        </article>
       </div>
       <div class="agent-more reveal">
-        <span>+ 19 CLI lain, termasuk Copilot, Goose, Aider, dan Qwen Code.</span>
+        <span>+ 15 CLI lain, termasuk Cline, Amp, Continue, dan OpenHands.</span>
         <a href="https://github.com/Zwart04/omnix#readme" target="_blank" rel="noopener">Daftar lengkap</a>
       </div>
     </div>
