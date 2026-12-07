@@ -62,6 +62,7 @@ function fakeEl(tag) {
     },
     removeAttribute(key) { delete node.attrs[key]; },
     querySelector() { return null; },
+    querySelectorAll() { return []; },
     focus() { global.document.activeElement = node; },
     getBoundingClientRect() { return { x: 10, y: 20, width: 400, height: 300 }; }
   };
@@ -117,7 +118,7 @@ const byId = new Map();
   'fallback-modal', 'fallback-close', 'fallback-cancel', 'fallback-save',
   'fallback-agent', 'fallback-command', 'fallback-auto', 'fallback-error', 'fallback-sub',
   'team-modal', 'team-close', 'team-cancel', 'team-save', 'team-start', 'team-add-member',
-  'team-members', 'team-orchestrator', 'team-on-quota', 'team-fallback-btn',
+  'team-members', 'team-on-quota', 'team-fallback-btn',
   'team-project', 'team-task', 'team-error',
   'workers', 'workers-list', 'workers-refresh', 'gc-preview',
   'agent-send-modal', 'agent-send-title', 'agent-send-target', 'agent-send-text',
@@ -126,12 +127,14 @@ const byId = new Map();
   'agent-settings', 'agent-settings-meta', 'agent-settings-refresh',
   'agent-settings-path', 'agent-default-perms', 'settings-back', 'settings-search',
   'settings-agents', 'settings-plugins', 'settings-dev', 'settings-about',
+  'settings-general', 'settings-title', 'settings-lang', 'settings-notify', 'settings-notify-test',
   'about-version', 'about-setup-state', 'about-support', 'about-repo', 'about-setup',
   'setup-modal', 'setup-step-0', 'setup-step-1', 'setup-step-2', 'setup-step-3',
   'setup-dot-0', 'setup-dot-1', 'setup-dot-2', 'setup-dot-3',
   'setup-project', 'setup-project-error', 'setup-browse', 'setup-agents',
   'setup-agents-note', 'setup-support', 'setup-step-note',
   'setup-skip', 'setup-back', 'setup-next',
+  'setup-lang', 'setup-notify',
   'plugin-install-source', 'plugin-install-btn', 'plugin-search', 'plugin-search-btn',
   'plugin-doctor-btn', 'plugin-catalog-note', 'plugin-list', 'plugin-catalog',
   'plugin-panel-modal', 'plugin-panel-title', 'plugin-panel-note', 'plugin-panel-frame',
@@ -173,7 +176,7 @@ const panelButtons = ['search', 'handoff', 'docs', 'settings'].map((panel) => {
   return node;
 });
 
-const settingsNavButtons = ['agents', 'plugins', 'dev', 'about'].map((section) => {
+const settingsNavButtons = ['general', 'agents', 'plugins', 'dev', 'about'].map((section) => {
   const node = fakeEl('button');
   node.dataset.settings = section;
   if (section === 'agents') node.classList.add('is-active');
@@ -186,8 +189,16 @@ const docHandlers = {};
 const storage = new Map();
 storage.set('omnix.sideW', '310');
 storage.set('omnix.histW', '340');
+let chimeNotes = 0;
+const audioParam = { setValueAtTime() {}, exponentialRampToValueAtTime() {} };
 
 global.window = {
+  AudioContext: class {
+    state = 'running';
+    currentTime = 0;
+    createOscillator() { return { frequency: audioParam, connect() {}, start() { chimeNotes++; }, stop() {} }; }
+    createGain() { return { gain: audioParam, connect() {} }; }
+  },
   localStorage: {
     getItem(key) { return storage.has(key) ? storage.get(key) : null; },
     setItem(key, value) { storage.set(key, String(value)); },
@@ -215,7 +226,7 @@ global.window = {
     onResize(fn) { this.resizeHandlers.push(fn); }
     onTitleChange(fn) { (this.titleHandlers || (this.titleHandlers = [])).push(fn); }
     setTitle(text) { (this.titleHandlers || []).forEach((fn) => fn(text)); }
-    write(data) { this.written.push(data); }
+    write(data, callback) { this.written.push(data); if (callback) callback(); }
     dispose() {}
   },
   FitAddon: { FitAddon: class FakeFit { fit() {} } }
@@ -940,7 +951,7 @@ require('./app.js');
   byId.get('settings-search').handlers.input(noop);
 
   // ---- settings / plugins ----
-  settingsNavButtons[1].handlers.click(noop);
+  settingsNavButtons.find((n) => n.dataset.settings === 'plugins').handlers.click(noop);
   await tick();
   const pluginsReq = lastReq('plugins');
   assert.ok(pluginsReq, 'plugins section asks for installed plugins');
@@ -1017,7 +1028,7 @@ require('./app.js');
     'catalog result carries the description');
 
   // ---- settings / dev ----
-  settingsNavButtons[2].handlers.click(noop);
+  settingsNavButtons.find((n) => n.dataset.settings === 'dev').handlers.click(noop);
   await tick();
   const devReq = lastReq('devStatus');
   assert.ok(devReq, 'dev section asks for build status');
@@ -1705,9 +1716,8 @@ require('./app.js');
     cwd: '/repo/.omnix/worktrees/tugas', status: 'working'
   });
   await tick();
-  const opened = lastReq('paneState');
-  assert.strictEqual(opened.args.paneKey, 'ho:tugas', 'attached pane publishes its state');
-  assert.strictEqual(opened.args.handoff, 'tugas', 'pane registry carries the handoff name');
+  assert.ok(!posted.some((req) => req.cmd === 'paneState' && req.args.paneKey === 'ho:tugas'),
+    'attaching a worker does not overwrite the host’s pane state');
   const workerRows = byClass('workers-list', 'worker');
   assert.ok(workerRows.length >= 2, 'live worker and queued handoff both listed');
 
@@ -1746,7 +1756,7 @@ require('./app.js');
     'closed pane leaves the registry');
 
   // ---- settings / about ----
-  settingsNavButtons[3].handlers.click(noop);
+  settingsNavButtons.find((n) => n.dataset.settings === 'about').handlers.click(noop);
   await tick();
   assert.strictEqual(byId.get('settings-about').hidden, false, 'about pane visible');
   assert.strictEqual(byId.get('settings-dev').hidden, true, 'dev pane hidden');
@@ -1771,6 +1781,17 @@ require('./app.js');
   await tick();
   assert.strictEqual(byId.get('setup-modal').hidden, false, 'wizard opens on demand');
   assert.strictEqual(byId.get('setup-step-0').hidden, false, 'wizard starts at welcome');
+  const language = byId.get('setup-lang');
+  language.value = 'id';
+  language.handlers.change();
+  assert.strictEqual(byId.get('setup-next').textContent, 'Lanjut');
+  assert.strictEqual(byId.get('setup-step-note').textContent, 'Langkah 1 dari 4');
+  settingsNavButtons.find((n) => n.dataset.settings === 'general').handlers.click(noop());
+  assert.strictEqual(byId.get('settings-general').hidden, false);
+  assert.strictEqual(byId.get('settings-title').textContent, 'Umum');
+  language.value = 'en';
+  language.handlers.change();
+  assert.strictEqual(byId.get('setup-next').textContent, 'Continue');
   byId.get('setup-next').handlers.click(noop());
   assert.strictEqual(byId.get('setup-step-1').hidden, false, 'project step follows');
   byId.get('setup-next').handlers.click(noop());
@@ -1890,6 +1911,10 @@ require('./app.js');
   await new Promise((r) => setTimeout(r, 320));
   assert.ok(!posted.some((m) => m.cmd === 'notifyDesktop'),
     'no desktop popup while the window is focused on that project');
+  assert.ok(chimeNotes >= 2, 'a finished off-screen turn can chime without a desktop popup');
+  const notesBeforeDesktopOnly = chimeNotes;
+  byId.get('settings-notify').value = 'desktop';
+  byId.get('settings-notify').handlers.change();
   global.document.hasFocus = () => false;
   window.__omnix.emit('paneState', JSON.stringify({ paneKey: 'agent:codex:92', status: 'working' }));
   window.__omnix.emit('paneState', JSON.stringify({ paneKey: 'agent:codex:92', status: 'approval' }));
@@ -1898,6 +1923,7 @@ require('./app.js');
   assert.ok(popup, 'an unfocused window gets a desktop notification');
   assert.strictEqual(popup.args.title, 'app - Codex needs input', 'Orca title: place - agent verb');
   assert.strictEqual(popup.args.paneKey, 'agent:codex:92', 'the popup knows its pane');
+  assert.strictEqual(chimeNotes, notesBeforeDesktopOnly, 'desktop-only notifications do not chime');
   const codexTabRow = stripRow('Codex review');
   assert.ok(codexTabRow.tabRef.unread, 'not looking (window unfocused) leaves it unread');
   assert.ok(all(codexTabRow, (n) => /tab-status is-approval/.test(String(n.className))).length === 1,
@@ -1995,13 +2021,31 @@ require('./app.js');
   teamRows = byClass('team-members', 'team-member');
   assert.ok(/is-lead/.test(teamRows[1].className) && !/is-lead/.test(teamRows[0].className),
     'the lead moves to the clicked row');
+  assert.match(teamRows[1].textContent, /Orchestrator.*Implementer/, 'the lead keeps its specialty');
+  assert.strictEqual(byClass('team-members', 'team-lead')[1].attrs['aria-pressed'], 'true');
+  document.body = fakeEl('body');
+  function pickTeam(row, column, value) {
+    const picker = all(teamRows[row], (n) => n.className === 'team-pick team-pick-' + column)[0];
+    all(picker, (n) => n.className === 'team-picker')[0].handlers.click(noop());
+    const option = all(document.body, (n) => n.attrs && n.attrs.role === 'option').find((n) =>
+      all(n, (x) => x.className === 'team-menu-label')[0].textContent === value);
+    assert.ok(option, `${value} is offered in the ${column} picker`);
+    option.handlers.click(noop());
+    teamRows = byClass('team-members', 'team-member');
+  }
+  pickTeam(0, 'role', 'Orchestrator');
+  assert.ok(/is-lead/.test(teamRows[0].className) && !/is-lead/.test(teamRows[1].className));
+  pickTeam(1, 'role', 'Orchestrator');
+  pickTeam(1, 'model', 'gpt-5');
+  assert.ok(/is-lead/.test(teamRows[1].className), 'changing the lead model does not move the star');
   byId.get('team-task').value = 'fix the login';
   const beforeTeam = posted.length;
   byId.get('team-start').handlers.click(noop());
   await tick();
   const saveReq = posted.slice(beforeTeam).find((r) => r.cmd === 'teamSave');
   assert.ok(saveReq, 'start saves the team first');
-  assert.strictEqual(saveReq.args.team.orchestrator, 'codex', 'the new lead is saved as orchestrator');
+  assert.strictEqual(saveReq.args.team.orchestrator, 'codex|gpt-5', 'the new lead and model are saved');
+  assert.strictEqual(saveReq.args.team.members[1].role, 'implementer', 'promotion preserves the specialty');
   window.__omnix.reply(saveReq.id, true, JSON.stringify({ team: saveReq.args.team }));
   await tick();
   const startReq = posted.slice(beforeTeam).find((r) => r.cmd === 'teamStart');
@@ -2064,6 +2108,44 @@ require('./app.js');
   const awakeReq = posted.filter((r) => r.cmd === 'keepAwake');
   assert.ok(awakeReq.length >= 1, 'boot restores the keep-awake mode');
   assert.strictEqual(awakeReq[0].args.mode, 'off', 'default mode is Off');
+
+  // A resumed OpenCode composer's state wins over idle terminal redraws.
+  const ocKey = 'agent:opencode:status';
+  window.__omnix.emit('paneOpen', { paneKey: ocKey, agent: 'opencode:work', cwd: '/w/oc', title: 'OC status' });
+  const oc = window.Terminal.instances.at(-1);
+  let footer = '/w/oc 28% ctrl+p commands';
+  oc.buffer = { active: { baseY: 20, viewportY: 0, getLine: (n) =>
+    n === 20 + oc.rows - 1 ? { translateToString: () => footer } : undefined } };
+  const ocState = () => stripRow('OC status').tabRef.status;
+  const paint = async () => {
+    window.__omnix.emit('ptyData', { paneKey: ocKey, dataBase64: btoa('redraw') });
+    await new Promise((r) => setTimeout(r, 180));
+  };
+  await paint();
+  assert.strictEqual(ocState(), 'idle');
+  oc.dataHandlers.forEach((fn) => fn('\r'));
+  await paint();
+  assert.strictEqual(ocState(), 'idle', 'empty Enter and a repaint are not a turn');
+  footer = 'esc interrupt 28% ctrl+p commands';
+  await paint();
+  assert.strictEqual(ocState(), 'working');
+  footer = 'Allow once   Allow always   Reject';
+  await paint();
+  assert.strictEqual(ocState(), 'approval');
+  footer = 'esc interrupt 28% ctrl+p commands';
+  await paint();
+  assert.strictEqual(ocState(), 'working', 'accepting approval restores the spinner');
+  byId.get('setup-notify').value = 'off';
+  byId.get('setup-notify').handlers.change();
+  document.hasFocus = () => false;
+  const quietBefore = [posted.filter((m) => m.cmd === 'notifyDesktop').length, chimeNotes];
+  footer = '/w/oc 28% ctrl+p commands';
+  await paint();
+  await paint();
+  assert.strictEqual(ocState(), 'done', 'idle footer ends the turn and later redraws leave it done');
+  await new Promise((r) => setTimeout(r, 250));
+  assert.deepStrictEqual([posted.filter((m) => m.cmd === 'notifyDesktop').length, chimeNotes],
+    quietBefore, 'off suppresses the banner and the chime');
 
   console.log('selftest ok: rpc, reply/emit, sidebar, projects+sessions, settings, splits, palette, tabs, links, sessions, status, updates, attention, tab keys, handoff rows, team, quick commands, go to file, keep awake');
   process.exit(0);

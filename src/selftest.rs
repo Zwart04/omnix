@@ -82,6 +82,29 @@ pub const JS: &str = r#"
     record('appInfo', info.ok && !!(info.payload && info.payload.version),
       JSON.stringify(info.payload));
 
+    const lang = document.getElementById('setup-lang');
+    const notify = document.getElementById('setup-notify');
+    const welcome = document.querySelector('#setup-step-0 h3');
+    const change = (node, value) => {
+      node.value = value;
+      node.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const savedLanguage = lang.value;
+    const savedNotify = notify.value;
+    change(lang, 'id');
+    const Indonesian = welcome.textContent === 'Selamat datang di Omnix' &&
+      document.querySelector('#setup-step-1 h3').textContent === 'Buka proyek' &&
+      document.getElementById('settings-lang').value === 'id';
+    change(notify, 'desktop');
+    const settingsNotify = document.getElementById('settings-notify');
+    const synced = settingsNotify.value === 'desktop' && /desktop saja/.test(notify.selectedOptions[0].textContent);
+    change(settingsNotify, 'off');
+    change(lang, 'en');
+    record('setupPreferences', Indonesian && synced && notify.value === 'off' &&
+      welcome.textContent === 'Welcome to Omnix', 'onboarding and settings follow the same choices');
+    change(lang, savedLanguage);
+    change(settingsNotify, savedNotify);
+
     /* Linux WebKitGTK smears and unlinks backdrop-filter layers. Keep the
        blur off there, and prove the tab menu still sits above the terminal,
        while an open modal blocks the top-bar Command button behind its backdrop

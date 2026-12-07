@@ -74,6 +74,7 @@ mod imp {
             let mut hints: HashMap<String, glib::Variant> = HashMap::new();
             hints.insert("desktop-entry".into(), "omnix".to_variant());
             hints.insert("category".into(), "im.received".to_variant());
+            hints.insert("suppress-sound".into(), true.to_variant());
             let params = ("Omnix", 0u32, "", title, body, actions, hints, -1i32).to_variant();
             let panes = self.panes.clone();
             let key = pane_key.to_string();

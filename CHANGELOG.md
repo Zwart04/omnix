@@ -3,6 +3,15 @@
 Notable changes to Omnix. Release notes for every tag are also on the
 [releases page](https://github.com/Zwart04/omnix/releases).
 
+## [Unreleased]
+
+- First-run setup and Settings → General now offer English or Indonesian and
+  let you choose a chime with desktop notifications, desktop only, or neither.
+- OpenCode tabs use the composer's busy indicator instead of treating idle
+  terminal redraws as new work.
+- Project Team shows the Orchestrator by name. The role picker and star select
+  the same lead without changing that member's specialty.
+
 ## [0.9.7] - 2026-12-04
 
 ### Changed

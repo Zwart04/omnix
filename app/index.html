@@ -239,6 +239,9 @@
               </label>
 
               <div class="settings-nav-group">
+                <button class="settings-nav-item" type="button" data-settings="general">
+                  <span>General</span><span class="tag">UI</span>
+                </button>
                 <button class="settings-nav-item is-active" type="button" data-settings="agents">
                   <span>Agents</span><span class="tag">CLI</span>
                 </button>
@@ -269,6 +272,30 @@
               </header>
 
               <div class="settings-scroll">
+                <div id="settings-general" class="settings-body" hidden>
+                  <div class="set-group">
+                    <label class="set-field-label" for="settings-lang">Language</label>
+                    <select id="settings-lang" class="input select">
+                      <option value="en">English</option>
+                      <option value="id">Bahasa Indonesia</option>
+                    </select>
+                    <p class="hint">The language of the Omnix window. Agent output
+                      and terminal commands keep their own language.</p>
+                  </div>
+                  <div class="set-group">
+                    <label class="set-field-label" for="settings-notify">Notifications</label>
+                    <select id="settings-notify" class="input select">
+                      <option value="both">Sound + desktop notification</option>
+                      <option value="desktop">Desktop notification only</option>
+                      <option value="off">Off</option>
+                    </select>
+                    <p class="hint">Omnix tells you when an agent finishes a turn or
+                      waits for your approval. Sound plays only when that pane is not
+                      already in front of you.</p>
+                    <button class="btn sm" type="button" id="settings-notify-test">Test sound</button>
+                  </div>
+                </div>
+
                 <div id="settings-agents">
                   <div class="settings-perms">
                     <div class="settings-perms-text">
@@ -849,6 +876,10 @@
         <p class="team-mode-hint" id="team-mode-hint"></p>
       </div>
 
+      <p class="hint team-lead-hint" id="team-lead-hint">The star in the Orchestrator
+        column marks the team lead. The lead splits the task, sends work to each
+        member, and reads their results.</p>
+
       <div class="team-members" id="team-members" role="list" aria-label="Team members"></div>
       <button class="team-add" type="button" id="team-add-member">
         <span aria-hidden="true">+</span> Add member
@@ -1128,6 +1159,24 @@
             call them, then stop. No background daemon.</li>
           <li><strong>Yours.</strong> Local-first, GPL-3.0, and no account required.</li>
         </ul>
+        <div class="setup-prefs">
+          <label class="setup-pref" for="setup-lang">
+            <span class="set-field-label">Language</span>
+            <select class="input select" id="setup-lang">
+              <option value="en">English</option>
+              <option value="id">Bahasa Indonesia</option>
+            </select>
+          </label>
+          <label class="setup-pref" for="setup-notify">
+            <span class="set-field-label">Notifications</span>
+            <select class="input select" id="setup-notify">
+              <option value="both">Sound + desktop notification</option>
+              <option value="desktop">Desktop notification only</option>
+              <option value="off">Off</option>
+            </select>
+          </label>
+        </div>
+        <p class="hint setup-pref-note">You can change these later in Settings.</p>
       </section>
 
       <section class="setup-step" id="setup-step-1" hidden>

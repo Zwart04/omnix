@@ -237,6 +237,536 @@
     } catch (err) { /* private mode: keep the in-memory title */ }
   }
 
+  /* Packaged HTML labels are captured before dynamic content is mounted.
+     Renderers translate their own labels, never terminal output or user data. */
+  var UI_LANG = 'en';
+  var I18N_ID = {
+    "Choose your language and agent notifications.": "Pilih bahasa dan notifikasi agen.",
+    "Reload": "Muat ulang",
+    "not installed": "belum terpasang",
+    "No agent CLI was found yet. Omnix still works as a terminal and browser; install a CLI later.":
+      "Belum ada CLI agen yang terdeteksi. Omnix tetap bisa digunakan sebagai terminal dan browser.",
+    "Choose the member who assigns work and reads results.": "Pilih anggota yang membagi tugas dan membaca hasil.",
+    "quota exhausted": "kehabisan kuota",
+    "Orchestrator coordinates the team.": "Orchestrator mengoordinasikan tim.",
+    "No projects yet. Add the folders you work in.": "Belum ada proyek. Tambahkan folder kerjamu.",
+    "No sessions indexed yet. Press Rescan.": "Belum ada sesi terindeks. Pindai ulang untuk mencari sesi.",
+    "Break the task into small steps, list the files and risks, and hand each step to a worker.":
+      "Bagi tugas menjadi langkah kecil, catat file dan risiko, lalu tugaskan tiap langkah.",
+    "Implement the assigned change, run the tests, and report the diff and results.":
+      "Kerjakan perubahan yang ditugaskan, jalankan tes, lalu laporkan hasilnya.",
+    "Review the diff for bugs, regressions, and missing tests. Do not rewrite unless asked.":
+      "Periksa bug, regresi, dan tes yang kurang. Jangan ubah kode kecuali diminta.",
+    "Write and run tests, reproduce failures, and report coverage gaps.":
+      "Tulis dan jalankan tes, reproduksi kegagalan, lalu laporkan kekurangan cakupan.",
+    "Investigate APIs and docs, then report findings with file references.":
+      "Telusuri API dan dokumentasi, lalu laporkan temuan beserta rujukan file.",
+    "Reproduce the failure, find the root cause, and propose the smallest fix.":
+      "Reproduksi kegagalan, cari akar masalah, lalu usulkan perbaikan terkecil.",
+    "Update the README and docs, and keep examples accurate.":
+      "Perbarui README dan dokumentasi, serta jaga agar contohnya tetap akurat.",
+    "Describe the role; the text is added to the member prompt.":
+      "Jelaskan peran anggota. Teks ini akan dimasukkan ke instruksi agen.",
+    "This text is added to the member\u2019s prompt.": "Teks ini dimasukkan ke instruksi anggota.",
+    "Settings": "Pengaturan",
+    "General": "Umum",
+    "Language": "Bahasa",
+    "Notifications": "Notifikasi",
+    "Sound + desktop notification": "Suara + notifikasi desktop",
+    "Desktop notification only": "Notifikasi desktop saja",
+    "Off": "Mati",
+    "Test sound": "Uji suara",
+    "The language of the Omnix window. Agent output and terminal commands keep their own language.":
+      "Bahasa jendela Omnix. Output agent dan perintah terminal tidak diubah.",
+    "Omnix tells you when an agent finishes a turn or waits for your approval. Sound plays only when that pane is not already in front of you.":
+      "Omnix memberi tahu saat agent selesai satu putaran atau menunggu persetujuan. Suara hanya berbunyi kalau pane itu tidak sedang di depan.",
+    "You can change these later in Settings.": "Bisa diubah nanti di Pengaturan.",
+    "Welcome to Omnix": "Selamat datang di Omnix",
+    "One small workbench for the way agents actually work: a terminal, a worktree, a browser, and the sessions you already have.":
+      "Satu workbench kecil untuk cara agent benar-benar bekerja: terminal, worktree, browser, dan sesi yang sudah ada.",
+    "One window.": "Satu jendela.",
+    "Terminals, projects, split panes, and agent history live together instead of in ten tabs.":
+      "Terminal, proyek, pane terpisah, dan riwayat agent berada bersama, bukan di sepuluh tab.",
+    "On demand.": "Saat dipanggil.",
+    "Plugins and the agent browser start when you call them, then stop. No background daemon.":
+      "Plugin dan browser agent hidup saat dipanggil, lalu berhenti. Tanpa daemon latar.",
+    "Yours.": "Milikmu.",
+    "Local-first, GPL-3.0, and no account required.": "Local-first, GPL-3.0, tanpa akun.",
+    "Open a project": "Buka proyek",
+    "Pick the folder you want to work in. Omnix remembers it in the sidebar and can start your first terminal there.":
+      "Pilih folder tempat kamu bekerja. Omnix mengingatnya di sidebar dan bisa membuka terminal pertama di sana.",
+    "Project folder": "Folder proyek",
+    "Browse": "Pilih",
+    "Optional. You can skip this and add projects later from the sidebar.":
+      "Opsional. Bisa dilewati dan menambah proyek nanti dari sidebar.",
+    "Choose your agents": "Pilih agent",
+    "Omnix launches the CLI agents already installed on this machine. Leave an agent off if you do not use it.":
+      "Omnix menjalankan CLI agent yang sudah terpasang di mesin ini. Matikan agent yang tidak dipakai.",
+    "You are set": "Semua siap",
+    "Open a terminal with": "Buka terminal dengan",
+    ", split the pane with": ", pisahkan pane dengan",
+    ", or press": ", atau tekan",
+    "for every command.": "untuk setiap perintah.",
+    "Command palette": "Palet perintah",
+    "Split terminal": "Pisahkan terminal",
+    "Support Omnix": "Dukung Omnix",
+    "Free and open source, built in the open. If it helps, you can buy the developer a coffee on Tako.":
+      "Gratis dan open source, dikembangkan terbuka. Kalau membantu, kamu bisa mentraktir developer kopi di Tako.",
+    "Support on Tako": "Dukung di Tako",
+    "Omnix is licensed under GPL-3.0-or-later.": "Omnix berlisensi GPL-3.0-or-later.",
+    "Skip setup": "Lewati setup",
+    "Back": "Kembali",
+    "Continue": "Lanjut",
+    "Start Omnix": "Mulai Omnix",
+    "Set up Omnix": "Siapkan Omnix",
+    "Setup": "Setup",
+    "First-run setup": "Setup pertama",
+    "Omnix is ready": "Omnix siap",
+    "Setup complete": "Setup selesai",
+    "Setup skipped": "Setup dilewati",
+    "Settings sections": "Bagian pengaturan",
+    "Back to App": "Kembali ke Aplikasi",
+    "Search settings": "Cari pengaturan",
+    "Agents": "Agent",
+    "Plugins": "Plugin",
+    "About & Support": "Tentang & Dukungan",
+    "About": "Tentang",
+    "Kembangkan Omnix": "Kembangkan Omnix",
+    "Choose which CLIs Omnix may launch and how they start.":
+      "Pilih CLI yang boleh dijalankan Omnix dan cara mulainya.",
+    "Install only what you need. A plugin process starts when you call it, then exits.":
+      "Pasang hanya yang perlu. Proses plugin hidup saat dipanggil, lalu berhenti.",
+    "Let an agent work in its own worktree. You decide when a build is installed.":
+      "Biarkan agent bekerja di worktree sendiri. Kamu yang memutuskan kapan build dipasang.",
+    "Version, license, and a way to keep Omnix moving.":
+      "Versi, lisensi, dan cara menjaga Omnix tetap berkembang.",
+    "Search installed plugins": "Cari plugin terpasang",
+    "Search builds and tasks": "Cari build dan tugas",
+    "Refresh": "Muat ulang",
+    "Version": "Versi",
+    "License": "Lisensi",
+    "Browser": "Browser",
+    "GNU GPL v3.0 or later": "GNU GPL v3.0 atau lebih baru",
+    "Native WebView or Lightpanda": "WebView bawaan atau Lightpanda",
+    "Run setup again": "Jalankan setup lagi",
+    "Reopens the welcome wizard. Your projects and settings stay exactly as they are.":
+      "Membuka lagi wizard selamat datang. Proyek dan pengaturanmu tidak berubah.",
+    "Omnix is free and open source. If it saves you time, you can buy the developer a coffee on Tako.":
+      "Omnix gratis dan open source. Kalau menghemat waktumu, kamu bisa mentraktir developer kopi di Tako.",
+    "Omnix is licensed under GPL-3.0-or-later. Plugins start only when you call them, and they never receive agent tokens or cookies.":
+      "Omnix berlisensi GPL-3.0-or-later. Plugin hanya jalan saat dipanggil, dan tidak pernah menerima token atau cookie agent.",
+    "GitHub": "GitHub",
+    "Not completed on this workspace yet.": "Belum selesai di workspace ini.",
+    "New Agent Permissions": "Izin Agent Baru",
+    "Applied when a new agent session starts without an explicit override.":
+      "Dipakai saat sesi agent baru mulai tanpa pengaturan khusus.",
+    "Ask each time": "Tanya setiap kali",
+    "Full access": "Akses penuh",
+    "Choose an agent": "Pilih agent",
+    "Agent": "Agent",
+    "Project": "Proyek",
+    "Project Team": "Tim Proyek",
+    "Team members": "Anggota tim",
+    "Team mode": "Mode tim",
+    "Manual handoff": "Handoff manual",
+    "Auto start": "Mulai otomatis",
+    "Only these agents may take handoffs in this project. You start them yourself.":
+      "Hanya agent ini yang boleh menerima handoff di proyek ini. Kamu yang memulai.",
+    "Start team opens the lead and one pane per member, each in its own worktree.":
+      "Start team membuka lead dan satu pane per anggota, masing-masing di worktree sendiri.",
+    "Add member": "Tambah anggota",
+    "When a member runs out of quota": "Saat anggota kehabisan kuota",
+    "Auto notify orchestrator & save WIP (Recommended)":
+      "Beri tahu orchestrator & simpan WIP otomatis (Disarankan)",
+    "Auto switch to fallback agent": "Ganti otomatis ke agent cadangan",
+    "Wait for quota reset & resume": "Tunggu kuota pulih & lanjutkan",
+    "Stop & report blocked": "Berhenti & lapor terhambat",
+    "Fallback Agent": "Agent Cadangan",
+    "Task": "Tugas",
+    "What should the team build or fix?": "Apa yang harus dibangun atau diperbaiki tim?",
+    "Cancel": "Batal",
+    "Save": "Simpan",
+    "Start team": "Mulai tim",
+    "Start": "Mulai",
+    "The star in the Orchestrator column marks the team lead. The lead splits the task, sends work to each member, and reads their results.":
+      "Bintang di kolom Orchestrator menandai lead tim. Lead memecah tugas, mengirim pekerjaan ke tiap anggota, dan membaca hasilnya.",
+    "Orchestrator": "Orchestrator",
+    "Lead": "Lead",
+    "Planner": "Perencana",
+    "Implementer": "Pelaksana",
+    "Reviewer": "Reviewer",
+    "Tester": "Penguji",
+    "Researcher": "Peneliti",
+    "Debugger": "Debugger",
+    "Documenter": "Dokumentasi",
+    "Custom role": "Role khusus",
+    "Custom model\u2026": "Model khusus\u2026",
+    "Model": "Model",
+    "Role": "Role",
+    "Remove member": "Hapus anggota",
+    "Add Project": "Tambah Proyek",
+    "Add Project Folder": "Tambah Folder Proyek",
+    "Project files": "File proyek",
+    "Files": "File",
+    "Folder path": "Lokasi folder",
+    "The folder shows up in the sidebar. Clicking it opens a terminal rooted there.":
+      "Folder muncul di sidebar. Klik untuk membuka terminal di sana.",
+    "Workspace": "Workspace",
+    "Support": "Dukungan",
+    "Command": "Command",
+    "New Terminal": "Terminal Baru",
+    "New terminal": "Terminal baru",
+    "Open Browser": "Buka Browser",
+    "New Tab": "Tab Baru",
+    "Nothing Open": "Tidak ada yang terbuka",
+    "Start a terminal in this workspace, or open a browser tab.":
+      "Mulai terminal di workspace ini, atau buka tab browser.",
+    "No session selected": "Belum ada sesi dipilih",
+    "Open a session from Agents history": "Buka sesi dari riwayat Agent",
+    "Open AI usage": "Buka pemakaian AI",
+    "AI Usage": "Pemakaian AI",
+    "AI usage": "Pemakaian AI",
+    "AI -": "AI -",
+    "AI \u2013": "AI \u2013",
+    "Used": "Terpakai",
+    "Usage detail": "Detail pemakaian",
+    "Usage details & history": "Detail & riwayat pemakaian",
+    "Refresh usage": "Muat ulang pemakaian",
+    "Refresh AI usage": "Muat ulang pemakaian AI",
+    "Memory": "Memori",
+    "System memory -": "Memori sistem -",
+    "Memory data unavailable": "Data memori tidak tersedia",
+    "Agents only appear when they keep local usage data.":
+      "Agent hanya muncul kalau menyimpan data pemakaian lokal.",
+    "Every terminal Omnix owns is counted here, including all agent child processes.":
+      "Setiap terminal milik Omnix dihitung di sini, termasuk proses anak agent.",
+    "Workers": "Worker",
+    "Refresh workers": "Muat ulang worker",
+    "Open workers and the orchestrator": "Buka worker dan orchestrator",
+    "Agent Fallback": "Agent Cadangan",
+    "Fallback agent": "Agent cadangan",
+    "Save Fallback": "Simpan Cadangan",
+    "Switch automatically when quota hits 100%": "Ganti otomatis saat kuota mencapai 100%",
+    "When the primary agent runs out of quota, Omnix can start a fresh session with another agent. The exhausted transcript stays readable.":
+      "Saat agent utama kehabisan kuota, Omnix bisa memulai sesi baru dengan agent lain. Transkrip yang habis tetap bisa dibaca.",
+    "Hand Off to Another Agent": "Handoff ke Agent Lain",
+    "Focused handoff": "Handoff terfokus",
+    "Handoff context": "Konteks handoff",
+    "Start New Session": "Mulai Sesi Baru",
+    "Start a fresh Agent session from this stopping point. The brief is typed into the new terminal automatically; the original session stays unchanged.":
+      "Mulai sesi Agent baru dari titik ini. Brief diketik otomatis ke terminal baru; sesi asli tidak berubah.",
+    "Send": "Kirim",
+    "Send to": "Kirim ke",
+    "Message": "Pesan",
+    "Prompt": "Prompt",
+    "Type a follow-up for this worker": "Tulis lanjutan untuk worker ini",
+    "Close": "Tutup",
+    "Close window": "Tutup jendela",
+    "Minimize": "Perkecil",
+    "Minimize window": "Perkecil jendela",
+    "Maximize or restore": "Perbesar atau pulihkan",
+    "Maximize or restore window": "Perbesar atau pulihkan jendela",
+    "Window": "Jendela",
+    "Window controls": "Kontrol jendela",
+    "Collapse sidebar": "Ciutkan sidebar",
+    "Collapse workspace": "Ciutkan workspace",
+    "Collapse all folders": "Ciutkan semua folder",
+    "Collapse folders": "Ciutkan folder",
+    "Collapse All Groups": "Ciutkan Semua Grup",
+    "Collapse all session groups": "Ciutkan semua grup sesi",
+    "Resize sidebar": "Ubah lebar sidebar",
+    "Resize history panel": "Ubah lebar panel riwayat",
+    "Right sidebar": "Sidebar kanan",
+    "Search": "Cari",
+    "Search sessions": "Cari sesi",
+    "Search results": "Hasil pencarian",
+    "Search by": "Cari berdasarkan",
+    "Search query": "Kata kunci",
+    "Results": "Hasil",
+    "Names": "Nama",
+    "Contents": "Isi",
+    "Action": "Aksi",
+    "Filter Agents": "Filter Agent",
+    "Filter agents": "Filter agent",
+    "All agents": "Semua agent",
+    "All": "Semua",
+    "Global": "Global",
+    "Scope": "Cakupan",
+    "Label": "Label",
+    "Find files": "Cari file",
+    "Working directory": "Direktori kerja",
+    "URL": "URL",
+    "Browser engine": "Mesin browser",
+    "Native WebView renders over this area.": "WebView bawaan tampil di area ini.",
+    "Rescan History": "Pindai Ulang Riwayat",
+    "Rescan history": "Pindai ulang riwayat",
+    "History Search": "Pencarian Riwayat",
+    "History scope": "Cakupan riwayat",
+    "History search": "Pencarian riwayat",
+    "Indexed history": "Riwayat terindeks",
+    "Indexed sessions": "Sesi terindeks",
+    "History refreshed": "Riwayat diperbarui",
+    "Full-text search over indexed agent transcripts.":
+      "Pencarian teks penuh di transkrip agent yang terindeks.",
+    "Full session transcript": "Transkrip sesi lengkap",
+    "Conversation": "Percakapan",
+    "Compact": "Ringkas",
+    "Detailed": "Detail",
+    "Sort by used": "Urutkan berdasarkan pemakaian",
+    "Sort sessions by last updated": "Urutkan sesi berdasarkan pembaruan terakhir",
+    "Last updated": "Terakhir diperbarui",
+    "Toggle Agents History": "Buka/tutup Riwayat Agent",
+    "Toggle agents history": "Buka/tutup riwayat agent",
+    "Hide Agents Panel": "Sembunyikan Panel Agent",
+    "Hide agents panel": "Sembunyikan panel agent",
+    "Agent filter": "Filter agent",
+    "Add Quick Command": "Tambah Quick Command",
+    "Add quick command": "Tambah quick command",
+    "More quick commands": "Quick command lain",
+    "Save a quick command for this repo": "Simpan quick command untuk repo ini",
+    "Saved items appear in the tab bar menu for one-click run.":
+      "Item tersimpan muncul di menu tab bar dan bisa dijalankan sekali klik.",
+    "Append Enter \u2014 run immediately": "Tambahkan Enter \u2014 langsung jalankan",
+    "Submit immediately instead of only inserting text.":
+      "Kirim langsung, bukan hanya menyisipkan teks.",
+    "Multi-line prompts are fine \u2014 keep them focused.":
+      "Prompt beberapa baris tidak masalah \u2014 tetap fokus.",
+    "Start dev server": "Jalankan dev server",
+    "Ask the agent to investigate this workspace": "Minta agent memeriksa workspace ini",
+    "Custom CLI": "CLI Khusus",
+    "Opens a terminal tab running your command. Whitespace splits arguments; no shell is involved.":
+      "Membuka tab terminal yang menjalankan perintahmu. Spasi memisahkan argumen; tanpa shell.",
+    "Check for updates": "Periksa pembaruan",
+    "Update": "Perbarui",
+    "Update now": "Perbarui sekarang",
+    "Update now, or support Omnix on Tako so the updates keep coming.":
+      "Perbarui sekarang, atau dukung Omnix di Tako agar pembaruan terus datang.",
+    "A new Omnix is available": "Omnix baru tersedia",
+    "Dismiss update notice": "Tutup pemberitahuan pembaruan",
+    "Doctor": "Doctor",
+    "Build release": "Build release",
+    "Test": "Tes",
+    "Jalankan build": "Jalankan build",
+    "Kembalikan binary": "Kembalikan binary",
+    "Buat tugas": "Buat tugas",
+    "Brief untuk agent": "Brief untuk agent",
+    "Tugas membuat worktree dan brief; binary yang sedang berjalan tidak diganti.":
+      "Tugas membuat worktree dan brief; binary yang sedang berjalan tidak diganti.",
+    "Bersihkan": "Bersihkan",
+    "Bersihkan worktree dan brief lama": "Bersihkan worktree dan brief lama",
+    "Pasang": "Pasang",
+    "Cari": "Cari",
+    "Jalankan": "Jalankan",
+    "Tutup": "Tutup",
+    "Plugins start only when called. Nothing runs after an install until you run it.":
+      "Plugin hanya berjalan saat dipanggil. Setelah dipasang tidak ada yang berjalan sampai kamu memanggilnya.",
+    "Plugin panel": "Panel plugin",
+    "Plugin output": "Output plugin",
+    "Tutorial": "Tutorial",
+    "Omnix tutorial": "Tutorial Omnix",
+    "Double-click to rename workspace": "Klik dua kali untuk mengganti nama workspace",
+    "New agents permissions": "Izin agent baru",
+    "Search the public catalog": "Cari di katalog publik",
+    "catalog name, plugin folder, or .tar.gz": "nama katalog, folder plugin, atau .tar.gz",
+    "query, e.g. blank restore": "kata kunci, mis. blank restore",
+    "Search chats, terminals, workspaces, settings, and actions":
+      "Cari chat, terminal, workspace, pengaturan, dan aksi",
+    "Search chats, terminals, workspaces, settings, and actions...":
+      "Cari chat, terminal, workspace, pengaturan, dan aksi...",
+    "Jump to...": "Lompat ke...",
+    "Confirm": "Konfirmasi",
+    "Open": "Buka",
+    "Move": "Pindah",
+    "needs approval": "butuh persetujuan",
+    "failed": "gagal",
+    "stalled": "macet",
+    "queued": "antre",
+    "quota": "kuota habis",
+    "working": "bekerja",
+    "running": "berjalan",
+    "done": "selesai",
+    "idle": "diam",
+    "unread": "belum dibaca",
+    "finished": "selesai",
+    "needs input": "butuh masukan",
+    "This session has no agent or ID.": "Sesi ini tidak punya agent atau ID.",
+    "Enter a search query.": "Masukkan kata kunci.",
+    "Search failed": "Pencarian gagal",
+    "This project has no folder path.": "Proyek ini tidak punya lokasi folder."
+  };
+
+  function readLang() {
+    var stored = storeGet('omnix.lang');
+    if (stored === 'id' || stored === 'en') return stored;
+    try {
+      if (typeof navigator !== 'undefined' && /^id\b/i.test(navigator.language || '')) return 'id';
+    } catch (err) { /* no navigator */ }
+    return 'en';
+  }
+
+  function translation(text) {
+    var key = text.trim().replace(/\s+/g, ' ');
+    return Object.prototype.hasOwnProperty.call(I18N_ID, key) ? I18N_ID[key] : undefined;
+  }
+
+  function translateUi(text) {
+    return UI_LANG === 'id' ? (translation(text) || text) : text;
+  }
+
+  var staticLabels = [];
+
+  function collectStaticLabels(node) {
+    if (node.nodeType === 3) {
+      var text = node.nodeValue;
+      var label = translation(text);
+      if (label && label !== text.trim()) {
+        staticLabels.push([node, 'nodeValue', text,
+          text.replace(/\S[\s\S]*\S|\S/, label)]);
+      }
+      return;
+    }
+    if (node.nodeType !== 1 || node.matches('script,style,pre,code,iframe,svg,kbd')) return;
+    ['placeholder', 'aria-label', 'title', 'data-tip'].forEach(function (attr) {
+      var text = node.getAttribute(attr);
+      if (!text) return;
+      var label = translation(text);
+      if (label && label !== text) staticLabels.push([node, attr, text, label]);
+    });
+    for (var child = node.firstChild; child; child = child.nextSibling) collectStaticLabels(child);
+  }
+
+  function paintStaticLabels() {
+    if (document.documentElement) document.documentElement.lang = UI_LANG;
+    for (var i = 0; i < staticLabels.length; i++) {
+      var entry = staticLabels[i];
+      var node = entry[0], attr = entry[1];
+      var current = attr === 'nodeValue' ? node.nodeValue : node.getAttribute(attr);
+      var next = entry[UI_LANG === 'id' ? 3 : 2];
+      if (current === next || (current !== entry[2] && current !== entry[3])) continue;
+      if (attr === 'nodeValue') node.nodeValue = next;
+      else node.setAttribute(attr, next);
+    }
+  }
+
+  function syncLangControls() {
+    var ids = ['setup-lang', 'settings-lang'];
+    for (var i = 0; i < ids.length; i++) {
+      var node = $(ids[i]);
+      if (node) node.value = UI_LANG;
+    }
+  }
+
+  function setLang(next) {
+    var lang = next === 'id' ? 'id' : 'en';
+    if (lang === UI_LANG) { syncLangControls(); return; }
+    UI_LANG = lang;
+    storeSet('omnix.lang', lang);
+    paintStaticLabels();
+    syncLangControls();
+    renderTabStrip();
+    refreshBusyDots();
+    var setup = $('setup-modal');
+    if (setup && !setup.hidden) setupRender();
+    if (tabByKind('settings')) setSettingsSection(settingsSection, true);
+  }
+
+  /* ---------- notification sound and mode ---------- */
+  var NOTIFY_KEY = 'omnix.notifyMode';
+  var attentionMode = 'both';
+  var audioCtx = null;
+  var lastSoundAt = -Infinity;
+
+  function notifyMode() {
+    return attentionMode;
+  }
+
+  function syncNotifyControls() {
+    var mode = notifyMode();
+    var ids = ['setup-notify', 'settings-notify'];
+    for (var i = 0; i < ids.length; i++) {
+      var node = $(ids[i]);
+      if (node) node.value = mode;
+    }
+  }
+
+  function setNotifyMode(mode) {
+    if (mode !== 'both' && mode !== 'desktop' && mode !== 'off') mode = 'both';
+    attentionMode = mode;
+    storeSet(NOTIFY_KEY, mode);
+    syncNotifyControls();
+  }
+
+  function unlockAudio() {
+    if (notifyMode() !== 'both') return;
+    var ctx = attentionAudio();
+    if (ctx && ctx.state === 'suspended') ctx.resume().catch(function () {});
+  }
+
+  function attentionAudio() {
+    var Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    if (!audioCtx) audioCtx = new Ctx();
+    return audioCtx;
+  }
+
+  function playAttentionSound(force) {
+    if (!force && (notifyMode() !== 'both' || Date.now() - lastSoundAt < 1200)) return;
+    var ctx = attentionAudio();
+    if (!ctx) return;
+    if (ctx.state === 'running') chime(ctx);
+    else if (force) return ctx.resume().then(function () { chime(ctx); });
+  }
+
+  function chime(ctx) {
+    lastSoundAt = Date.now();
+    var at = ctx.currentTime;
+    [659.25, 880].forEach(function (frequency, i) {
+      var start = at + i * 0.13;
+      var osc = ctx.createOscillator();
+      var gain = ctx.createGain();
+      osc.frequency.setValueAtTime(frequency, start);
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(0.09, start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.12);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.onended = function () { osc.disconnect(); gain.disconnect(); };
+      osc.start(start);
+      osc.stop(start + 0.13);
+    });
+  }
+
+  function wirePreferences() {
+    var langs = ['setup-lang', 'settings-lang'];
+    for (var i = 0; i < langs.length; i++) {
+      (function (node) {
+        if (!node) return;
+        node.addEventListener('change', guard(function () {
+          setLang(node.value);
+        }));
+      })($(langs[i]));
+    }
+    var notifies = ['setup-notify', 'settings-notify'];
+    for (var j = 0; j < notifies.length; j++) {
+      (function (node) {
+        if (!node) return;
+        node.addEventListener('change', guard(function () {
+          setNotifyMode(node.value);
+        }));
+      })($(notifies[j]));
+    }
+    var test = $('settings-notify-test');
+    if (test) test.addEventListener('click', guard(function () {
+      return playAttentionSound(true);
+    }));
+    attentionMode = storeGet(NOTIFY_KEY);
+    if (attentionMode !== 'off' && attentionMode !== 'desktop') attentionMode = 'both';
+    document.addEventListener('pointerdown', guard(unlockAudio), true);
+    document.addEventListener('keyup', guard(unlockAudio), true);
+    syncLangControls();
+    syncNotifyControls();
+  }
+
   /* WebKitGTK draws native `title` tooltips in a separate X window. That
      window can sit over the control under the pointer and eat the next click,
      which made collapse and tab close flaky. Keep the hint text, but collect
@@ -983,8 +1513,9 @@
   /* Busy and "needs you" apply at once; busy -> idle must hold 1.5 s, as in
      Orca, so a spinner frame gap is not a finished turn. */
   function applyTitleStatus(tab, raw) {
+    if (!tab || tab.closed || tab.exited) return;
     tab.rawTitle = String(raw || '');
-    if (!tab || tab.hooked || tab.readOnly || tab.exited || tab.closed) return;
+    if (tab.hooked || tab.readOnly || tab.oscState) return;
     var state = classifyTitle(raw);
     if (!state) return;
     tab.titleDriven = true;
@@ -1011,7 +1542,8 @@
     }
     tab.titleIdleTimer = setTimeout(function () {
       tab.titleIdleTimer = 0;
-      if (tab.closed || tab.exited || classifyTitle(tab.rawTitle) !== 'idle') return;
+      if (tab.closed || tab.exited || tab.hooked || tab.oscState ||
+          classifyTitle(tab.rawTitle) !== 'idle') return;
       setTabStatus(tab, tab.turnSeen ? 'done' : 'idle');
       tab.turnSeen = false;
     }, 1500);
@@ -1084,6 +1616,7 @@
         clearTimeout(tab.settleTimer);
         tab.settleTimer = 0;
       }
+      clearTimeout(tab.openCodeTimer);
       tab.handoffSend = null;
       tab.onHandoffSent = null;
       var group = tab.group;
@@ -1519,8 +2052,7 @@
           : opts.cwd ? normScope(projectForPath(opts.cwd))
             : normScope(activeScope),
       lastOutput: 0,
-      /* Orca: a plain shell has no agent state; only an agent starts busy. */
-      status: opts.agent ? 'working' : 'idle',
+      status: opts.agent && (!isOpenCode(opts.agent) || opts.prompt) ? 'working' : 'idle',
       oscState: '',
       readOnly: !!opts.readOnly,
       statusNode: null,
@@ -1717,7 +2249,6 @@
     if (opts.attach) {
       tab.spawned = true;
       pushResize(tab);
-      publishPane(tab);
       renderWorkers();
       focusTerm(tab);
       noteCheckout(tab.cwd);
@@ -2025,7 +2556,6 @@
     if (!box) return;
     box.textContent = '';
     setupAgents = [];
-    var ready = 0;
     for (var i = 0; i < agentsInfo.length; i++) {
       var agent = agentsInfo[i];
       if (agent.profile || agent.plugin) continue;
@@ -2040,7 +2570,7 @@
       var text = el('span', 'setup-agent-text');
       text.appendChild(el('span', 'setup-agent-name', agentLabel(agent.name)));
       text.appendChild(el('span', 'setup-agent-bin mono',
-        agent.available === false ? 'not installed' : (agent.bin || agent.name)));
+        agent.available === false ? translateUi('not installed') : (agent.bin || agent.name)));
       row.appendChild(input);
       row.appendChild(text);
       box.appendChild(row);
@@ -2049,18 +2579,24 @@
         enabled: agent.enabled !== false,
         box: input
       });
-      if (agent.available !== false) ready += 1;
     }
+  }
+
+  function setupRenderAgentNote() {
+    var ready = setupAgents.filter(function (entry) { return !entry.box.disabled; }).length;
     var note = $('setup-agents-note');
     if (note) {
       note.textContent = ready
-        ? ready + (ready === 1 ? ' agent is' : ' agents are') +
-          ' ready on this machine. You can change this later in Settings.'
-        : 'No agent CLI was found yet. Omnix still works as a terminal and browser; install a CLI later.';
+        ? (UI_LANG === 'id'
+          ? ready + ' agen siap digunakan. Daftar ini bisa diubah di Pengaturan.'
+          : ready + (ready === 1 ? ' agent is' : ' agents are') +
+            ' ready on this machine. You can change this later in Settings.')
+        : translateUi('No agent CLI was found yet. Omnix still works as a terminal and browser; install a CLI later.');
     }
   }
 
   function setupRender() {
+    setupRenderAgentNote();
     for (var i = 0; i < 4; i++) {
       var step = $('setup-step-' + i);
       if (step) step.hidden = i !== setupStep;
@@ -2075,9 +2611,11 @@
     var skip = $('setup-skip');
     if (skip) skip.hidden = setupStep === 3;
     var next = $('setup-next');
-    if (next) next.textContent = setupStep === 3 ? 'Start Omnix' : 'Continue';
+    if (next) next.textContent = translateUi(setupStep === 3 ? 'Start Omnix' : 'Continue');
     var note = $('setup-step-note');
-    if (note) note.textContent = 'Step ' + (setupStep + 1) + ' of 4';
+    if (note) note.textContent = UI_LANG === 'id'
+      ? 'Langkah ' + (setupStep + 1) + ' dari 4'
+      : 'Step ' + (setupStep + 1) + ' of 4';
   }
 
   function setupOpen(state, force) {
@@ -2178,7 +2716,7 @@
         setupInfo = (res && res.setup) || setupInfo;
         hideModal($('setup-modal'));
         setLast('Setup complete');
-        toast('ok', 'Omnix is ready');
+        toast('ok', translateUi('Omnix is ready'));
         return refreshProjects().then(function () {
           if (picked) openProject(picked);
         });
@@ -2268,8 +2806,14 @@
     return tab;
   }
 
-  function setSettingsSection(section) {
+  function setSettingsSection(section, labelsOnly) {
     var meta = {
+      general: {
+        title: 'General',
+        crumb: 'General',
+        hint: 'Choose your language and agent notifications.',
+        search: 'Search settings'
+      },
       agents: {
         title: 'Agents',
         crumb: 'Agents',
@@ -2309,6 +2853,7 @@
       navs[i].setAttribute('aria-current', on ? 'page' : 'false');
     }
     var paneIds = {
+      general: 'settings-general',
       agents: 'settings-agents',
       plugins: 'settings-plugins',
       dev: 'settings-dev',
@@ -2320,25 +2865,28 @@
       if (pane) pane.hidden = key !== section;
     }
     var crumb = $('settings-crumb');
-    if (crumb) crumb.textContent = 'Settings / ' + meta[section].crumb;
+    if (crumb) crumb.textContent = translateUi('Settings') + ' / ' + translateUi(meta[section].crumb);
     var title = $('settings-title');
-    if (title) title.textContent = meta[section].title;
+    if (title) title.textContent = translateUi(meta[section].title);
     var hint = $('agent-settings-meta');
-    if (hint) hint.textContent = meta[section].hint;
+    if (hint) hint.textContent = translateUi(meta[section].hint);
     var refresh = $('agent-settings-refresh');
     if (refresh) {
-      refresh.textContent = meta[section].refresh;
-      refresh.title = 'Reload ' + meta[section].title;
+      refresh.hidden = section === 'general';
+      refresh.textContent = translateUi('Refresh');
+      refresh.title = translateUi('Reload') + ' ' + translateUi(meta[section].title);
     }
     var search = $('settings-search');
     if (search) {
-      search.value = '';
-      search.placeholder = meta[section].search;
+      if (search.parentNode) search.parentNode.hidden = section === 'general';
+      if (!labelsOnly) search.value = '';
+      search.placeholder = translateUi(meta[section].search);
     }
-    loadSettingsSection();
+    if (!labelsOnly) loadSettingsSection();
   }
 
   function loadSettingsSection() {
+    if (settingsSection === 'general') return;
     if (settingsSection === 'plugins') return loadPlugins();
     if (settingsSection === 'dev') return loadDev();
     if (settingsSection === 'about') return renderAboutSettings();
@@ -2348,7 +2896,7 @@
   function settingsSearchChanged() {
     if (settingsSection === 'plugins') renderPlugins(pluginsData);
     else if (settingsSection === 'dev') renderDev(devData);
-    else if (settingsSection === 'about') return;
+    else if (settingsSection === 'about' || settingsSection === 'general') return;
     else renderAgentSettings(agentSettingsData);
   }
 
@@ -4950,7 +5498,9 @@
   function teamRoleId(member) {
     if (member && member.roleCustom) return 'custom';
     var text = String((member && member.role) || '').trim().toLowerCase();
-    if (text === 'orchestrator' || text === 'coordinator') return 'planner';
+    if (text === 'orchestrator' || text === 'coordinator') {
+      return teamDraft.orchestrator === teamMemberKey(member) ? 'planner' : 'implementer';
+    }
     if (teamRolePreset(text)) return text;
     if (text) return 'custom';
     return teamDraft.orchestrator === teamMemberKey(member) ? 'planner' : 'implementer';
@@ -5290,12 +5840,13 @@
     if (!wrap) return;
     wrap.innerHTML = '';
     closeTeamMenu();
+    var orchestratorBrief = translateUi('Choose the member who assigns work and reads results.');
     var choices = teamAgentChoices();
     /* Orca-style roster: one compact row per member, column titles once. */
     var cols = el('div', 'team-members-head');
     cols.setAttribute('aria-hidden', 'true');
-    ['', 'Agent', 'Model', 'Role', 'Lead', ''].forEach(function (text) {
-      cols.appendChild(el('span', null, text));
+    ['', 'Agent', 'Model', 'Role', 'Orchestrator', ''].forEach(function (text) {
+      cols.appendChild(el('span', null, translateUi(text)));
     });
     wrap.appendChild(cols);
     teamDraft.members.forEach(function (member, index) {
@@ -5314,7 +5865,6 @@
         teamDraft.members.splice(index, 1);
         ensureTeamOrchestrator();
         renderTeamMembers();
-        renderTeamOrchestrator();
       }));
 
       var agentField = teamPickerField('Agent', 'agent', function () {
@@ -5334,9 +5884,8 @@
             /* Do not carry a model the new CLI does not know. */
             if (member.model && allowed.indexOf(member.model) < 0) member.model = '';
             member.customModel = false;
-            ensureTeamOrchestrator();
+            if (isLead) teamDraft.orchestrator = teamMemberKey(member);
             renderTeamMembers();
-            renderTeamOrchestrator();
           }
           var again = wrap.querySelectorAll('.team-pick-agent .team-picker')[index];
           if (again) again.focus();
@@ -5370,9 +5919,8 @@
           }
           member.customModel = false;
           member.model = value;
-          ensureTeamOrchestrator();
+          if (isLead) teamDraft.orchestrator = teamMemberKey(member);
           renderTeamMembers();
-          renderTeamOrchestrator();
           var again = wrap.querySelectorAll('.team-pick-model .team-picker')[index];
           if (again) again.focus();
         });
@@ -5394,8 +5942,7 @@
           member.model = modelInput.value;
           member.customModel = true;
           modelField.value.textContent = teamModelLabel(member.model);
-          ensureTeamOrchestrator();
-          renderTeamOrchestrator();
+          if (isLead) teamDraft.orchestrator = teamMemberKey(member);
         }));
         extra.appendChild(modelInput);
       }
@@ -5405,16 +5952,22 @@
         var items = TEAM_ROLES.map(function (preset) {
           return {
             value: preset.id,
-            label: preset.label,
-            brief: preset.brief,
-            selected: roleId === preset.id
+            label: translateUi(preset.label),
+            brief: translateUi(preset.brief),
+            selected: !isLead && roleId === preset.id
           };
+        });
+        items.unshift({
+          value: '__orchestrator__',
+          label: translateUi('Orchestrator'),
+          brief: orchestratorBrief,
+          selected: isLead
         });
         items.push({
           value: '__custom__',
-          label: 'Custom role',
-          brief: 'Describe the role; the text is added to the member prompt.',
-          selected: roleId === 'custom'
+          label: translateUi('Custom role'),
+          brief: translateUi('Describe the role; the text is added to the member prompt.'),
+          selected: !isLead && roleId === 'custom'
         });
         openTeamMenu(roleField.btn, items, function (value) {
           if (value === '__custom__') {
@@ -5425,29 +5978,39 @@
             if (input) input.focus();
             return;
           }
-          member.roleCustom = false;
-          member.role = value;
+          if (value === '__orchestrator__') {
+            teamDraft.orchestrator = teamMemberKey(member);
+          } else {
+            member.roleCustom = false;
+            member.role = value;
+          }
           renderTeamMembers();
           var again = wrap.querySelectorAll('.team-pick-role .team-picker')[index];
           if (again) again.focus();
         });
       });
       var rolePreset = roleId === 'custom' ? null : (teamRolePreset(roleId) || TEAM_ROLES[0]);
-      roleField.value.textContent = rolePreset ? rolePreset.label : (member.role || 'Custom');
+      function paintRole() {
+        var specialty = rolePreset ? translateUi(rolePreset.label) : (member.role || translateUi('Custom role'));
+        roleField.value.textContent = isLead
+          ? translateUi('Orchestrator') + (roleId === 'planner' ? '' : ' \u00b7 ' + specialty)
+          : specialty;
+      }
+      paintRole();
       fields.appendChild(roleField.field);
 
       /* The lead is the orchestrator: picked on its own row, one at a time. */
       var lead = el('button', 'team-lead' + (isLead ? ' is-on' : ''));
       lead.type = 'button';
-      lead.setAttribute('role', 'radio');
-      lead.setAttribute('aria-checked', isLead ? 'true' : 'false');
-      lead.setAttribute('aria-label', 'Make member ' + (index + 1) + ' the orchestrator');
+      lead.setAttribute('aria-pressed', isLead ? 'true' : 'false');
+      lead.setAttribute('aria-label', translateUi('Orchestrator') + ': ' + agentDisplay(member.agent) + ' #' + (index + 1));
+      lead.title = orchestratorBrief;
       lead.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z"/></svg>';
-      lead.appendChild(el('span', null, isLead ? 'Lead' : ''));
       lead.addEventListener('click', guard(function () {
         teamDraft.orchestrator = teamMemberKey(member);
         renderTeamMembers();
-        renderTeamOrchestrator();
+        var again = wrap.querySelectorAll('.team-lead')[index];
+        if (again) again.focus();
       }));
       fields.appendChild(lead);
       fields.appendChild(remove);
@@ -5462,14 +6025,15 @@
         customInput.addEventListener('input', guard(function () {
           member.role = customInput.value;
           member.roleCustom = true;
-          roleField.value.textContent = member.role || 'Custom';
+          paintRole();
         }));
         extra.appendChild(customInput);
       }
       if (extra.firstChild || (extra.children && extra.children.length)) card.appendChild(extra);
       var briefText = isLead
-        ? 'Orchestrator \u00b7 splits the task, sends work to each member, reads their results.'
-        : (rolePreset ? rolePreset.brief : 'This text is added to the member\u2019s prompt.');
+        ? translateUi('Orchestrator coordinates the team.') +
+          (roleId !== 'planner' && rolePreset ? ' ' + translateUi(rolePreset.brief) : '')
+        : translateUi(rolePreset ? rolePreset.brief : 'This text is added to the member\u2019s prompt.');
       var brief = el('p', 'team-role-brief', briefText);
       brief.title = briefText;
       card.appendChild(brief);
@@ -5478,26 +6042,6 @@
     });
   }
 
-  function renderTeamOrchestrator() {
-    var wrap = $('team-orchestrator');
-    if (!wrap) return;
-    wrap.innerHTML = '';
-    teamDraft.members.forEach(function (member, index) {
-      var key = teamMemberKey(member);
-      var on = key === teamDraft.orchestrator;
-      var btn = el('button', 'team-orch-btn' + (on ? ' is-on' : ''));
-      btn.type = 'button';
-      btn.setAttribute('role', 'radio');
-      btn.setAttribute('aria-checked', on ? 'true' : 'false');
-      btn.appendChild(iconNode(member.agent));
-      btn.appendChild(el('span', null, '#' + (index + 1) + ' ' + agentDisplay(member.agent)));
-      btn.addEventListener('click', guard(function () {
-        teamDraft.orchestrator = key;
-        renderTeamOrchestrator();
-      }));
-      wrap.appendChild(btn);
-    });
-  }
 
   function updateTeamStart() {
     var start = $('team-start');
@@ -5520,9 +6064,9 @@
     }
     var hint = $('team-mode-hint');
     if (hint) {
-      hint.textContent = teamDraft.mode === 'auto'
+      hint.textContent = translateUi(teamDraft.mode === 'auto'
         ? 'Start team opens the lead and one pane per member, each in its own worktree.'
-        : 'Only these agents may take handoffs in this project. You start them yourself.';
+        : 'Only these agents may take handoffs in this project. You start them yourself.');
     }
   }
 
@@ -5535,7 +6079,6 @@
     var onQuota = $('team-on-quota');
     if (onQuota) onQuota.value = teamDraft.on_quota || 'orchestrator';
     renderTeamMembers();
-    renderTeamOrchestrator();
     updateTeamStart();
   }
 
@@ -5827,14 +6370,11 @@
   }
 
   function statusLabel(status, count) {
-    if (status === 'approval') return 'needs approval';
-    if (status === 'failed') return 'failed';
-    if (status === 'stalled') return 'stalled';
-    if (status === 'queued') return 'queued';
-    if (status === 'quota') return 'quota';
-    if (status === 'working') return count > 1 ? count + ' working' : 'working';
-    if (status === 'done') return 'done';
-    return count > 1 ? count + ' running' : 'running';
+    if (status === 'working' || status === 'idle') {
+      var label = translateUi(status === 'working' ? 'working' : 'running');
+      return count > 1 ? count + ' ' + label : label;
+    }
+    return translateUi(status === 'approval' ? 'needs approval' : status);
   }
 
   function aggregateStatus(list) {
@@ -5935,14 +6475,18 @@
 
   function scheduleAttentionNotify(tab, state) {
     setTimeout(function () {
-      if (tab.closed || tab.status !== state) return;
-      if (windowFocused() && (tab.scope || '') === (activeScope || '')) return;
+      if (tab.closed || tab.status !== state || notifyMode() === 'off') return;
+      var focused = windowFocused();
+      if (!(focused && paneOnScreen(tab))) {
+        try { playAttentionSound(false); } catch (err) { /* Audio must not block the desktop alert. */ }
+      }
+      if (focused && (tab.scope || '') === (activeScope || '')) return;
       var scopeKey = tab.scope || '';
       var at = Date.now();
       if (lastNotifyAt[scopeKey] && at - lastNotifyAt[scopeKey] < NOTIFY_COOLDOWN_MS) return;
       lastNotifyAt[scopeKey] = at;
-      var verb = state === 'approval' ? 'needs input'
-        : state === 'done' ? 'finished' : 'failed';
+      var verb = translateUi(state === 'approval' ? 'needs input'
+        : state === 'done' ? 'finished' : state === 'quota' ? 'quota exhausted' : 'failed');
       var who = tab.agent ? agentLabel(tab.agent)
         : /claude/i.test(tab.rawTitle || '') ? 'Claude Code' : 'Agent';
       var place = baseName(tab.scope || tab.cwd || appRoot) || 'Omnix';
@@ -6056,12 +6600,52 @@
     }
   }
 
+  function isOpenCode(agent) {
+    return /^opencode2?(?::|$)/.test(agent || '');
+  }
+
+  /* Read the parsed composer footer. An idle OpenCode repaint can carry
+     scrollback, color changes, or just a fragment of the status line. */
+  function sampleOpenCodeStatus(tab) {
+    if (tab.openCodeTimer || tab.hooked || tab.readOnly) return;
+    tab.openCodeTimer = setTimeout(function () {
+      tab.openCodeTimer = 0;
+      if (tab.closed || tab.exited || tab.hooked ||
+          (tab.oscState && tab.oscState !== 'working')) return;
+      var buf = tab.term.buffer && tab.term.buffer.active;
+      if (!buf) return;
+      var end = buf.baseY + tab.term.rows - 1;
+      for (var i = end; i >= Math.max(buf.baseY, end - 2); i--) {
+        var line = buf.getLine(i);
+        if (!line) continue;
+        var footer = line.translateToString(true);
+        if (/\ballow once\b.*\breject\b/i.test(footer)) {
+          setTabStatus(tab, 'approval');
+          return;
+        }
+        if (!/\bctrl\+p\s+commands\b/i.test(footer)) continue;
+        var busy = /\besc\s+interrupt\b/i.test(footer);
+        var wasBusy = tab.openCodeState === 'working';
+        tab.openCodeState = busy ? 'working' : 'idle';
+        if (tab.status === 'quota') return;
+        clearTimeout(tab.settleTimer);
+        tab.settleTimer = 0;
+        if (busy) setTabStatus(tab, 'working');
+        else if (tab.status !== 'done') {
+          setTabStatus(tab, wasBusy ? 'done' : 'idle');
+        }
+        return;
+      }
+    }, 150);
+  }
+
   function noteInput(tab) {
-    if (!tab || tab.kind !== 'terminal') return;
-    if (!tab.agent && !tab.titleDriven) return;
+    if (!tab || tab.kind !== 'terminal' || tab.hooked) return;
+    tab.tailText = '';
+    if ((tab.titleDriven || tab.openCodeState) && !tab.oscState && tab.status !== 'quota') return;
+    if (!tab.agent) return;
     tab.turnSeen = true;
     tab.oscState = '';
-    tab.tailText = '';
     if (tab.settleTimer) {
       clearTimeout(tab.settleTimer);
       tab.settleTimer = 0;
@@ -6073,9 +6657,9 @@
     if (!tab) return;
     tab.lastOutput = Date.now();
     if (text) tab.tailText = ((tab.tailText || '') + stripAnsi(text)).slice(-4000);
-    /* Hooks (Claude) are the truth: no guessing from repaints at all. A plain
-       shell has no agent state (Orca), unless its title shows an agent. */
-    if (tab.hooked) return;
+    /* Real status wins over incidental terminal output. */
+    if (tab.hooked || (tab.oscState && tab.oscState !== 'working')) return;
+    if (tab.openCodeState) return;
     if (!tab.agent && !tab.titleDriven) return;
     if (tab.titleDriven) {
       if (text && tab.status !== 'approval' && looksLikeApproval(tab.tailText)) {
@@ -6094,19 +6678,13 @@
         setTabStatus(tab, 'approval');
         return;
       }
-      /* The harness OSC is authoritative: a finished turn keeps its mark even
-         while the TUI repaints a spinner or status line. */
-      if (tab.oscState === 'done' || tab.oscState === 'stalled' ||
-          tab.oscState === 'idle' || tab.oscState === 'queued') return;
-      if (tab.status !== 'approval') setTabStatus(tab, 'working');
+      if (!isOpenCode(tab.agent) && tab.status !== 'approval') setTabStatus(tab, 'working');
     }
-    if (tab.status === 'approval') return;
-    if (tab.oscState === 'done' || tab.oscState === 'stalled' ||
-        tab.oscState === 'idle' || tab.oscState === 'queued') return;
-    if (tab.settleTimer) clearTimeout(tab.settleTimer);
+    if (tab.status !== 'working') return;
+    clearTimeout(tab.settleTimer);
     tab.settleTimer = setTimeout(function () {
       tab.settleTimer = 0;
-      if (tab.closed || tab.exited) return;
+      if (tab.closed || tab.exited || tab.hooked || tab.openCodeState) return;
       if (tab.status === 'working') setTabStatus(tab, 'done');
     }, 5000);
   }
@@ -6192,7 +6770,7 @@
     var rows = savedProjects.slice();
     if (!rows.length) {
       box.textContent = '';
-      box.appendChild(el('div', 'side-empty', 'No projects yet. Add the folders you work in.'));
+      box.appendChild(el('div', 'side-empty', translateUi('No projects yet. Add the folders you work in.')));
       return;
     }
     box.textContent = '';
@@ -6722,7 +7300,7 @@
         deep.addEventListener('click', guard(function () { return searchMessages(hist.query); }));
         list.appendChild(deep);
       } else {
-        list.appendChild(el('div', 'empty', 'No sessions indexed yet. Press Rescan.'));
+        list.appendChild(el('div', 'empty', translateUi('No sessions indexed yet. Press Rescan.')));
       }
       syncHistoryCollapseAll(false, false);
       return;
@@ -9338,6 +9916,10 @@
     if (!tab || tab.kind !== 'terminal' || tab.closed) return;
     tab.oscState = payload.status || '';
     if (payload.hooked) tab.hooked = true;
+    if (tab.settleTimer) {
+      clearTimeout(tab.settleTimer);
+      tab.settleTimer = 0;
+    }
     if (tab.status === payload.status) return;
     var old = tab.status || '';
     tab.status = payload.status || 'idle';
@@ -9376,7 +9958,11 @@
       setTimeout(send, 400);
     }
     if (!tab.term) return;
-    tab.term.write(bytes);
+    if (isOpenCode(tab.agent)) {
+      tab.term.write(bytes, function () { sampleOpenCodeStatus(tab); });
+    } else {
+      tab.term.write(bytes);
+    }
   };
 
   EVENTS.ptyExit = function (payload) {
@@ -9417,8 +10003,9 @@
       readOnly: !!payload.readOnly
     });
     if (!tab) return;
-    tab.status = payload.status || 'working';
-    tab.oscState = payload.status || '';
+    tab.status = payload.status || 'idle';
+    tab.hooked = !!payload.hooked;
+    /* paneOpen is a registry snapshot, not an OSC status frame. */
     paintTabStatus(tab);
     /* The host already owns this pane's registry entry; publishing it back
        would turn a spawn-time "working" into a started turn. */
@@ -10245,6 +10832,10 @@
   }
 
   function boot() {
+    UI_LANG = readLang();
+    if (document.body) collectStaticLabels(document.body);
+    paintStaticLabels();
+    wirePreferences();
     wire();
     renderTabs();
     var histCollapsed = storeGet('omnix.histCollapsed');

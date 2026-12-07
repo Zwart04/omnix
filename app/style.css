@@ -1854,6 +1854,20 @@ button.tag:hover {
   gap: 8px;
 }
 
+.set-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.set-group:last-child { border-bottom: 0; }
+.set-group .set-field-label { margin: 0; }
+.set-group .input,
+.set-group .select { max-width: 320px; }
+.set-group .hint { margin: 0; }
+.set-group .btn { align-self: flex-start; }
+
 .set-state {
   margin-left: auto;
   flex: none;
@@ -2794,12 +2808,13 @@ button.tag:hover {
   background: var(--surface);
   scrollbar-width: thin;
 }
+.team-lead-hint { margin: 0 0 var(--s3); }
 
 /* One grid for the column titles and every row, so they line up. */
 .team-members-head,
 .team-member-fields {
   display: grid;
-  grid-template-columns: 18px minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 0.95fr) 58px 24px;
+  grid-template-columns: 18px minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 0.95fr) 84px 24px;
   align-items: center;
   gap: 6px;
 }
@@ -4879,6 +4894,22 @@ html[data-platform="macos"] #resize-edges { display: none; }
 
 .setup-foot { margin-top: var(--s4); }
 .setup-foot .modal-actions { margin-left: auto; }
+
+.setup-prefs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--s3);
+  margin-top: var(--s4);
+}
+.setup-pref {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.setup-pref .set-field-label { margin: 0; }
+.setup-pref .input,
+.setup-pref .select { width: 100%; }
+.setup-pref-note { margin-top: var(--s2); }
 
 .support-card {
   position: relative;
