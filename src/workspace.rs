@@ -110,7 +110,11 @@ pub fn track(
         resume_command,
         saved_at: now(),
     };
-    ws.sessions.retain(|s| s.pane_key != pane_key);
+    // A pane key names a process, not a conversation; it can change when
+    // resuming or be reused by a different session after restarting Omnix.
+    ws.sessions.retain(|s| {
+        s.agent != record.agent || s.session_id != record.session_id || s.cwd != record.cwd
+    });
     ws.sessions.push(record.clone());
     save(root, &state)?;
     Ok(record)
@@ -193,6 +197,22 @@ mod tests {
 
         let raw = fs::read_to_string(dir.join(".omnix/workspaces.json")).unwrap();
         assert!(raw.contains("sess-9"));
+    }
+
+    #[test]
+    fn resume_records_follow_the_conversation_not_the_pane() {
+        let dir = temp_dir();
+        let ws = dir.join("repo");
+        fs::create_dir_all(&ws).unwrap();
+        track(&dir, &ws, "opencode", "ses_one", &ws, "tab:1").unwrap();
+        track(&dir, &ws, "opencode", "ses_two", &ws, "tab:1").unwrap();
+        track(&dir, &ws, "opencode", "ses_one", &ws, "resume:3").unwrap();
+        let state = list(&dir).unwrap();
+        let sessions = &state[0].sessions;
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0].session_id, "ses_two");
+        assert_eq!(sessions[1].session_id, "ses_one");
+        assert_eq!(sessions[1].pane_key, "resume:3");
     }
 
     #[test]

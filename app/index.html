@@ -292,7 +292,18 @@
                     <p class="hint">Omnix tells you when an agent finishes a turn or
                       waits for your approval. Sound plays only when that pane is not
                       already in front of you.</p>
-                    <button class="btn sm" type="button" id="settings-notify-test">Test sound</button>
+                    <div class="sound-pref">
+                      <label class="set-field-label" for="settings-sound">Notification tone</label>
+                      <div class="sound-pref-controls">
+                        <select class="input select" id="settings-sound">
+                          <option value="soft">Soft chime</option>
+                          <option value="clear">Clear ping</option>
+                          <option value="bell">Bell</option>
+                        </select>
+                        <button class="btn" type="button" id="settings-notify-test">Test sound</button>
+                      </div>
+                      <p class="hint sound-preview-status" id="settings-sound-status" role="status" hidden></p>
+                    </div>
                   </div>
                 </div>
 
@@ -852,7 +863,10 @@
   <div id="team-modal" class="modal" hidden>
     <div class="modal-box team-box" role="dialog" aria-modal="true" aria-labelledby="team-title">
       <header class="modal-head">
-        <h2 id="team-title">Project Team</h2>
+        <div class="team-heading">
+          <h2 id="team-title">Project Team</h2>
+          <div class="team-project mono" id="team-project"></div>
+        </div>
         <button class="icon-btn" type="button" id="team-close" aria-label="Close">
           <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"
                stroke-linecap="round" aria-hidden="true">
@@ -860,8 +874,6 @@
           </svg>
         </button>
       </header>
-      <div class="team-project mono" id="team-project"></div>
-
       <div class="team-top">
         <div class="team-mode" role="radiogroup" aria-label="Team mode">
           <label class="team-radio">
@@ -876,14 +888,16 @@
         <p class="team-mode-hint" id="team-mode-hint"></p>
       </div>
 
-      <p class="hint team-lead-hint" id="team-lead-hint">The star in the Orchestrator
-        column marks the team lead. The lead splits the task, sends work to each
-        member, and reads their results.</p>
-
+      <div class="team-roster-head">
+        <div>
+          <h3>Members</h3>
+          <p class="hint" id="team-lead-hint">Select a star or choose Orchestrator from a member's role menu.</p>
+        </div>
+        <button class="btn team-add" type="button" id="team-add-member">
+          <span aria-hidden="true">+</span> Add member
+        </button>
+      </div>
       <div class="team-members" id="team-members" role="list" aria-label="Team members"></div>
-      <button class="team-add" type="button" id="team-add-member">
-        <span aria-hidden="true">+</span> Add member
-      </button>
 
       <div class="team-field">
         <label class="field-label" for="team-on-quota">When a member runs out of quota</label>
@@ -898,16 +912,18 @@
         </div>
       </div>
 
-      <label class="field-label" for="team-task">Task</label>
-      <textarea class="input team-task" id="team-task" rows="3"
-                placeholder="What should the team build or fix?"></textarea>
+      <div class="team-field" id="team-task-field" hidden>
+        <label class="field-label" for="team-task">Task</label>
+        <textarea class="input team-task" id="team-task" rows="3"
+                  placeholder="What should the team build or fix?"></textarea>
+      </div>
 
       <div class="modal-foot">
         <span class="modal-note" id="team-error"></span>
         <div class="modal-actions">
           <button class="btn" type="button" id="team-cancel">Cancel</button>
           <button class="btn" type="button" id="team-save">Save</button>
-          <button class="btn primary" type="button" id="team-start">Start team</button>
+          <button class="btn primary" type="button" id="team-start" hidden>Start team</button>
         </div>
       </div>
     </div>
@@ -1175,6 +1191,18 @@
               <option value="off">Off</option>
             </select>
           </label>
+        </div>
+        <div class="sound-pref">
+          <label class="set-field-label" for="setup-sound">Notification tone</label>
+          <div class="sound-pref-controls">
+            <select class="input select" id="setup-sound">
+              <option value="soft">Soft chime</option>
+              <option value="clear">Clear ping</option>
+              <option value="bell">Bell</option>
+            </select>
+            <button class="btn" type="button" id="setup-notify-test">Test sound</button>
+          </div>
+          <p class="hint sound-preview-status" id="setup-sound-status" role="status" hidden></p>
         </div>
         <p class="hint setup-pref-note">You can change these later in Settings.</p>
       </section>

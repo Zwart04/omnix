@@ -120,6 +120,7 @@ const byId = new Map();
   'team-modal', 'team-close', 'team-cancel', 'team-save', 'team-start', 'team-add-member',
   'team-members', 'team-on-quota', 'team-fallback-btn',
   'team-project', 'team-task', 'team-error',
+  'team-task-field',
   'workers', 'workers-list', 'workers-refresh', 'gc-preview',
   'agent-send-modal', 'agent-send-title', 'agent-send-target', 'agent-send-text',
   'agent-send-note', 'agent-send-close', 'agent-send-cancel', 'agent-send-ok',
@@ -128,6 +129,7 @@ const byId = new Map();
   'agent-settings-path', 'agent-default-perms', 'settings-back', 'settings-search',
   'settings-agents', 'settings-plugins', 'settings-dev', 'settings-about',
   'settings-general', 'settings-title', 'settings-lang', 'settings-notify', 'settings-notify-test',
+  'settings-sound', 'settings-sound-status',
   'about-version', 'about-setup-state', 'about-support', 'about-repo', 'about-setup',
   'setup-modal', 'setup-step-0', 'setup-step-1', 'setup-step-2', 'setup-step-3',
   'setup-dot-0', 'setup-dot-1', 'setup-dot-2', 'setup-dot-3',
@@ -135,6 +137,7 @@ const byId = new Map();
   'setup-agents-note', 'setup-support', 'setup-step-note',
   'setup-skip', 'setup-back', 'setup-next',
   'setup-lang', 'setup-notify',
+  'setup-sound', 'setup-sound-status', 'setup-notify-test',
   'plugin-install-source', 'plugin-install-btn', 'plugin-search', 'plugin-search-btn',
   'plugin-doctor-btn', 'plugin-catalog-note', 'plugin-list', 'plugin-catalog',
   'plugin-panel-modal', 'plugin-panel-title', 'plugin-panel-note', 'plugin-panel-frame',
@@ -189,22 +192,28 @@ const docHandlers = {};
 const storage = new Map();
 storage.set('omnix.sideW', '310');
 storage.set('omnix.histW', '340');
-let chimeNotes = 0;
-const audioParam = { setValueAtTime() {}, exponentialRampToValueAtTime() {} };
+storage.set('omnix.notifySound', 'bell');
+let previewFailure = '';
+function soundRequests() { return posted.filter((r) => r.cmd === 'playNotificationSound'); }
 
 global.window = {
-  AudioContext: class {
-    state = 'running';
-    currentTime = 0;
-    createOscillator() { return { frequency: audioParam, connect() {}, start() { chimeNotes++; }, stop() {} }; }
-    createGain() { return { gain: audioParam, connect() {} }; }
-  },
   localStorage: {
     getItem(key) { return storage.has(key) ? storage.get(key) : null; },
     setItem(key, value) { storage.set(key, String(value)); },
     removeItem(key) { storage.delete(key); }
   },
-  ipc: { postMessage(raw) { posted.push(JSON.parse(raw)); } },
+  ipc: {
+    postMessage(raw) {
+      const req = JSON.parse(raw);
+      posted.push(req);
+      if (req.cmd === 'playNotificationSound') {
+        const err = previewFailure;
+        setImmediate(() => window.__omnix.reply(req.id, !err, JSON.stringify(err
+          ? { message: err }
+          : { ok: true })));
+      }
+    }
+  },
   atob(value) { return Buffer.from(value, 'base64').toString('binary'); },
   TextDecoder: class FakeDecoder {
     decode(bytes) { return Buffer.from(bytes).toString('utf8'); }
@@ -411,15 +420,15 @@ require('./app.js');
   assert.strictEqual(byClass('workspace-list', 'proj-kids')[0].hidden, false, 'twisty expands');
   assert.strictEqual(byClass('workspace-list', 'proj-branch')[0].textContent, 'main',
     'expanded project shows its branch');
+  const savedSection = byClass('workspace-list', 'saved-sessions-toggle')[0];
+  assert.strictEqual(savedSection.attrs['aria-expanded'], 'false', 'saved sessions start collapsed');
+  assert.strictEqual(byClass('workspace-list', 'sess-row').length, 0, 'no saved row looks like an active pane');
+  savedSection.handlers.click();
   const savedRows = byClass('workspace-list', 'sess-row');
-  assert.strictEqual(savedRows.length, 1, 'project expands into its tracked session');
+  assert.strictEqual(savedRows.length, 1, 'saved sessions can be expanded separately');
   assert.ok(savedRows[0].classList.contains('is-saved'), 'a saved session is marked as not running');
-  assert.strictEqual(savedRows[0].title, 'codex resume sess-1',
-    'a tracked session keeps its id and resume command from the snake_case file');
-  const savedMark = all(savedRows[0], (n) => /work-dot/.test(String(n.className)))[0];
-  assert.strictEqual(savedMark.className, 'work-dot is-saved',
-    'a saved session gets the hollow mark, not the green running dot');
-  assert.strictEqual(savedMark.attrs['aria-label'], 'Saved, not running');
+  assert.match(savedRows[0].title, /Resume saved session: sess-1/);
+  savedSection.handlers.click();
   projChev = byClass('workspace-list', 'proj-chev').find((n) => !n.classList.contains('is-empty'));
   projChev.handlers.click({ stopPropagation: noop });
   assert.strictEqual(byClass('workspace-list', 'proj-kids')[0].hidden, true, 'twisty collapses');
@@ -701,8 +710,8 @@ require('./app.js');
   assert.strictEqual(spawn.cmd, 'ptySpawn', 'resume spawns a pty');
   assert.strictEqual(spawn.args.agent, 'claude', 'spawn carries the agent');
   assert.strictEqual(spawn.args.sessionId, 'uuid-1', 'spawn carries the session id');
-  assert.strictEqual(spawn.args.paneKey, 'h:claude:uuid-1', 'spawn carries a stable pane key');
-  window.__omnix.reply(spawn.id, true, '{"paneKey":"h:claude:uuid-1","pid":77}');
+  assert.match(spawn.args.paneKey, /^resume:\d+$/, 'restored conversations get a new process key');
+  window.__omnix.reply(spawn.id, true, JSON.stringify({ paneKey: spawn.args.paneKey, pid: 77 }));
   await tick();
 
   // ---- tab strip create and close ----
@@ -1792,6 +1801,26 @@ require('./app.js');
   language.value = 'en';
   language.handlers.change();
   assert.strictEqual(byId.get('setup-next').textContent, 'Continue');
+  assert.strictEqual(byId.get('setup-sound').value, 'bell', 'setup loads the saved tone');
+  byId.get('setup-sound').value = 'clear';
+  byId.get('setup-sound').handlers.change();
+  assert.strictEqual(byId.get('settings-sound').value, 'clear', 'tone changes are shared with Settings');
+  byId.get('setup-notify').value = 'off';
+  byId.get('setup-notify').handlers.change();
+  byId.get('setup-notify-test').handlers.click();
+  await tick();
+  assert.strictEqual(soundRequests().at(-1).args.sound, 'clear', 'preview works with alerts disabled');
+  assert.match(byId.get('setup-sound-status').textContent, /Preview ended/);
+  byId.get('settings-sound').value = 'soft';
+  byId.get('settings-sound').handlers.change();
+  previewFailure = 'Audio output unavailable';
+  byId.get('settings-notify-test').handlers.click();
+  await tick();
+  assert.match(byId.get('settings-sound-status').textContent, /Audio output unavailable/);
+  assert.strictEqual(byId.get('settings-notify-test').disabled, false, 'preview can retry after an error');
+  previewFailure = '';
+  byId.get('settings-notify').value = 'both';
+  byId.get('settings-notify').handlers.change();
   byId.get('setup-next').handlers.click(noop());
   assert.strictEqual(byId.get('setup-step-1').hidden, false, 'project step follows');
   byId.get('setup-next').handlers.click(noop());
@@ -1901,6 +1930,7 @@ require('./app.js');
     n.tabRef.title === title)[0];
   // the codex tab is on screen; the claude one finishes in the background
   global.document.hasFocus = () => true;
+  const beforeChime = soundRequests().length;
   window.__omnix.emit('paneState', JSON.stringify({ paneKey: 'agent:claude:91', status: 'working' }));
   window.__omnix.emit('paneState', JSON.stringify({ paneKey: 'agent:claude:91', status: 'done' }));
   await tick();
@@ -1911,8 +1941,9 @@ require('./app.js');
   await new Promise((r) => setTimeout(r, 320));
   assert.ok(!posted.some((m) => m.cmd === 'notifyDesktop'),
     'no desktop popup while the window is focused on that project');
-  assert.ok(chimeNotes >= 2, 'a finished off-screen turn can chime without a desktop popup');
-  const notesBeforeDesktopOnly = chimeNotes;
+  assert.strictEqual(soundRequests().length, beforeChime + 1, 'a finished off-screen turn requests a chime');
+  assert.strictEqual(soundRequests().at(-1).args.sound, 'soft', 'alerts use the selected preset too');
+  const notesBeforeDesktopOnly = soundRequests().length;
   byId.get('settings-notify').value = 'desktop';
   byId.get('settings-notify').handlers.change();
   global.document.hasFocus = () => false;
@@ -1923,7 +1954,7 @@ require('./app.js');
   assert.ok(popup, 'an unfocused window gets a desktop notification');
   assert.strictEqual(popup.args.title, 'app - Codex needs input', 'Orca title: place - agent verb');
   assert.strictEqual(popup.args.paneKey, 'agent:codex:92', 'the popup knows its pane');
-  assert.strictEqual(chimeNotes, notesBeforeDesktopOnly, 'desktop-only notifications do not chime');
+  assert.strictEqual(soundRequests().length, notesBeforeDesktopOnly, 'desktop-only notifications do not chime');
   const codexTabRow = stripRow('Codex review');
   assert.ok(codexTabRow.tabRef.unread, 'not looking (window unfocused) leaves it unread');
   assert.ok(all(codexTabRow, (n) => /tab-status is-approval/.test(String(n.className))).length === 1,
@@ -2021,7 +2052,8 @@ require('./app.js');
   teamRows = byClass('team-members', 'team-member');
   assert.ok(/is-lead/.test(teamRows[1].className) && !/is-lead/.test(teamRows[0].className),
     'the lead moves to the clicked row');
-  assert.match(teamRows[1].textContent, /Orchestrator.*Implementer/, 'the lead keeps its specialty');
+  assert.match(teamRows[1].textContent, /Implementer.*Lead/, 'the lead badge does not replace its specialty');
+  assert.strictEqual(byId.get('team-task-field').hidden, false, 'Auto start shows the task field');
   assert.strictEqual(byClass('team-members', 'team-lead')[1].attrs['aria-pressed'], 'true');
   document.body = fakeEl('body');
   function pickTeam(row, column, value) {
@@ -2138,14 +2170,55 @@ require('./app.js');
   byId.get('setup-notify').value = 'off';
   byId.get('setup-notify').handlers.change();
   document.hasFocus = () => false;
-  const quietBefore = [posted.filter((m) => m.cmd === 'notifyDesktop').length, chimeNotes];
+  const quietBefore = [posted.filter((m) => m.cmd === 'notifyDesktop').length, soundRequests().length];
   footer = '/w/oc 28% ctrl+p commands';
   await paint();
   await paint();
   assert.strictEqual(ocState(), 'done', 'idle footer ends the turn and later redraws leave it done');
   await new Promise((r) => setTimeout(r, 250));
-  assert.deepStrictEqual([posted.filter((m) => m.cmd === 'notifyDesktop').length, chimeNotes],
+  assert.deepStrictEqual([posted.filter((m) => m.cmd === 'notifyDesktop').length, soundRequests().length],
     quietBefore, 'off suppresses the banner and the chime');
+
+  const root = '/home/you/code/omnix';
+  const archive = { agent: 'opencode', session_id: 'ses_continued', cwd: root, saved_at: 123 };
+  byId.get('workspace-refresh').handlers.click(noop());
+  window.__omnix.reply(lastReq('status').id, true, JSON.stringify({
+    root, workspaces: [{ path: root, sessions: [
+      { ...archive, pane_key: 'old:1' },
+      { ...archive, agent: 'opencode2', pane_key: 'old:2', saved_at: 122 },
+    ] }]
+  }));
+  await tick();
+  const project = () => byClass('workspace-list', 'proj').find((row) =>
+    row.children[0].attrs['aria-label'].endsWith(root));
+  const archived = () => all(project(), (n) => n.className === 'saved-sessions-toggle')[0];
+  const sessionRows = () => all(project(), (n) => n.className === 'sess-row');
+  archived().handlers.click();
+  assert.strictEqual(archived().textContent, '▸Saved sessions1', 'OpenCode aliases share a single saved entry');
+  const archivedRow = sessionRows().find((n) => n.title.endsWith('ses_continued'));
+  archivedRow.handlers.click();
+  archivedRow.handlers.click();
+  const launch = lastReq('ptySpawn');
+  assert.strictEqual(launch.args.sessionId, 'ses_continued');
+  assert.strictEqual(posted.filter((m) => m.cmd === 'ptySpawn' &&
+    m.args.sessionId === 'ses_continued').length, 1, 'double-click does not launch another PTY');
+  window.__omnix.reply(launch.id, true, JSON.stringify({ pid: 222, trackedSession: archive }));
+  await tick();
+  assert.strictEqual(archived(), undefined, 'an open session is not duplicated in Saved sessions');
+  const resumed = all(byId.get('tabstrip-tabs'), (row) => row.tabRef &&
+    row.tabRef.paneKey === launch.args.paneKey)[0];
+  all(resumed, (n) => n.className === 'strip-close')[0].handlers.click({ stopPropagation: noop });
+  await tick();
+  byId.get('confirm-ok').handlers.click();
+  await tick();
+  assert.ok(!sessionRows().some((n) => !n.classList.contains('is-saved') && n.textContent.includes('OpenCode')));
+  sessionRows().find((n) => n.title.endsWith('ses_continued')).handlers.click();
+  const reopened = lastReq('ptySpawn');
+  assert.notStrictEqual(reopened.args.paneKey, launch.args.paneKey, 'reopening never reuses a process key');
+  window.__omnix.emit('ptyExit', { paneKey: launch.args.paneKey, code: 0 });
+  window.__omnix.reply(reopened.id, true, JSON.stringify({ pid: 223, trackedSession: archive }));
+  await tick();
+  assert.strictEqual(archived(), undefined, 'a late exit from the closed tab cannot affect the resumed session');
 
   console.log('selftest ok: rpc, reply/emit, sidebar, projects+sessions, settings, splits, palette, tabs, links, sessions, status, updates, attention, tab keys, handoff rows, team, quick commands, go to file, keep awake');
   process.exit(0);

@@ -5,12 +5,15 @@ Notable changes to Omnix. Release notes for every tag are also on the
 
 ## [Unreleased]
 
-- First-run setup and Settings → General now offer English or Indonesian and
-  let you choose a chime with desktop notifications, desktop only, or neither.
+- First-run setup and Settings → General offer English or Indonesian. Choose
+  a soft chime, clear ping, or bell, and preview it through the system audio
+  output. Desktop-only and off are also available.
 - OpenCode tabs use the composer's busy indicator instead of treating idle
   terminal redraws as new work.
-- Project Team shows the Orchestrator by name. The role picker and star select
-  the same lead without changing that member's specialty.
+- Project Team makes its lead and specialties easier to scan. The role picker
+  and star change the same lead; the task field appears only in Auto start.
+- The project sidebar keeps closed conversations under Saved sessions and only
+  lists active panes once. Closing a tab does not delete the conversation.
 
 ## [0.9.7] - 2026-12-04
 

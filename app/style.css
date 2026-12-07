@@ -968,13 +968,27 @@ body.is-resizing * { cursor: col-resize !important; user-select: none !important
   border: 1.5px dashed var(--line-strong);
 }
 
-/* A session saved for resume is not running: hollow, never green. */
-.work-dot.is-saved::before {
-  background: transparent;
-  border: 1.5px solid var(--line-strong);
-}
-
 .sess-row.is-saved .inv-title { color: var(--meta); }
+
+.saved-sessions { margin: 3px 0 2px; }
+.saved-sessions-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-height: 26px;
+  padding: 3px 7px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+}
+.saved-sessions-toggle:hover { background: var(--hover-strong); color: var(--text); }
+.saved-sessions-toggle[aria-expanded="true"] .proj-chev { transform: rotate(90deg); }
+.saved-sessions-toggle .proj-time { margin-left: auto; }
+.saved-sessions-list { padding-left: 9px; }
 
 /* Project row (Orca's worktree status): a finished or open project is a
    green dot; only "needs you", "working", and "failed" get their own mark. */
@@ -1868,6 +1882,21 @@ button.tag:hover {
 .set-group .hint { margin: 0; }
 .set-group .btn { align-self: flex-start; }
 
+.sound-pref {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+}
+.sound-pref .set-field-label { margin: 0; }
+.sound-pref-controls {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+.sound-pref-controls .input { width: 240px; min-width: 0; flex: 0 1 240px; }
+.sound-pref-controls .btn { flex: none; align-self: stretch; }
+.sound-preview-status { margin: 0; }
+
 .set-state {
   margin-left: auto;
   flex: none;
@@ -2729,10 +2758,15 @@ button.tag:hover {
 
 .modal-box > .input { height: 34px; }
 
-.team-box { width: min(820px, calc(100vw - 48px)); }
+.team-box {
+  width: min(800px, calc(100vw - 48px));
+  gap: 14px;
+}
+.team-heading { flex: 1 1 auto; min-width: 0; }
+.team-heading h2 { font-size: 18px; }
 
 .team-project {
-  margin: -2px 0 12px;
+  margin-top: 4px;
   overflow: hidden;
   font-size: 11px;
   line-height: 1.45;
@@ -2746,7 +2780,10 @@ button.tag:hover {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 12px;
-  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-ctl);
+  background: var(--surface);
 }
 
 /* Segmented control, the native radios stay for keyboard and screen readers. */
@@ -2794,13 +2831,24 @@ button.tag:hover {
   flex: 1 1 240px;
   margin: 0;
   color: var(--meta);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
 }
+
+.team-roster-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.team-roster-head h3 { margin: 0; font-size: 13px; }
+.team-roster-head .hint { margin: 3px 0 0; }
 
 .team-members {
   display: flex;
   flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 90px;
   max-height: min(46vh, 420px);
   overflow-y: auto;
   border: 1px solid var(--line);
@@ -2808,7 +2856,6 @@ button.tag:hover {
   background: var(--surface);
   scrollbar-width: thin;
 }
-.team-lead-hint { margin: 0 0 var(--s3); }
 
 /* One grid for the column titles and every row, so they line up. */
 .team-members-head,
@@ -2826,23 +2873,26 @@ button.tag:hover {
   padding: 6px 10px;
   border-bottom: 1px solid var(--line);
   background: var(--surface-2);
-  font: 10px/1.4 var(--mono);
-  letter-spacing: .04em;
+  font: 600 10px/1.4 var(--sans);
+  letter-spacing: .05em;
   text-transform: uppercase;
-  color: var(--meta);
+  color: var(--text-2);
 }
 
 .team-member {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 7px 10px 8px;
+  padding: 9px 10px;
   border-bottom: 1px solid var(--line-soft, var(--line));
 }
 
 .team-member:last-child { border-bottom: 0; }
 
-.team-member.is-lead { background: var(--accent-soft); }
+.team-member.is-lead {
+  background: var(--surface-2);
+  box-shadow: inset 2px 0 var(--accent);
+}
 
 .team-member-index {
   font: 11px/1 var(--mono);
@@ -2885,9 +2935,14 @@ button.tag:hover {
 
 .team-lead:hover { border-color: var(--line); color: var(--text); }
 
-.team-lead.is-on { color: var(--accent); font-weight: 600; }
+.team-lead.is-on {
+  border-color: var(--line-soft);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-weight: 600;
+}
 
-.team-lead.is-on svg { fill: currentColor; }
+.team-lead.is-on svg { color: var(--accent); fill: currentColor; }
 
 .team-lead:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
@@ -3050,42 +3105,21 @@ button.tag:hover {
   white-space: nowrap;
 }
 
-.team-add {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  margin-top: 8px;
-  padding: 0 10px;
-  border: 1px dashed var(--line-strong);
-  border-radius: var(--r-ctl);
-  background: none;
-  color: var(--text-2);
-  font: 12px/1 var(--sans);
-  cursor: pointer;
-}
-
-.team-add:hover:not(:disabled) { border-color: var(--accent); color: var(--text); }
-
-.team-add:disabled { opacity: .45; cursor: not-allowed; }
-
-.team-field { margin-top: 14px; }
-
-.team-field .field-label { display: block; margin-bottom: 6px; }
+.team-add { flex: none; min-height: 30px; }
+.team-field { padding-top: 12px; border-top: 1px solid var(--line-soft); }
+.team-field .field-label { margin: 0 0 6px; }
 
 .team-quota { flex: 1 1 auto; min-width: 0; height: 30px; font-size: 12px; }
 
 .team-task {
+  width: 100%;
   min-height: 74px;
   padding: 8px;
   resize: vertical;
   font-size: 12px;
 }
 
-.team-box > .field-label { display: block; margin: 14px 0 6px; }
-
-.team-box .modal-foot { margin-top: 14px; }
+.team-box .modal-foot { margin-top: 0; }
 
 .radio-list {
   display: flex;
@@ -4897,7 +4931,7 @@ html[data-platform="macos"] #resize-edges { display: none; }
 
 .setup-prefs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--s3);
   margin-top: var(--s4);
 }

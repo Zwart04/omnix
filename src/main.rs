@@ -25,6 +25,8 @@ mod history;
 mod keep_awake;
 mod locks;
 mod mcp_proxy;
+#[cfg(feature = "gui")]
+mod notification_sound;
 mod plugin;
 mod preview;
 mod procs;

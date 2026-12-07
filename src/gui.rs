@@ -1104,12 +1104,12 @@ fn adopt_session_id(app: &mut App, key: &str, id: &str) {
     let (agent, cwd) = (meta.agent.clone(), meta.cwd.clone());
     app.session_lookups.remove(key);
     let cwd_path = PathBuf::from(&cwd);
-    let _ = workspace::track(&app.root, &cwd_path, &agent, id, &cwd_path, key);
+    let tracked = workspace::track(&app.root, &cwd_path, &agent, id, &cwd_path, key).ok();
     persist_panes(app);
     emit(
         &app.ui,
         "paneSession",
-        &json!({ "paneKey": key, "sessionId": id, "agent": agent }),
+        &json!({ "paneKey": key, "sessionId": id, "trackedSession": tracked }),
     );
 }
 
@@ -1702,12 +1702,10 @@ fn pty_spawn(
     );
     // Auto track: a resumed session is already named, so sleep/resume
     // can find it later without another CLI call.
-    if let (Some(agent), Some(session)) = (agent.as_deref(), session.as_deref()) {
-        let _ = workspace::track(&app.root, &cwd, agent, session, &cwd, &key);
-    }
-    if let (Some(agent), Some(sid)) = (agent.as_deref(), generated_session.as_deref()) {
-        let _ = workspace::track(&app.root, &cwd, agent, sid, &cwd, &key);
-    }
+    let tracked = agent
+        .as_deref()
+        .zip(generated_session.as_deref().or(session.as_deref()))
+        .and_then(|(agent, sid)| workspace::track(&app.root, &cwd, agent, sid, &cwd, &key).ok());
     let handoff = as_str(args, "handoff").unwrap_or_default();
     let title = as_str(args, "title").unwrap_or_else(|| label.clone());
     let meta = PaneMeta {
@@ -1757,7 +1755,10 @@ fn pty_spawn(
         .get(&key)
         .map(|meta| meta.session_id.clone())
         .unwrap_or_default();
-    Ok(json!({ "paneKey": key, "pid": pid, "sessionId": session_id, "fresh": fresh }))
+    Ok(json!({
+        "paneKey": key, "pid": pid, "sessionId": session_id,
+        "fresh": fresh, "trackedSession": tracked.filter(|_| generated_session.is_none()),
+    }))
 }
 
 fn open_log_pane(
@@ -2316,13 +2317,11 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
             let conn = history::open(&db)?;
             let (sessions, messages, bytes) = history::status(&conn, &db)?;
             let mut workspaces = workspace::list(&app.root)?;
-            // A Claude id that never got a first message has nothing to
-            // resume: hide it unless its pane is still open.
+            // A Claude id that never got a first message has nothing to resume.
             let home = crate::control::home();
             for ws in &mut workspaces {
                 ws.sessions.retain(|s| {
                     crate::agent::base_agent(&s.agent) != "claude"
-                        || app.ptys.contains_key(&s.pane_key)
                         || crate::agent::claude_session_saved(
                             &home,
                             &app.root,
@@ -2606,10 +2605,24 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
             if let Some(mut session) = app.ptys.remove(&key) {
                 let _ = session.child.kill();
             }
-            app.panes.remove(&key);
+            let tracked = app.panes.remove(&key).and_then(|meta| {
+                if crate::agent::base_agent(&meta.agent) != "claude"
+                    || meta.session_id.is_empty()
+                    || !crate::agent::claude_session_saved(
+                        &crate::control::home(),
+                        &app.root,
+                        &meta.agent,
+                        &meta.session_id,
+                    )
+                {
+                    return None;
+                }
+                let cwd = Path::new(&meta.cwd);
+                workspace::track(&app.root, cwd, &meta.agent, &meta.session_id, cwd, &key).ok()
+            });
             clear_pane_delivery_state(app, &key);
             persist_panes(app);
-            Ok(json!({ "ok": true }))
+            Ok(json!({ "ok": true, "trackedSession": tracked }))
         })(),
         "paneState" => (|| {
             let key = as_str(&args, "paneKey").ok_or_else(|| anyhow!("paneKey is required"))?;
@@ -2751,6 +2764,18 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
             }
             Ok(app.keep_awake.status())
         })(),
+        "playNotificationSound" => {
+            let preset = as_str(&args, "sound").unwrap_or_default();
+            let tx = tx.clone();
+            let proxy = proxy.clone();
+            std::thread::spawn(move || {
+                let result =
+                    crate::notification_sound::play(&preset).map(|()| json!({ "ok": true }));
+                let _ = tx.send(Msg::Reply(id, result));
+                let _ = proxy.send_event(UserEvent::Wake);
+            });
+            return;
+        }
         "notifyDesktop" => {
             let title = as_str(&args, "title").unwrap_or_default();
             let body = as_str(&args, "body").unwrap_or_default();

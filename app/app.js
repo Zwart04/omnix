@@ -242,13 +242,27 @@
   var UI_LANG = 'en';
   var I18N_ID = {
     "Choose your language and agent notifications.": "Pilih bahasa dan notifikasi agen.",
+    "Notification tone": "Nada notifikasi",
+    "Soft chime": "Lembut",
+    "Clear ping": "Ping jernih",
+    "Bell": "Lonceng",
+    "Playing preview…": "Memutar contoh…",
+    "Preview ended. If silent, check your system output and volume.": "Contoh selesai. Jika tidak terdengar, cek perangkat keluaran dan volume sistem.",
+    "Could not play notification sound": "Nada notifikasi tidak bisa diputar",
+    "Saved sessions": "Sesi tersimpan",
+    "Resume saved session": "Lanjutkan sesi tersimpan",
+    "Running in this window": "Berjalan di jendela ini",
+    "Members": "Anggota",
+    "Specialty": "Keahlian",
+    "Lead": "Ketua",
+    "Select a star or choose Orchestrator from a member's role menu.":
+      "Klik bintang atau pilih Orchestrator dari menu peran anggota.",
     "Reload": "Muat ulang",
     "not installed": "belum terpasang",
     "No agent CLI was found yet. Omnix still works as a terminal and browser; install a CLI later.":
       "Belum ada CLI agen yang terdeteksi. Omnix tetap bisa digunakan sebagai terminal dan browser.",
     "Choose the member who assigns work and reads results.": "Pilih anggota yang membagi tugas dan membaca hasil.",
     "quota exhausted": "kehabisan kuota",
-    "Orchestrator coordinates the team.": "Orchestrator mengoordinasikan tim.",
     "No projects yet. Add the folders you work in.": "Belum ada proyek. Tambahkan folder kerjamu.",
     "No sessions indexed yet. Press Rescan.": "Belum ada sesi terindeks. Pindai ulang untuk mencari sesi.",
     "Break the task into small steps, list the files and risks, and hand each step to a worker.":
@@ -388,10 +402,7 @@
     "Save": "Simpan",
     "Start team": "Mulai tim",
     "Start": "Mulai",
-    "The star in the Orchestrator column marks the team lead. The lead splits the task, sends work to each member, and reads their results.":
-      "Bintang di kolom Orchestrator menandai lead tim. Lead memecah tugas, mengirim pekerjaan ke tiap anggota, dan membaca hasilnya.",
     "Orchestrator": "Orchestrator",
-    "Lead": "Lead",
     "Planner": "Perencana",
     "Implementer": "Pelaksana",
     "Reviewer": "Reviewer",
@@ -664,7 +675,7 @@
     paintStaticLabels();
     syncLangControls();
     renderTabStrip();
-    refreshBusyDots();
+    if (savedProjects.length) renderProjects(savedProjects);
     var setup = $('setup-modal');
     if (setup && !setup.hidden) setupRender();
     if (tabByKind('settings')) setSettingsSection(settingsSection, true);
@@ -673,20 +684,26 @@
   /* ---------- notification sound and mode ---------- */
   var NOTIFY_KEY = 'omnix.notifyMode';
   var attentionMode = 'both';
-  var audioCtx = null;
+  var attentionSound = 'soft';
+  var soundPlaying = false;
+  var soundFailed = false;
   var lastSoundAt = -Infinity;
 
   function notifyMode() {
     return attentionMode;
   }
 
+  var PREF_VIEWS = ['setup', 'settings'];
+
   function syncNotifyControls() {
-    var mode = notifyMode();
-    var ids = ['setup-notify', 'settings-notify'];
-    for (var i = 0; i < ids.length; i++) {
-      var node = $(ids[i]);
-      if (node) node.value = mode;
-    }
+    PREF_VIEWS.forEach(function (prefix) {
+      var mode = $(prefix + '-notify');
+      var sound = $(prefix + '-sound');
+      var test = $(prefix + '-notify-test');
+      if (mode) mode.value = attentionMode;
+      if (sound) sound.value = attentionSound;
+      if (test) test.disabled = soundPlaying;
+    });
   }
 
   function setNotifyMode(mode) {
@@ -696,73 +713,55 @@
     syncNotifyControls();
   }
 
-  function unlockAudio() {
-    if (notifyMode() !== 'both') return;
-    var ctx = attentionAudio();
-    if (ctx && ctx.state === 'suspended') ctx.resume().catch(function () {});
+  function soundPreset(value) {
+    return value === 'clear' || value === 'bell' ? value : 'soft';
   }
 
-  function attentionAudio() {
-    var Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return null;
-    if (!audioCtx) audioCtx = new Ctx();
-    return audioCtx;
-  }
-
-  function playAttentionSound(force) {
-    if (!force && (notifyMode() !== 'both' || Date.now() - lastSoundAt < 1200)) return;
-    var ctx = attentionAudio();
-    if (!ctx) return;
-    if (ctx.state === 'running') chime(ctx);
-    else if (force) return ctx.resume().then(function () { chime(ctx); });
-  }
-
-  function chime(ctx) {
-    lastSoundAt = Date.now();
-    var at = ctx.currentTime;
-    [659.25, 880].forEach(function (frequency, i) {
-      var start = at + i * 0.13;
-      var osc = ctx.createOscillator();
-      var gain = ctx.createGain();
-      osc.frequency.setValueAtTime(frequency, start);
-      gain.gain.setValueAtTime(0.0001, start);
-      gain.gain.exponentialRampToValueAtTime(0.09, start + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.12);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.onended = function () { osc.disconnect(); gain.disconnect(); };
-      osc.start(start);
-      osc.stop(start + 0.13);
+  function playNotificationSound(preview) {
+    if (soundPlaying || (!preview && (notifyMode() !== 'both' || Date.now() - lastSoundAt < 1200))) return;
+    var status = preview && $(preview + '-sound-status');
+    function report(text, err) {
+      if (status) {
+        status.textContent = translateUi(text) + (err ? ': ' + message(err) : '');
+        status.hidden = false;
+      } else if (err && !soundFailed) {
+        toast('warn', translateUi(text) + ': ' + message(err));
+      }
+    }
+    if (preview) report('Playing preview…');
+    soundPlaying = true;
+    if (!preview) lastSoundAt = Date.now();
+    syncNotifyControls();
+    return rpc('playNotificationSound', { sound: attentionSound }, 12000).then(function () {
+      soundFailed = false;
+      if (preview) report('Preview ended. If silent, check your system output and volume.');
+    }, function (err) {
+      report('Could not play notification sound', err);
+      soundFailed = true;
+    }).finally(function () {
+      soundPlaying = false;
+      syncNotifyControls();
     });
   }
 
   function wirePreferences() {
-    var langs = ['setup-lang', 'settings-lang'];
-    for (var i = 0; i < langs.length; i++) {
-      (function (node) {
-        if (!node) return;
-        node.addEventListener('change', guard(function () {
-          setLang(node.value);
-        }));
-      })($(langs[i]));
-    }
-    var notifies = ['setup-notify', 'settings-notify'];
-    for (var j = 0; j < notifies.length; j++) {
-      (function (node) {
-        if (!node) return;
-        node.addEventListener('change', guard(function () {
-          setNotifyMode(node.value);
-        }));
-      })($(notifies[j]));
-    }
-    var test = $('settings-notify-test');
-    if (test) test.addEventListener('click', guard(function () {
-      return playAttentionSound(true);
-    }));
     attentionMode = storeGet(NOTIFY_KEY);
     if (attentionMode !== 'off' && attentionMode !== 'desktop') attentionMode = 'both';
-    document.addEventListener('pointerdown', guard(unlockAudio), true);
-    document.addEventListener('keyup', guard(unlockAudio), true);
+    attentionSound = soundPreset(storeGet('omnix.notifySound'));
+    PREF_VIEWS.forEach(function (prefix) {
+      var lang = $(prefix + '-lang');
+      var mode = $(prefix + '-notify');
+      var sound = $(prefix + '-sound');
+      var test = $(prefix + '-notify-test');
+      if (lang) lang.addEventListener('change', guard(function () { setLang(lang.value); }));
+      if (mode) mode.addEventListener('change', guard(function () { setNotifyMode(mode.value); }));
+      if (sound) sound.addEventListener('change', guard(function () {
+        attentionSound = soundPreset(sound.value);
+        storeSet('omnix.notifySound', attentionSound);
+        syncNotifyControls();
+      }));
+      if (test) test.addEventListener('click', guard(function () { return playNotificationSound(prefix); }));
+    });
     syncLangControls();
     syncNotifyControls();
   }
@@ -1648,9 +1647,13 @@
         try { tab.term.dispose(); } catch (err) { /* ignore */ }
       }
       /* a pty that is still spawning is killed once its reply lands */
-      if (tab.spawned) {
+      if (tab.spawned || tab.exited) {
         tab.spawned = false;
-        call('ptyKill', { paneKey: tab.paneKey }, { quiet: true });
+        call('ptyKill', { paneKey: tab.paneKey }, { quiet: true }).then(function (res) {
+          if (!res || !res.trackedSession) return;
+          rememberTrackedSession(res.trackedSession);
+          updateWorkingMarks();
+        });
       }
       renderWorkers();
     }
@@ -2256,14 +2259,19 @@
     }
 
     call('ptySpawn', spawnArgs(opts, paneKey, title)).then(function (res) {
-      if (!res || tab.closed) {
-        if (tab.closed) call('ptyKill', { paneKey: paneKey }, { quiet: true });
+      if (tab.closed) {
+        if (res) call('ptyKill', { paneKey: paneKey }, { quiet: true });
+        return;
+      }
+      if (!res) {
+        closeTab(tab);
         return;
       }
       tab.spawned = true;
       /* The host names a fresh Claude session up front; keep its id so
          handoff, copy, and resume work before any lookup. */
       if (res.sessionId && !tab.sessionId) tab.sessionId = res.sessionId;
+      rememberTrackedSession(res.trackedSession);
       if (res.fresh && tab.term) {
         tab.term.write('\x1b[38;5;244m--- previous session unavailable, started fresh ---\x1b[0m\r\n');
       }
@@ -4042,17 +4050,29 @@
 
   /* ---------- search ---------- */
 
+  var resumeSeq = 0;
+
   function resumeSession(s) {
     if (!s || !s.agent || !s.sessionId) {
       toast('warn', 'This session has no agent or ID.');
       return null;
     }
+    var key = sessionIdentity(s);
+    var existing = tabs.find(function (tab) {
+      return tab.kind === 'terminal' && !tab.closed && !tab.exited &&
+        !tab.readOnly && sessionIdentity(tab) === key;
+    });
+    if (existing) {
+      activate(existing);
+      return existing;
+    }
+    // A new PTY needs its own key: the old process can still deliver its exit event.
     return createTerminal({
-      paneKey: s.paneKey || ('h:' + s.agent + ':' + s.sessionId),
+      paneKey: 'resume:' + (++resumeSeq),
       agent: s.agent,
       sessionId: s.sessionId,
       cwd: s.cwd || null,
-      title: s.agent + ' ' + shortId(s.sessionId)
+      title: s.title || agentLabel(s.agent) + ' ' + shortId(s.sessionId)
     });
   }
 
@@ -5719,7 +5739,7 @@
 
   function teamPickerField(label, kind, onOpen) {
     var field = el('div', 'team-pick team-pick-' + kind);
-    field.appendChild(el('span', 'team-pick-label', label));
+    field.appendChild(el('span', 'team-pick-label', translateUi(label)));
     var btn = el('button', 'team-picker');
     btn.type = 'button';
     btn.setAttribute('aria-haspopup', 'listbox');
@@ -5845,7 +5865,7 @@
     /* Orca-style roster: one compact row per member, column titles once. */
     var cols = el('div', 'team-members-head');
     cols.setAttribute('aria-hidden', 'true');
-    ['', 'Agent', 'Model', 'Role', 'Orchestrator', ''].forEach(function (text) {
+    ['', 'Agent', 'Model', 'Specialty', 'Orchestrator', ''].forEach(function (text) {
       cols.appendChild(el('span', null, translateUi(text)));
     });
     wrap.appendChild(cols);
@@ -5913,7 +5933,8 @@
           if (value === '__custom__') {
             member.customModel = true;
             renderTeamMembers();
-            var input = wrap.querySelectorAll('.team-model-custom')[index];
+            var row = wrap.querySelectorAll('.team-member')[index];
+            var input = row && row.querySelector('.team-model-custom');
             if (input) input.focus();
             return;
           }
@@ -5948,7 +5969,7 @@
       }
 
       var roleId = teamRoleId(member);
-      var roleField = teamPickerField('Role', 'role', function () {
+      var roleField = teamPickerField('Specialty', 'role', function () {
         var items = TEAM_ROLES.map(function (preset) {
           return {
             value: preset.id,
@@ -5974,7 +5995,8 @@
             if (roleId !== 'custom') member.role = '';
             member.roleCustom = true;
             renderTeamMembers();
-            var input = wrap.querySelectorAll('.team-role-custom')[index];
+            var row = wrap.querySelectorAll('.team-member')[index];
+            var input = row && row.querySelector('.team-role-custom');
             if (input) input.focus();
             return;
           }
@@ -5991,10 +6013,9 @@
       });
       var rolePreset = roleId === 'custom' ? null : (teamRolePreset(roleId) || TEAM_ROLES[0]);
       function paintRole() {
-        var specialty = rolePreset ? translateUi(rolePreset.label) : (member.role || translateUi('Custom role'));
-        roleField.value.textContent = isLead
-          ? translateUi('Orchestrator') + (roleId === 'planner' ? '' : ' \u00b7 ' + specialty)
-          : specialty;
+        roleField.value.textContent = rolePreset
+          ? translateUi(rolePreset.label)
+          : (member.role || translateUi('Custom role'));
       }
       paintRole();
       fields.appendChild(roleField.field);
@@ -6006,6 +6027,7 @@
       lead.setAttribute('aria-label', translateUi('Orchestrator') + ': ' + agentDisplay(member.agent) + ' #' + (index + 1));
       lead.title = orchestratorBrief;
       lead.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z"/></svg>';
+      if (isLead) lead.appendChild(el('span', 'team-lead-label', translateUi('Lead')));
       lead.addEventListener('click', guard(function () {
         teamDraft.orchestrator = teamMemberKey(member);
         renderTeamMembers();
@@ -6030,10 +6052,7 @@
         extra.appendChild(customInput);
       }
       if (extra.firstChild || (extra.children && extra.children.length)) card.appendChild(extra);
-      var briefText = isLead
-        ? translateUi('Orchestrator coordinates the team.') +
-          (roleId !== 'planner' && rolePreset ? ' ' + translateUi(rolePreset.brief) : '')
-        : translateUi(rolePreset ? rolePreset.brief : 'This text is added to the member\u2019s prompt.');
+      var briefText = translateUi(rolePreset ? rolePreset.brief : 'This text is added to the member\u2019s prompt.');
       var brief = el('p', 'team-role-brief', briefText);
       brief.title = briefText;
       card.appendChild(brief);
@@ -6042,12 +6061,16 @@
     });
   }
 
-
   function updateTeamStart() {
     var start = $('team-start');
     if (!start) return;
     var auto = teamDraft.mode === 'auto';
     start.disabled = teamStarting || !auto;
+    start.hidden = !auto;
+    var task = $('team-task-field');
+    if (task) task.hidden = !auto;
+    var save = $('team-save');
+    if (save) save.classList.toggle('primary', !auto);
     /* No native title: WebKitGTK shows it in its own X window, which can cover
        the button and swallow the click. The note lives in the modal instead. */
     start.setAttribute('aria-label', auto
@@ -6251,7 +6274,6 @@
       var s = sessions[i];
       if (!s || !s.sessionId) continue;
       resumeSession({
-        paneKey: s.paneKey && !byPaneKey(s.paneKey) ? s.paneKey : 'h:' + s.agent + ':' + s.sessionId,
         agent: s.agent,
         sessionId: s.sessionId,
         cwd: s.cwd || path,
@@ -6417,7 +6439,7 @@
     for (var i = 0; i < tabs.length; i++) {
       var tab = tabs[i];
       if (tab.kind !== 'terminal' || tab.closed) continue;
-      if (!tab.spawned && !tab.exited) continue;
+      if (!tab.spawned && !(tab.exited && tab.status === 'failed')) continue;
       if (projectForPath(tab.cwd || appRoot) !== owner) continue;
       out.push(tab);
     }
@@ -6477,9 +6499,7 @@
     setTimeout(function () {
       if (tab.closed || tab.status !== state || notifyMode() === 'off') return;
       var focused = windowFocused();
-      if (!(focused && paneOnScreen(tab))) {
-        try { playAttentionSound(false); } catch (err) { /* Audio must not block the desktop alert. */ }
-      }
+      if (!(focused && paneOnScreen(tab))) playNotificationSound();
       if (focused && (tab.scope || '') === (activeScope || '')) return;
       var scopeKey = tab.scope || '';
       var at = Date.now();
@@ -6690,26 +6710,92 @@
   }
 
   var projExpanded = storedMap('omnix.projExpanded');
+  var savedSessionsExpanded = new Set();
 
   function saveProjExpanded() {
     storeSet('omnix.projExpanded', JSON.stringify(projExpanded));
   }
   var wsCollapsed = storeGet('omnix.workspaceCollapsed') === '1';
 
-  /* workspaces.json is written by Rust with snake_case fields; the sidebar
-     reads camelCase. Without this every tracked session had no id and its
-     resume click failed. */
+  /* Accept both the host's snake_case records and the normalized sidebar rows. */
   function trackedSession(s) {
     if (!s) return null;
     return {
-      paneKey: s.paneKey || s.pane_key || '',
       agent: s.agent || '',
       sessionId: s.sessionId || s.session_id || '',
       cwd: s.cwd || '',
-      resumeCommand: s.resumeCommand || s.resume_command || '',
       saved_at: s.saved_at || s.savedAt || 0,
       title: s.title || ''
     };
+  }
+
+  function sessionIdentity(s) {
+    if (!s.agent || !s.sessionId) return '';
+    var agent = s.agent.replace(/^opencode2(?=:|$)/, 'opencode');
+    return agent + '\0' + s.sessionId + '\0' + normPath(s.cwd || appRoot);
+  }
+
+  function rememberTrackedSession(raw) {
+    var session = trackedSession(raw);
+    if (!session || !sessionIdentity(session)) return;
+    if (!lastStatus) lastStatus = {};
+    if (!lastStatus.workspaces) lastStatus.workspaces = [];
+    var workspaces = lastStatus.workspaces;
+    var ws = workspaces.find(function (w) { return normPath(w.path) === normPath(session.cwd); });
+    if (!ws) {
+      ws = { path: session.cwd, sessions: [] };
+      workspaces.push(ws);
+    }
+    var identity = sessionIdentity(session);
+    ws.sessions = (ws.sessions || []).filter(function (s) {
+      return sessionIdentity(trackedSession(s)) !== identity;
+    });
+    ws.sessions.push(session);
+  }
+
+  function savedByProject(tracked) {
+    var projects = new Map();
+    Object.values(tracked).forEach(function (ws) {
+      ws.sessions.forEach(function (session) {
+        var owner = projectForPath(session.cwd || ws.path);
+        if (!owner) return;
+        if (!projects.has(owner)) projects.set(owner, new Map());
+        var sessions = projects.get(owner);
+        var key = sessionIdentity(session);
+        var previous = sessions.get(key);
+        if (!previous || session.saved_at > previous.saved_at) sessions.set(key, session);
+      });
+    });
+    return projects;
+  }
+
+  function renderSavedSessions(project, sessions) {
+    var group = el('div', 'saved-sessions');
+    var toggle = el('button', 'saved-sessions-toggle');
+    toggle.type = 'button';
+    var chevron = el('span', 'proj-chev', '\u25b8');
+    chevron.setAttribute('aria-hidden', 'true');
+    toggle.appendChild(chevron);
+    toggle.appendChild(el('span', null, translateUi('Saved sessions')));
+    toggle.appendChild(el('span', 'proj-time', String(sessions.length)));
+    var list = el('div', 'saved-sessions-list');
+    function paint() {
+      var expanded = savedSessionsExpanded.has(project);
+      toggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      list.hidden = !expanded;
+      if (expanded && !list.firstChild && !list.children.length) {
+        sessions.sort(function (a, b) { return b.saved_at - a.saved_at; });
+        sessions.forEach(function (s) { list.appendChild(agentLine(null, s)); });
+      }
+    }
+    toggle.addEventListener('click', function () {
+      if (!savedSessionsExpanded.delete(project)) savedSessionsExpanded.add(project);
+      paint();
+    });
+    paint();
+    group.appendChild(toggle);
+    group.appendChild(list);
+    return group;
   }
 
   function trackedByPath() {
@@ -6776,6 +6862,7 @@
     box.textContent = '';
     busyMarks = [];
     var tracked = trackedByPath();
+    var archives = savedByProject(tracked);
 
     /* Most recently used first, using the indexed timestamp when the path has
        history and the stored value otherwise. */
@@ -6801,31 +6888,18 @@
       shownRows++;
       var stat = projectStats[p.path] || {};
       var ws = tracked[normPath(p.path)] || null;
-      var sessions = ws && Array.isArray(ws.sessions) ? ws.sessions : [];
       var name = disambiguatedName(p.name || stat.name || baseName(p.path), p.path, savedProjects);
       let key = normPath(p.path);
       var trees = Array.isArray(p.worktrees) ? p.worktrees : [];
       var live = liveTabsAt(p.path);
       var marks = statusTabsAt(p.path);
       var headless = headlessAt(p.path);
-      var hasKids = false;
-      var running = sessions.slice();
-      for (var l = 0; l < live.length; l++) {
-        var lt = live[l];
-        if (sessions.some(function (x) { return x.paneKey === lt.paneKey; })) continue;
-        running.push({
-          paneKey: lt.paneKey,
-          agent: lt.agent || 'terminal',
-          /* A pane key is not a session id: resuming with it fails. */
-          sessionId: lt.sessionId || '',
-          cwd: lt.cwd || p.path,
-          saved_at: Math.floor(Date.now() / 1000),
-          live: true,
-          title: lt.title
-        });
-      }
-
-      hasKids = running.length > 0 || headless.length > 0 || trees.length > 0;
+      var liveSessions = new Set(live.map(sessionIdentity));
+      var archive = archives.get(key);
+      var saved = archive ? Array.from(archive.values()).filter(function (s) {
+        return !liveSessions.has(sessionIdentity(s));
+      }) : [];
+      var hasKids = live.length > 0 || saved.length > 0 || headless.length > 0 || trees.length > 0;
       /* Open by default while an agent runs there; the user's choice wins. */
       var expanded = Object.prototype.hasOwnProperty.call(projExpanded, key)
         ? !!projExpanded[key]
@@ -6938,8 +7012,8 @@
           }
           loose.push(node);
         };
-        for (var s = 0; s < running.length; s++) {
-          place(running[s].cwd || p.path, agentLine(running[s]), sessionRunning(running[s]));
+        for (var s = 0; s < live.length; s++) {
+          place(live[s].cwd || p.path, agentLine(live[s], null), true);
         }
         for (var h = 0; h < headless.length; h++) {
           var hs = headless[h].uiStatus || headless[h].state || 'working';
@@ -6956,6 +7030,7 @@
         }
         if (!trees.length && ws && ws.branch) kids.appendChild(el('div', 'proj-branch', ws.branch));
         for (var n = 0; n < loose.length; n++) kids.appendChild(loose[n]);
+        if (saved.length) kids.appendChild(renderSavedSessions(key, saved));
         wrap.appendChild(kids);
       }
 
@@ -6966,42 +7041,27 @@
     }
   }
 
-  function sessionRunning(session) {
-    var tab = byPaneKey(session.paneKey);
-    return !!(tab && tab.spawned && !tab.exited);
-  }
-
-  function agentLine(session) {
-    var liveTab = byPaneKey(session.paneKey);
+  function agentLine(tab, session) {
     var line = el('button', 'sess-row');
     line.type = 'button';
-    line.title = session.live ? 'Running in this window'
-      : (session.resumeCommand || session.sessionId || '');
-    if (sessionRunning(session)) {
+    if (tab) {
+      line.title = translateUi('Running in this window');
       line.appendChild(trackBusy(
-        workingGlyph(statusLabel(liveTab.status, 1), liveTab.status),
-        function () { return liveTab ? [liveTab] : []; }
+        workingGlyph(statusLabel(tab.status, 1), tab.status),
+        function () { return [tab]; }
       ));
+      line.appendChild(iconNode(tab.agent || 'terminal'));
+      line.appendChild(el('span', 'inv-title', tabLabel(tab)));
+      line.addEventListener('click', guard(function () { activate(tab); }));
     } else {
-      /* Saved for resume, not running: a hollow mark, never the green one. */
-      var mark = el('span', 'work-dot is-saved');
-      mark.setAttribute('role', 'img');
-      mark.setAttribute('aria-label', 'Saved, not running');
-      line.appendChild(mark);
+      line.title = translateUi('Resume saved session') + ': ' + session.sessionId;
       line.classList.add('is-saved');
+      line.appendChild(iconNode(session.agent));
+      line.appendChild(el('span', 'inv-title',
+        session.title || agentLabel(session.agent) + ' ' + shortId(session.sessionId)));
+      line.appendChild(el('span', 'proj-time', relTime(session.saved_at)));
+      line.addEventListener('click', guard(function () { resumeSession(session); }));
     }
-    line.appendChild(iconNode(session.agent));
-    var label = session.live
-      ? (session.title || agentLabel(session.agent))
-      : agentLabel(session.agent) + ' ' + shortId(session.sessionId);
-    line.appendChild(el('span', 'inv-title', label));
-    line.appendChild(el('span', 'proj-time', relTime(session.saved_at)));
-    line.addEventListener('click', guard(function () {
-      /* A tracked session whose pane is still open jumps to that pane
-         instead of a second spawn and an "already open" warning. */
-      if (liveTab && !liveTab.closed) activate(liveTab);
-      else resumeSession(session);
-    }));
     return line;
   }
 
@@ -7455,16 +7515,6 @@
     return new Promise(function (resolve) { confirmResolve = resolve; });
   }
 
-  function openSession(s) {
-    return resumeSession({
-      paneKey: 'h:' + s.agent + ':' + s.sessionId,
-      agent: s.agent,
-      sessionId: s.sessionId,
-      cwd: s.cwd,
-      title: s.title
-    });
-  }
-
   function resumeInWorktree(s) {
     if (!s || !s.agent || !s.sessionId) {
       toast('warn', 'This session has no agent ID to resume.');
@@ -7557,7 +7607,7 @@
       return resumeInWorktree(s);
     }));
     menu.appendChild(sessionMenuRow('Resume in New Chat', '', 'chat', function () {
-      return openSession(s);
+      return resumeSession(s);
     }));
     menu.appendChild(sessionMenuRow('Copy Resume Command', '', 'copy', function () {
       copyText(s.resumeCommand, 'Resume command');
@@ -7702,13 +7752,13 @@
 
     card.addEventListener('click', guard(function (ev) {
       if (ev.target && ev.target.closest && ev.target.closest('.sess-actions')) return;
-      return openSession(s);
+      return resumeSession(s);
     }));
     card.addEventListener('keydown', guard(function (ev) {
       if (ev.key !== 'Enter' && ev.key !== ' ') return;
       if (ev.target && ev.target.closest && ev.target.closest('.sess-actions')) return;
       ev.preventDefault();
-      return openSession(s);
+      return resumeSession(s);
     }));
     return card;
   }
@@ -9004,7 +9054,7 @@
         hint: '',
         icon: s.agent,
         fields: [s.title, s.agent, s.cwd],
-        run: function () { return openSession(s); }
+        run: function () { return resumeSession(s); }
       };
     });
   }
@@ -9984,7 +10034,7 @@
     tab.title = tab.title + ' (exited)';
     setTabStatus(tab, code === 0 ? 'done' : 'failed');
     renderTabs();
-    refreshBusyDots();
+    updateWorkingMarks();
     setLast('Terminal exited (code ' + code + ')');
   };
 
@@ -10007,6 +10057,7 @@
     tab.hooked = !!payload.hooked;
     /* paneOpen is a registry snapshot, not an OSC status frame. */
     paintTabStatus(tab);
+    updateWorkingMarks();
     /* The host already owns this pane's registry entry; publishing it back
        would turn a spawn-time "working" into a started turn. */
     var held = pendingPaneData[payload.paneKey];
@@ -10027,6 +10078,7 @@
     var tab = byPaneKey(payload.paneKey);
     if (!tab || tab.closed || tab.sessionId) return;
     tab.sessionId = String(payload.sessionId);
+    rememberTrackedSession(payload.trackedSession);
     if (savedProjects.length) renderProjects(savedProjects);
     renderWorkers();
   };

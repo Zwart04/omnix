@@ -91,19 +91,25 @@ pub const JS: &str = r#"
     };
     const savedLanguage = lang.value;
     const savedNotify = notify.value;
+    const tone = document.getElementById('setup-sound');
+    const settingsTone = document.getElementById('settings-sound');
+    const savedTone = tone.value;
     change(lang, 'id');
     const Indonesian = welcome.textContent === 'Selamat datang di Omnix' &&
       document.querySelector('#setup-step-1 h3').textContent === 'Buka proyek' &&
       document.getElementById('settings-lang').value === 'id';
     change(notify, 'desktop');
+    change(tone, 'bell');
     const settingsNotify = document.getElementById('settings-notify');
-    const synced = settingsNotify.value === 'desktop' && /desktop saja/.test(notify.selectedOptions[0].textContent);
+    const synced = settingsNotify.value === 'desktop' && /desktop saja/.test(notify.selectedOptions[0].textContent) &&
+      settingsTone.value === 'bell' && tone.selectedOptions[0].textContent === 'Lonceng';
     change(settingsNotify, 'off');
     change(lang, 'en');
     record('setupPreferences', Indonesian && synced && notify.value === 'off' &&
       welcome.textContent === 'Welcome to Omnix', 'onboarding and settings follow the same choices');
     change(lang, savedLanguage);
     change(settingsNotify, savedNotify);
+    change(settingsTone, savedTone);
 
     /* Linux WebKitGTK smears and unlinks backdrop-filter layers. Keep the
        blur off there, and prove the tab menu still sits above the terminal,
