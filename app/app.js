@@ -126,6 +126,7 @@
     if (root && root.dataset) root.dataset.platform = name;
     if (name === PLATFORM) return;
     PLATFORM = name;
+    syncNotifyOptions();
     refreshTermThemes();
   }
 
@@ -255,10 +256,10 @@
     "Members": "Anggota",
     "Specialty": "Keahlian",
     "Lead": "Ketua",
-    "Select a star or choose Orchestrator from a member's role menu.":
-      "Klik bintang atau pilih Orchestrator dari menu peran anggota.",
+    "Only one member, so they lead the team. Add another member to choose a different lead.":
+      "Karena hanya ada satu anggota, dia memimpin tim. Tambah anggota untuk memilih ketua lain.",
     "Reload": "Muat ulang",
-    "not installed": "belum terpasang",
+    "You can change which agents appear later in Settings.": "Daftar agent ini bisa diubah nanti di Pengaturan.",
     "No agent CLI was found yet. Omnix still works as a terminal and browser; install a CLI later.":
       "Belum ada CLI agen yang terdeteksi. Omnix tetap bisa digunakan sebagai terminal dan browser.",
     "Choose the member who assigns work and reads results.": "Pilih anggota yang membagi tugas dan membaca hasil.",
@@ -287,6 +288,7 @@
     "Language": "Bahasa",
     "Notifications": "Notifikasi",
     "Sound + desktop notification": "Suara + notifikasi desktop",
+    "Sound only": "Suara saja",
     "Desktop notification only": "Notifikasi desktop saja",
     "Off": "Mati",
     "Test sound": "Uji suara",
@@ -294,8 +296,10 @@
       "Bahasa jendela Omnix. Output agent dan perintah terminal tidak diubah.",
     "Omnix tells you when an agent finishes a turn or waits for your approval. Sound plays only when that pane is not already in front of you.":
       "Omnix memberi tahu saat agent selesai satu putaran atau menunggu persetujuan. Suara hanya berbunyi kalau pane itu tidak sedang di depan.",
-    "You can change these later in Settings.": "Bisa diubah nanti di Pengaturan.",
     "Welcome to Omnix": "Selamat datang di Omnix",
+    "Preferences": "Preferensi",
+    "Choose your language and alerts. You can change them later in Settings.":
+      "Pilih bahasa dan notifikasi. Keduanya bisa diubah nanti di Pengaturan.",
     "One small workbench for the way agents actually work: a terminal, a worktree, a browser, and the sessions you already have.":
       "Satu workbench kecil untuk cara agent benar-benar bekerja: terminal, worktree, browser, dan sesi yang sudah ada.",
     "One window.": "Satu jendela.",
@@ -307,15 +311,15 @@
     "Yours.": "Milikmu.",
     "Local-first, GPL-3.0, and no account required.": "Local-first, GPL-3.0, tanpa akun.",
     "Open a project": "Buka proyek",
-    "Pick the folder you want to work in. Omnix remembers it in the sidebar and can start your first terminal there.":
-      "Pilih folder tempat kamu bekerja. Omnix mengingatnya di sidebar dan bisa membuka terminal pertama di sana.",
+    "Choose a folder to open when setup finishes, or leave it empty.":
+      "Pilih folder yang akan dibuka setelah setup, atau biarkan kosong.",
     "Project folder": "Folder proyek",
     "Browse": "Pilih",
-    "Optional. You can skip this and add projects later from the sidebar.":
-      "Opsional. Bisa dilewati dan menambah proyek nanti dari sidebar.",
+    "You can add more project folders from the sidebar.":
+      "Kamu bisa menambah folder proyek dari sidebar.",
     "Choose your agents": "Pilih agent",
-    "Omnix launches the CLI agents already installed on this machine. Leave an agent off if you do not use it.":
-      "Omnix menjalankan CLI agent yang sudah terpasang di mesin ini. Matikan agent yang tidak dipakai.",
+    "Select the installed agents you want in your launcher. You can use Omnix without an agent.":
+      "Pilih agent terpasang yang ingin kamu tampilkan di menu. Omnix tetap bisa dipakai tanpa agent.",
     "You are set": "Semua siap",
     "Open a terminal with": "Buka terminal dengan",
     ", split the pane with": ", pisahkan pane dengan",
@@ -674,6 +678,7 @@
     storeSet('omnix.lang', lang);
     paintStaticLabels();
     syncLangControls();
+    syncNotifyOptions();
     renderTabStrip();
     if (savedProjects.length) renderProjects(savedProjects);
     var setup = $('setup-modal');
@@ -690,17 +695,28 @@
   var lastSoundAt = -Infinity;
 
   function notifyMode() {
-    return attentionMode;
+    return attentionMode === 'desktop' && PLATFORM !== 'linux' ? 'off' : attentionMode;
   }
 
   var PREF_VIEWS = ['setup', 'settings'];
+
+  function syncNotifyOptions() {
+    var desktopAvailable = PLATFORM === 'linux';
+    PREF_VIEWS.forEach(function (prefix) {
+      $(prefix + '-notify-sound-option').textContent = translateUi(
+        desktopAvailable ? 'Sound + desktop notification' : 'Sound only');
+      var desktop = $(prefix + '-notify-desktop-option');
+      desktop.hidden = desktop.disabled = !desktopAvailable;
+    });
+    syncNotifyControls();
+  }
 
   function syncNotifyControls() {
     PREF_VIEWS.forEach(function (prefix) {
       var mode = $(prefix + '-notify');
       var sound = $(prefix + '-sound');
       var test = $(prefix + '-notify-test');
-      if (mode) mode.value = attentionMode;
+      if (mode) mode.value = notifyMode();
       if (sound) sound.value = attentionSound;
       if (test) test.disabled = soundPlaying;
     });
@@ -2554,6 +2570,7 @@
   /* ---------- first-run setup and support ---------- */
 
   var setupInfo = null;
+  var SETUP_LAST_STEP = 4;
   var setupStep = 0;
   var setupAgents = [];
   var setupSaving = false;
@@ -2566,21 +2583,17 @@
     setupAgents = [];
     for (var i = 0; i < agentsInfo.length; i++) {
       var agent = agentsInfo[i];
-      if (agent.profile || agent.plugin) continue;
-      var row = el('label', agent.available === false
-        ? 'setup-agent is-disabled'
-        : 'setup-agent');
+      if (agent.profile || agent.plugin || agent.available === false) continue;
+      var row = el('label', 'setup-agent');
       var input = el('input');
       input.type = 'checkbox';
       input.id = 'setup-agent-' + agent.name;
       input.checked = agent.enabled !== false;
-      input.disabled = agent.available === false;
       var text = el('span', 'setup-agent-text');
       text.appendChild(el('span', 'setup-agent-name', agentLabel(agent.name)));
-      text.appendChild(el('span', 'setup-agent-bin mono',
-        agent.available === false ? translateUi('not installed') : (agent.bin || agent.name)));
-      row.appendChild(input);
+      text.appendChild(el('span', 'setup-agent-bin mono', agent.bin || agent.name));
       row.appendChild(text);
+      row.appendChild(input);
       box.appendChild(row);
       setupAgents.push({
         name: agent.name,
@@ -2588,87 +2601,78 @@
         box: input
       });
     }
+    box.hidden = !setupAgents.length;
   }
 
   function setupRenderAgentNote() {
-    var ready = setupAgents.filter(function (entry) { return !entry.box.disabled; }).length;
-    var note = $('setup-agents-note');
-    if (note) {
-      note.textContent = ready
-        ? (UI_LANG === 'id'
-          ? ready + ' agen siap digunakan. Daftar ini bisa diubah di Pengaturan.'
-          : ready + (ready === 1 ? ' agent is' : ' agents are') +
-            ' ready on this machine. You can change this later in Settings.')
-        : translateUi('No agent CLI was found yet. Omnix still works as a terminal and browser; install a CLI later.');
-    }
+    $('setup-agents-note').textContent = translateUi(setupAgents.length
+      ? 'You can change which agents appear later in Settings.'
+      : 'No agent CLI was found yet. Omnix still works as a terminal and browser; install a CLI later.');
   }
 
   function setupRender() {
     setupRenderAgentNote();
-    for (var i = 0; i < 4; i++) {
-      var step = $('setup-step-' + i);
-      if (step) step.hidden = i !== setupStep;
+    for (var i = 0; i <= SETUP_LAST_STEP; i++) {
+      $('setup-step-' + i).hidden = i !== setupStep;
       var dot = $('setup-dot-' + i);
-      if (dot) {
-        dot.classList.toggle('is-active', i === setupStep);
-        dot.classList.toggle('is-done', i < setupStep);
-      }
+      dot.classList.toggle('is-active', i === setupStep);
+      dot.classList.toggle('is-done', i < setupStep);
     }
     var back = $('setup-back');
     if (back) back.hidden = setupStep === 0;
     var skip = $('setup-skip');
-    if (skip) skip.hidden = setupStep === 3;
+    if (skip) skip.hidden = setupStep === SETUP_LAST_STEP;
     var next = $('setup-next');
-    if (next) next.textContent = translateUi(setupStep === 3 ? 'Start Omnix' : 'Continue');
-    var note = $('setup-step-note');
-    if (note) note.textContent = UI_LANG === 'id'
-      ? 'Langkah ' + (setupStep + 1) + ' dari 4'
-      : 'Step ' + (setupStep + 1) + ' of 4';
+    if (next) next.textContent = translateUi(setupStep === SETUP_LAST_STEP ? 'Start Omnix' : 'Continue');
+    var index = setupStep + 1;
+    var total = SETUP_LAST_STEP + 1;
+    $('setup-step-note').textContent = UI_LANG === 'id'
+      ? 'Langkah ' + index + ' dari ' + total
+      : 'Step ' + index + ' of ' + total;
+  }
+
+  function setupShowStep(index) {
+    setupStep = index;
+    setupRender();
+    var step = $('setup-step-' + index);
+    var heading = step.querySelector('h3');
+    if (heading) heading.focus();
   }
 
   function setupOpen(state, force) {
     if (!force && setupSeen) return;
     setupSeen = true;
     setupInfo = state || setupInfo;
-    setupStep = 0;
     setupSaving = false;
     var project = $('setup-project');
     if (project) project.value = '';
-    var error = $('setup-project-error');
-    if (error) error.textContent = '';
+    $('setup-project-error').textContent = '';
+    $('setup-agents-error').hidden = true;
     setupRenderAgents();
-    setupRender();
     var modal = $('setup-modal');
     if (modal) modal.hidden = false;
     setLast('First-run setup');
-    var next = $('setup-next');
-    if (next && next.focus) next.focus();
+    setupShowStep(0);
   }
 
   function setupBack() {
     if (setupSaving || setupStep === 0) return;
-    setupStep -= 1;
-    setupRender();
+    setupShowStep(setupStep - 1);
   }
 
   function setupNext() {
     if (setupSaving) return;
-    if (setupStep < 3) {
-      setupStep += 1;
-      setupRender();
-      if (setupStep === 1) {
-        var project = $('setup-project');
-        if (project && project.focus) project.focus();
-      }
+    if (setupStep < SETUP_LAST_STEP) {
+      setupShowStep(setupStep + 1);
       return;
     }
-    setupFinish();
+    return setupFinish();
   }
 
   function setupBrowse() {
     var input = $('setup-project');
     var start = input && input.value ? input.value.trim() : appRoot;
-    return call('pickFolder', { path: start || '' }).then(function (res) {
+    return rpc('pickFolder', { path: start || '' }).then(function (res) {
       if (res && res.path && input) {
         input.value = res.path;
         if (input.focus) input.focus();
@@ -2686,7 +2690,7 @@
         return Promise.resolve(savedProjects[i]);
       }
     }
-    return call('projectAdd', { path: path }).then(function (res) {
+    return rpc('projectAdd', { path: path }).then(function (res) {
       savedProjects = res && Array.isArray(res.projects) ? res.projects : savedProjects;
       for (var j = 0; j < savedProjects.length; j++) {
         if (normPath(savedProjects[j].path) === normPath(path)) return savedProjects[j];
@@ -2695,56 +2699,58 @@
     });
   }
 
-  function setupAgentsSave() {
-    var jobs = [];
+  async function setupAgentsSave() {
     for (var i = 0; i < setupAgents.length; i++) {
       var entry = setupAgents[i];
-      if (!entry.box || entry.box.disabled) continue;
-      if (!!entry.box.checked === !!entry.enabled) continue;
-      jobs.push(call('agentEnable', {
-        agent: entry.name,
-        enabled: !!entry.box.checked
-      }).then(function () {}, function () {}));
+      var enabled = entry.box.checked;
+      if (enabled === entry.enabled) continue;
+      await rpc('agentEnable', { agent: entry.name, enabled: enabled });
+      entry.enabled = enabled;
+      var live = findAgent(entry.name);
+      if (live) live.enabled = enabled;
+      fillAgentPicker('opencode2');
     }
-    return Promise.all(jobs);
   }
 
-  function setupFinish() {
+  async function setupFinish() {
     if (setupSaving) return;
     setupSaving = true;
-    var project = $('setup-project');
-    var error = $('setup-project-error');
-    var path = project ? project.value.trim() : '';
-    if (error) error.textContent = '';
-    setupProjectPending(path).then(function (picked) {
-      setupAgentsSave().then(function () {
-        return call('setupComplete', {});
-      }).then(function (res) {
-        setupSaving = false;
-        setupInfo = (res && res.setup) || setupInfo;
-        hideModal($('setup-modal'));
-        setLast('Setup complete');
-        toast('ok', translateUi('Omnix is ready'));
-        return refreshProjects().then(function () {
-          if (picked) openProject(picked);
-        });
-      }).catch(function (failure) {
-        setupSaving = false;
-        toast('error', 'Setup: ' + message(failure));
+    var projectError = $('setup-project-error');
+    var agentError = $('setup-agents-error');
+    var error = projectError;
+    var step = 1;
+    projectError.textContent = '';
+    agentError.hidden = true;
+    try {
+      var picked = await setupProjectPending($('setup-project').value.trim());
+      error = agentError;
+      step = 2;
+      await setupAgentsSave();
+      error = null;
+      var res = await rpc('setupComplete', {});
+      setupInfo = res.setup;
+      hideModal($('setup-modal'));
+      setLast('Setup complete');
+      toast('ok', translateUi('Omnix is ready'));
+      return refreshProjects().then(function () {
+        if (picked) openProject(picked);
       });
-    }, function (failure) {
-      setupSaving = false;
-      if (error) error.textContent = message(failure);
-      setupStep = 1;
-      setupRender();
+    } catch (failure) {
+      if (error) {
+        error.textContent = message(failure);
+        error.hidden = false;
+        setupShowStep(step);
+      }
       toast('error', 'Setup: ' + message(failure));
-    });
+    } finally {
+      setupSaving = false;
+    }
   }
 
   function setupSkip() {
     if (setupSaving) return;
     setupSaving = true;
-    call('setupComplete', {}).then(function (res) {
+    rpc('setupComplete', {}).then(function (res) {
       setupSaving = false;
       setupInfo = (res && res.setup) || setupInfo;
       hideModal($('setup-modal'));
@@ -2777,7 +2783,7 @@
   }
 
   function openSetupAgain() {
-    return call('setupReset', {}).then(function (res) {
+    return rpc('setupReset', {}).then(function (res) {
       setupInfo = res && res.setup ? res.setup : setupInfo;
       setupSeen = false;
       setupOpen(setupInfo, true);
@@ -4809,7 +4815,6 @@
     return call('status', {}).then(function (res) {
       if (!res) return null;
       lastStatus = res;
-      var list = Array.isArray(res.workspaces) ? res.workspaces : [];
       applyWorkspaceTitle();
       renderProjects(savedProjects);
       renderConflicts(res.conflicts);
@@ -4944,24 +4949,22 @@
 
   var memData = null;
   var memoryTimer = null;
-  var memoryBusy = false;
+  var memoryPending = null;
   var ramOverWarned = false;
 
   function refreshMemory() {
-    if (memoryBusy) return Promise.resolve(memData);
-    memoryBusy = true;
-    return call('memory', {}, { quiet: true }).then(function (res) {
-      memoryBusy = false;
+    if (memoryPending) return memoryPending;
+    memoryPending = call('memory', { details: !$('memory-modal').hidden }, { quiet: true }).then(function (res) {
       if (!res) return null;
       memData = res;
       setHeadlessRuns(res.headless);
       renderMemory();
       renderConflicts(res.conflicts);
       return res;
-    }, function () {
-      memoryBusy = false;
-      return null;
+    }).finally(function () {
+      memoryPending = null;
     });
+    return memoryPending;
   }
 
   /* Orca's spinner: one turn a second in 12 steps of 30 degrees, every ring
@@ -5052,6 +5055,8 @@
         (over ? ' \u2014 AI terminals over the ' + fmtBytes(Number(budget.limitBytes) || 0) + ' budget' : '');
     }
 
+    if ($('memory-modal').hidden || !Array.isArray(res.panes)) return;
+
     var totalNode = $('memory-total');
     if (totalNode) {
       totalNode.textContent = appRss > 0
@@ -5081,7 +5086,7 @@
       'Omnix process tree minus terminals', Number(other.rss) || 0,
       Number(other.processes) || 0, appRss, 'is-app'));
 
-    var panes = Array.isArray(res.panes) ? res.panes : [];
+    var panes = res.panes;
     for (var i = 0; i < panes.length; i++) {
       var pane = panes[i] || {};
       list.appendChild(memoryRow(
@@ -5353,9 +5358,13 @@
   }
 
   /* Process memory has its own menu, so the AI quota list stays focused. */
-  function openMemory() {
-    renderMemory();
-    showModal($('memory-modal'));
+  async function openMemory() {
+    var modal = $('memory-modal');
+    showModal(modal);
+    if (memoryPending) {
+      var res = await memoryPending;
+      if (modal.hidden || (res && Array.isArray(res.panes))) return res;
+    }
     return refreshMemory();
   }
 
@@ -5450,7 +5459,7 @@
   /* ---------- project teams ---------- */
 
   var teamProjectPath = '';
-  var teamDraft = { mode: 'manual', orchestrator: '', members: [] };
+  var teamDraft = { mode: 'manual', orchestrator: null, members: [] };
   var teamStarting = false;
 
   function teamMemberKey(member) {
@@ -5519,11 +5528,11 @@
     if (member && member.roleCustom) return 'custom';
     var text = String((member && member.role) || '').trim().toLowerCase();
     if (text === 'orchestrator' || text === 'coordinator') {
-      return teamDraft.orchestrator === teamMemberKey(member) ? 'planner' : 'implementer';
+      return teamDraft.orchestrator === member ? 'planner' : 'implementer';
     }
     if (teamRolePreset(text)) return text;
     if (text) return 'custom';
-    return teamDraft.orchestrator === teamMemberKey(member) ? 'planner' : 'implementer';
+    return teamDraft.orchestrator === member ? 'planner' : 'implementer';
   }
 
   /* Model ids are agent-specific: Claude Code takes aliases, Codex takes its
@@ -5794,19 +5803,13 @@
     if (!members.length) {
       members.push({ agent: teamDefaultAgent(), model: '', role: '', roleCustom: false });
     }
+    var key = String(team.orchestrator || '').trim();
     return {
       mode: team.mode === 'auto' ? 'auto' : 'manual',
-      orchestrator: String(team.orchestrator || '').trim(),
+      orchestrator: members.find(function (member) { return teamMemberKey(member) === key; }) || members[0],
       on_quota: String(team.on_quota || 'orchestrator').trim() || 'orchestrator',
       members: members
     };
-  }
-
-  function ensureTeamOrchestrator() {
-    var keys = teamDraft.members.map(teamMemberKey);
-    if (keys.indexOf(teamDraft.orchestrator) < 0) {
-      teamDraft.orchestrator = keys[0] || '';
-    }
   }
 
   function teamError(text) {
@@ -5834,15 +5837,13 @@
     if (teamDraft.mode === 'auto' && teamDraft.members.length < 2) {
       return 'Auto start needs an orchestrator and at least one worker.';
     }
-    var keys = teamDraft.members.map(teamMemberKey);
-    if (keys.indexOf(teamDraft.orchestrator) < 0) return 'Choose an orchestrator.';
     return '';
   }
 
   function teamPayload() {
     return {
       mode: teamDraft.mode,
-      orchestrator: teamDraft.orchestrator,
+      orchestrator: teamMemberKey(teamDraft.orchestrator),
       on_quota: teamDraft.on_quota || 'orchestrator',
       members: teamDraft.members.map(function (m) {
         var role = m.roleCustom ? String(m.role || '').trim() : teamRoleId(m);
@@ -5855,22 +5856,58 @@
     };
   }
 
+  function renderTeamOrchestrator() {
+    var mount = $('team-orchestrator-picker');
+    var hint = $('team-orchestrator-hint');
+    var solo = teamDraft.members.length === 1;
+    var brief = translateUi(solo
+      ? 'Only one member, so they lead the team. Add another member to choose a different lead.'
+      : 'Choose the member who assigns work and reads results.');
+    hint.textContent = brief;
+    mount.textContent = '';
+    function memberLabel(member, index) {
+      return (index + 1) + '. ' + agentDisplay(member.agent) +
+        (member.model ? ' · ' + member.model.trim() : '');
+    }
+    var lead = teamDraft.orchestrator;
+    var label = memberLabel(lead, teamDraft.members.indexOf(lead));
+    if (solo) {
+      mount.appendChild(el('span', 'team-current-lead', label));
+      return;
+    }
+    var picker = teamPickerField('Orchestrator', 'orchestrator', function () {
+      var items = teamDraft.members.map(function (member, index) {
+        return { value: member, label: memberLabel(member, index), selected: member === lead };
+      });
+      openTeamMenu(picker.btn, items, function (member) {
+        teamDraft.orchestrator = member;
+        renderTeamMembers();
+        var next = mount.querySelector('.team-picker');
+        if (next) next.focus();
+      });
+    });
+    picker.btn.setAttribute('aria-label', translateUi('Orchestrator') + ': ' + label);
+    picker.btn.setAttribute('aria-describedby', 'team-orchestrator-hint');
+    picker.value.appendChild(el('span', 'team-picker-text', label));
+    mount.appendChild(picker.field);
+  }
+
   function renderTeamMembers() {
     var wrap = $('team-members');
     if (!wrap) return;
     wrap.innerHTML = '';
     closeTeamMenu();
-    var orchestratorBrief = translateUi('Choose the member who assigns work and reads results.');
+    renderTeamOrchestrator();
     var choices = teamAgentChoices();
     /* Orca-style roster: one compact row per member, column titles once. */
     var cols = el('div', 'team-members-head');
     cols.setAttribute('aria-hidden', 'true');
-    ['', 'Agent', 'Model', 'Specialty', 'Orchestrator', ''].forEach(function (text) {
+    ['', 'Agent', 'Model', 'Specialty', ''].forEach(function (text) {
       cols.appendChild(el('span', null, translateUi(text)));
     });
     wrap.appendChild(cols);
     teamDraft.members.forEach(function (member, index) {
-      var isLead = teamMemberKey(member) === teamDraft.orchestrator;
+      var isLead = member === teamDraft.orchestrator;
       var card = el('div', 'team-member' + (isLead ? ' is-lead' : ''));
       card.setAttribute('role', 'listitem');
       var fields = el('div', 'team-member-fields');
@@ -5883,7 +5920,7 @@
       remove.addEventListener('click', guard(function () {
         if (teamDraft.members.length <= 1) return;
         teamDraft.members.splice(index, 1);
-        ensureTeamOrchestrator();
+        if (isLead) teamDraft.orchestrator = teamDraft.members[0];
         renderTeamMembers();
       }));
 
@@ -5904,7 +5941,6 @@
             /* Do not carry a model the new CLI does not know. */
             if (member.model && allowed.indexOf(member.model) < 0) member.model = '';
             member.customModel = false;
-            if (isLead) teamDraft.orchestrator = teamMemberKey(member);
             renderTeamMembers();
           }
           var again = wrap.querySelectorAll('.team-pick-agent .team-picker')[index];
@@ -5940,7 +5976,6 @@
           }
           member.customModel = false;
           member.model = value;
-          if (isLead) teamDraft.orchestrator = teamMemberKey(member);
           renderTeamMembers();
           var again = wrap.querySelectorAll('.team-pick-model .team-picker')[index];
           if (again) again.focus();
@@ -5963,7 +5998,7 @@
           member.model = modelInput.value;
           member.customModel = true;
           modelField.value.textContent = teamModelLabel(member.model);
-          if (isLead) teamDraft.orchestrator = teamMemberKey(member);
+          if (isLead) renderTeamOrchestrator();
         }));
         extra.appendChild(modelInput);
       }
@@ -5975,20 +6010,14 @@
             value: preset.id,
             label: translateUi(preset.label),
             brief: translateUi(preset.brief),
-            selected: !isLead && roleId === preset.id
+            selected: roleId === preset.id
           };
-        });
-        items.unshift({
-          value: '__orchestrator__',
-          label: translateUi('Orchestrator'),
-          brief: orchestratorBrief,
-          selected: isLead
         });
         items.push({
           value: '__custom__',
           label: translateUi('Custom role'),
           brief: translateUi('Describe the role; the text is added to the member prompt.'),
-          selected: !isLead && roleId === 'custom'
+          selected: roleId === 'custom'
         });
         openTeamMenu(roleField.btn, items, function (value) {
           if (value === '__custom__') {
@@ -6000,12 +6029,8 @@
             if (input) input.focus();
             return;
           }
-          if (value === '__orchestrator__') {
-            teamDraft.orchestrator = teamMemberKey(member);
-          } else {
-            member.roleCustom = false;
-            member.role = value;
-          }
+          member.roleCustom = false;
+          member.role = value;
           renderTeamMembers();
           var again = wrap.querySelectorAll('.team-pick-role .team-picker')[index];
           if (again) again.focus();
@@ -6020,21 +6045,6 @@
       paintRole();
       fields.appendChild(roleField.field);
 
-      /* The lead is the orchestrator: picked on its own row, one at a time. */
-      var lead = el('button', 'team-lead' + (isLead ? ' is-on' : ''));
-      lead.type = 'button';
-      lead.setAttribute('aria-pressed', isLead ? 'true' : 'false');
-      lead.setAttribute('aria-label', translateUi('Orchestrator') + ': ' + agentDisplay(member.agent) + ' #' + (index + 1));
-      lead.title = orchestratorBrief;
-      lead.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z"/></svg>';
-      if (isLead) lead.appendChild(el('span', 'team-lead-label', translateUi('Lead')));
-      lead.addEventListener('click', guard(function () {
-        teamDraft.orchestrator = teamMemberKey(member);
-        renderTeamMembers();
-        var again = wrap.querySelectorAll('.team-lead')[index];
-        if (again) again.focus();
-      }));
-      fields.appendChild(lead);
       fields.appendChild(remove);
 
       if (roleId === 'custom') {
@@ -6053,8 +6063,9 @@
       }
       if (extra.firstChild || (extra.children && extra.children.length)) card.appendChild(extra);
       var briefText = translateUi(rolePreset ? rolePreset.brief : 'This text is added to the member\u2019s prompt.');
-      var brief = el('p', 'team-role-brief', briefText);
-      brief.title = briefText;
+      var brief = el('p', 'team-role-brief');
+      if (isLead) brief.appendChild(el('strong', 'team-lead-label', translateUi('Lead')));
+      brief.appendChild(el('span', null, briefText));
       card.appendChild(brief);
 
       wrap.appendChild(card);
@@ -6118,7 +6129,6 @@
     return rpc('teamGet', { project: path }, 30000).then(function (res) {
       teamProjectPath = (res && res.project) || path;
       teamDraft = normalizeTeam(res && res.team);
-      ensureTeamOrchestrator();
       renderTeam();
       showModal($('team-modal'));
       return res;
@@ -6140,7 +6150,6 @@
       team: teamPayload()
     }, 30000).then(function (res) {
       teamDraft = normalizeTeam(res && res.team);
-      ensureTeamOrchestrator();
       renderTeam();
       return res;
     });
@@ -10195,18 +10204,13 @@
         teamError('A team can have at most 8 members.');
         return;
       }
-      var used = {};
-      teamDraft.members.forEach(function (m) { used[m.agent] = true; });
-      var choice = teamDefaultAgent();
-      for (var i = 0; i < agentsInfo.length; i++) {
-        var a = agentsInfo[i];
-        if (a && a.name && !used[a.name] && a.available !== false) {
-          choice = a.name;
-          break;
-        }
-      }
+      var used = teamDraft.members.map(function (member) { return member.agent; });
+      var choices = teamAgentChoices();
+      var available = choices.find(function (agent) {
+        return agent.available !== false && used.indexOf(agent.name) < 0;
+      });
+      var choice = available ? available.name : teamDefaultAgent();
       teamDraft.members.push({ agent: choice, model: '', role: '', roleCustom: false });
-      ensureTeamOrchestrator();
       renderTeam();
     }));
     var teamSave = $('team-save');
@@ -10238,10 +10242,7 @@
     var teamFallbackBtn = $('team-fallback-btn');
     if (teamFallbackBtn) {
       teamFallbackBtn.addEventListener('click', guard(function () {
-        var orch = teamDraft.members.find(function (m) {
-          return teamMemberKey(m) === teamDraft.orchestrator;
-        }) || teamDraft.members[0];
-        openFallbackModal(orch ? orch.agent : '');
+        openFallbackModal(teamDraft.orchestrator.agent);
       }));
     }
     var projectPath = $('project-path');

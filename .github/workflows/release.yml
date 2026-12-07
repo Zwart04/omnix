@@ -2,12 +2,17 @@ name: release
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish from master after all packages pass
+        type: boolean
+        default: false
   push:
     tags:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   package:
@@ -17,13 +22,23 @@ jobs:
       fail-fast: false
       matrix:
         os:
-          - ubuntu-latest
+          - ubuntu-22.04
           - windows-latest
           - macos-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Check package version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
+          echo "OMNIX_VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -33,14 +48,16 @@ jobs:
             pkg-config \
             libwebkit2gtk-4.1-dev \
             libgtk-3-dev \
-            libsoup-3.0-dev
+            libsoup-3.0-dev \
+            zstd
 
       - name: Check CLI-only build (Linux)
         if: runner.os == 'Linux'
-        run: cargo check --no-default-features
+        run: cargo check --locked --no-default-features
 
       - name: Build release binary
-        run: cargo build --release
+        if: runner.os != 'macOS'
+        run: cargo build --locked --release
 
       - name: Package Debian (Linux)
         if: runner.os == 'Linux'
@@ -52,24 +69,69 @@ jobs:
 
       - name: Stage Linux updater binary
         if: runner.os == 'Linux'
+        run: cp target/release/omnix "dist/linux/Omnix-${OMNIX_VERSION}-Linux-x64"
+
+      - name: Smoke-test Linux packages
+        if: runner.os == 'Linux'
         run: |
-          VERSION=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)
-          cp target/release/omnix "dist/linux/Omnix-${VERSION}-Linux-x64"
+          base="dist/linux/Omnix-$OMNIX_VERSION-Linux"
+          deb="$base-Debian-Ubuntu-x64.deb"
+          test "$(dpkg-deb --field "$deb" Version)" = "$OMNIX_VERSION"
+          test "$(dpkg-deb --field "$deb" Architecture)" = amd64
+          sudo dpkg -i "$deb"
+          test "$(/usr/bin/omnix --version)" = "omnix $OMNIX_VERSION"
+          mkdir "$RUNNER_TEMP/omnix-arch"
+          tar --zstd -xf "$base-Arch-x64.pkg.tar.zst" -C "$RUNNER_TEMP/omnix-arch"
+          grep -Fx "pkgver = $OMNIX_VERSION-1" "$RUNNER_TEMP/omnix-arch/.PKGINFO"
+          test "$("$RUNNER_TEMP/omnix-arch/usr/bin/omnix" --version)" = "omnix $OMNIX_VERSION"
+          test "$("$base-x64" --version)" = "omnix $OMNIX_VERSION"
 
       - name: Build Windows installer
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./dist/windows/build-installer.ps1
 
+      - name: Smoke-test Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $installer = "dist/windows/build/Omnix-${env:OMNIX_VERSION}-Windows-x64-Setup.exe"
+          $dest = Join-Path $env:RUNNER_TEMP "omnix-install"
+          $install = Start-Process $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dest`"" -PassThru -Wait
+          if ($install.ExitCode -ne 0) { throw "Install failed: $($install.ExitCode)" }
+          $exe = Join-Path $dest "omnix.exe"
+          if ((Get-FileHash $exe).Hash -ne (Get-FileHash "target/release/omnix.exe").Hash) {
+            throw "Installed binary does not match the built binary"
+          }
+          $out = Join-Path $env:RUNNER_TEMP "omnix-version.txt"
+          $cli = Start-Process $exe -ArgumentList '--version' -RedirectStandardOutput $out -PassThru -Wait
+          if ($cli.ExitCode -ne 0 -or (Get-Content $out -Raw).Trim() -ne "omnix $env:OMNIX_VERSION") {
+            throw "Installed binary did not report the expected version"
+          }
+
       - name: Package macOS DMG
         if: runner.os == 'macOS'
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          cargo build --release --target aarch64-apple-darwin
-          cargo build --release --target x86_64-apple-darwin
+          cargo build --locked --release --target aarch64-apple-darwin
+          cargo build --locked --release --target x86_64-apple-darwin
           sh dist/macos/build-app.sh \
             --binary target/aarch64-apple-darwin/release/omnix \
             --binary target/x86_64-apple-darwin/release/omnix
+
+      - name: Smoke-test macOS DMG
+        if: runner.os == 'macOS'
+        run: |
+          dmg="dist/macos/Omnix-$OMNIX_VERSION-macOS-universal.dmg"
+          hdiutil verify "$dmg"
+          mount=$(mktemp -d)
+          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount"
+          trap 'hdiutil detach "$mount"; rmdir "$mount"' EXIT
+          app="$mount/Omnix.app"
+          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/omnix"
+          codesign --verify --deep --strict "$app"
+          test "$("$app/Contents/MacOS/omnix" --version)" = "omnix $OMNIX_VERSION"
 
       - name: Upload Linux packages
         if: runner.os == 'Linux'
@@ -82,15 +144,6 @@ jobs:
             dist/linux/Omnix-*-Linux-x64
           if-no-files-found: error
 
-      - name: Attach Linux packages to release
-        if: runner.os == 'Linux' && startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            dist/linux/*.deb
-            dist/linux/*.pkg.tar.zst
-            dist/linux/Omnix-*-Linux-x64
-
       - name: Upload Windows installer
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
@@ -98,12 +151,6 @@ jobs:
           name: Omnix-Windows-x64
           path: dist/windows/build/Omnix-*-Windows-x64-Setup.exe
           if-no-files-found: error
-
-      - name: Attach Windows installer to release
-        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/windows/build/Omnix-*-Windows-x64-Setup.exe
 
       - name: Upload macOS DMG
         if: runner.os == 'macOS'
@@ -113,8 +160,51 @@ jobs:
           path: dist/macos/Omnix-*-macOS*.dmg
           if-no-files-found: error
 
-      - name: Attach macOS DMG to release
-        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/master' && inputs.publish)
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
         with:
-          files: dist/macos/Omnix-*-macOS*.dmg
+          pattern: Omnix-*
+          path: release-assets
+          merge-multiple: true
+      - name: Publish the verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml)
+          tag="v$version"
+          args=(--verify-tag)
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            # Do not attach new binaries to a pre-existing tag.
+            if git ls-remote --exit-code --tags origin "refs/tags/$tag"; then
+              echo "::error::Tag $tag already exists"
+              exit 1
+            else
+              test "$?" -eq 2
+            fi
+            args=(--target "$GITHUB_SHA")
+          fi
+          base="release-assets/Omnix-$version"
+          files=(
+            "$base-Linux-Debian-Ubuntu-x64.deb"
+            "$base-Linux-Arch-x64.pkg.tar.zst"
+            "$base-Linux-x64"
+            "$base-Windows-x64-Setup.exe"
+            "$base-macOS-universal.dmg"
+          )
+          for file in "${files[@]}"; do test -s "$file"; done
+          awk -v marker="## [$version] " '
+            index($0, marker) == 1 { found = 1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          grep -q '[^[:space:]]' release-notes.md
+          gh release create "$tag" "${files[@]}" "${args[@]}" --draft \
+            --title "Omnix $version" --notes-file release-notes.md
+          gh release edit "$tag" --draft=false --latest

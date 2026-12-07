@@ -105,8 +105,11 @@ pub const JS: &str = r#"
       settingsTone.value === 'bell' && tone.selectedOptions[0].textContent === 'Lonceng';
     change(settingsNotify, 'off');
     change(lang, 'en');
-    record('setupPreferences', Indonesian && synced && notify.value === 'off' &&
-      welcome.textContent === 'Welcome to Omnix', 'onboarding and settings follow the same choices');
+    const prefs = document.getElementById('setup-step-3');
+    record('setupPreferences', [lang, notify, tone].every((control) => prefs.contains(control)) &&
+      !document.getElementById('setup-step-0').contains(lang) && Indonesian && synced &&
+      notify.value === 'off' && welcome.textContent === 'Welcome to Omnix',
+      'preferences belong to a later step and stay in sync with Settings');
     change(lang, savedLanguage);
     change(settingsNotify, savedNotify);
     change(settingsTone, savedTone);
@@ -177,8 +180,8 @@ pub const JS: &str = r#"
       ' winControlsOnTop=' + layers.winControlsOnTop);
 
     const status = await ask('status', {});
-    record('status', status.ok && typeof status.payload.sessions === 'number',
-      status.ok ? 'sessions=' + status.payload.sessions : status.payload);
+    record('status', status.ok && Array.isArray(status.payload.workspaces) &&
+      Array.isArray(status.payload.conflicts), status.payload);
 
     const index = await ask('historyIndex', {});
     record('historyIndex', index.ok && index.payload.files >= 1,
@@ -211,10 +214,12 @@ pub const JS: &str = r#"
     record('ptySpawn', spawn.ok && spawn.payload.pid > 0, spawn.ok ? 'pid=' + spawn.payload.pid : spawn.payload);
 
     if (spawn.ok) {
-      const mem = await ask('memory', {});
+      const summary = await ask('memory', {});
+      const mem = await ask('memory', { details: true });
       const panes = (mem.ok && mem.payload.panes) || [];
       const own = panes.filter((p) => p.pid === spawn.payload.pid);
-      record('memory', mem.ok && mem.payload.app.rss > 0 && own.length === 1,
+      record('memory', summary.ok && summary.payload.panes === null &&
+        summary.payload.app.rss > 0 && mem.ok && own.length === 1,
         mem.ok ? 'app=' + mem.payload.app.rss + ' panes=' + panes.length : mem.payload);
       await ask('ptyWrite', { paneKey: ptyKey, data: "printf 'selftest-pty-marker\\n'\n" });
       await new Promise((r) => setTimeout(r, 1200));

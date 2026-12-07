@@ -285,8 +285,8 @@
                   <div class="set-group">
                     <label class="set-field-label" for="settings-notify">Notifications</label>
                     <select id="settings-notify" class="input select">
-                      <option value="both">Sound + desktop notification</option>
-                      <option value="desktop">Desktop notification only</option>
+                      <option id="settings-notify-sound-option" value="both">Sound + desktop notification</option>
+                      <option id="settings-notify-desktop-option" value="desktop">Desktop notification only</option>
                       <option value="off">Off</option>
                     </select>
                     <p class="hint">Omnix tells you when an agent finishes a turn or
@@ -888,11 +888,16 @@
         <p class="team-mode-hint" id="team-mode-hint"></p>
       </div>
 
-      <div class="team-roster-head">
+      <div class="team-orchestrator">
         <div>
-          <h3>Members</h3>
-          <p class="hint" id="team-lead-hint">Select a star or choose Orchestrator from a member's role menu.</p>
+          <h3>Orchestrator</h3>
+          <p class="hint" id="team-orchestrator-hint"></p>
         </div>
+        <div id="team-orchestrator-picker"></div>
+      </div>
+
+      <div class="team-roster-head">
+        <h3>Members</h3>
         <button class="btn team-add" type="button" id="team-add-member">
           <span aria-hidden="true">+</span> Add member
         </button>
@@ -1161,11 +1166,12 @@
           <span class="setup-dot" id="setup-dot-1"></span>
           <span class="setup-dot" id="setup-dot-2"></span>
           <span class="setup-dot" id="setup-dot-3"></span>
+          <span class="setup-dot" id="setup-dot-4"></span>
         </span>
       </header>
 
       <section class="setup-step" id="setup-step-0">
-        <h3>Welcome to Omnix</h3>
+        <h3 tabindex="-1">Welcome to Omnix</h3>
         <p class="modal-sub">One small workbench for the way agents actually work:
           a terminal, a worktree, a browser, and the sessions you already have.</p>
         <ul class="setup-points">
@@ -1175,6 +1181,32 @@
             call them, then stop. No background daemon.</li>
           <li><strong>Yours.</strong> Local-first, GPL-3.0, and no account required.</li>
         </ul>
+      </section>
+
+      <section class="setup-step" id="setup-step-1" hidden>
+        <h3 tabindex="-1">Open a project</h3>
+        <p class="modal-sub">Choose a folder to open when setup finishes, or leave it empty.</p>
+        <label class="set-field-label" for="setup-project">Project folder</label>
+        <div class="setup-row">
+          <input id="setup-project" class="input mono" type="text"
+                 placeholder="/home/you/code/app" spellcheck="false" autocomplete="off" />
+          <button class="btn" type="button" id="setup-browse">Browse</button>
+        </div>
+        <p class="hint">You can add more project folders from the sidebar.</p>
+        <p class="setup-error" id="setup-project-error" role="alert"></p>
+      </section>
+
+      <section class="setup-step" id="setup-step-2" hidden>
+        <h3 tabindex="-1">Choose your agents</h3>
+        <p class="modal-sub">Select the installed agents you want in your launcher. You can use Omnix without an agent.</p>
+        <div id="setup-agents" class="setup-agents"></div>
+        <p class="setup-error" id="setup-agents-error" role="alert" hidden></p>
+        <p class="hint" id="setup-agents-note"></p>
+      </section>
+
+      <section class="setup-step" id="setup-step-3" hidden>
+        <h3 tabindex="-1">Preferences</h3>
+        <p class="modal-sub">Choose your language and alerts. You can change them later in Settings.</p>
         <div class="setup-prefs">
           <label class="setup-pref" for="setup-lang">
             <span class="set-field-label">Language</span>
@@ -1186,8 +1218,8 @@
           <label class="setup-pref" for="setup-notify">
             <span class="set-field-label">Notifications</span>
             <select class="input select" id="setup-notify">
-              <option value="both">Sound + desktop notification</option>
-              <option value="desktop">Desktop notification only</option>
+              <option id="setup-notify-sound-option" value="both">Sound + desktop notification</option>
+              <option id="setup-notify-desktop-option" value="desktop">Desktop notification only</option>
               <option value="off">Off</option>
             </select>
           </label>
@@ -1204,34 +1236,10 @@
           </div>
           <p class="hint sound-preview-status" id="setup-sound-status" role="status" hidden></p>
         </div>
-        <p class="hint setup-pref-note">You can change these later in Settings.</p>
       </section>
 
-      <section class="setup-step" id="setup-step-1" hidden>
-        <h3>Open a project</h3>
-        <p class="modal-sub">Pick the folder you want to work in. Omnix remembers it
-          in the sidebar and can start your first terminal there.</p>
-        <label class="set-field-label" for="setup-project">Project folder</label>
-        <div class="setup-row">
-          <input id="setup-project" class="input mono" type="text"
-                 placeholder="/home/you/code/app" spellcheck="false" autocomplete="off" />
-          <button class="btn" type="button" id="setup-browse">Browse</button>
-        </div>
-        <p class="hint">Optional. You can skip this and add projects later from
-          the sidebar.</p>
-        <p class="setup-error" id="setup-project-error"></p>
-      </section>
-
-      <section class="setup-step" id="setup-step-2" hidden>
-        <h3>Choose your agents</h3>
-        <p class="modal-sub">Omnix launches the CLI agents already installed on this
-          machine. Leave an agent off if you do not use it.</p>
-        <div id="setup-agents" class="setup-agents"></div>
-        <p class="hint" id="setup-agents-note"></p>
-      </section>
-
-      <section class="setup-step" id="setup-step-3" hidden>
-        <h3>You are set</h3>
+      <section class="setup-step" id="setup-step-4" hidden>
+        <h3 tabindex="-1">You are set</h3>
         <p class="modal-sub">Open a terminal with <kbd>Ctrl</kbd> <kbd>`</kbd>, split
           the pane with <kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>D</kbd>, or press
           <kbd>Ctrl</kbd> <kbd>K</kbd> for every command.</p>
@@ -1261,7 +1269,7 @@
       </section>
 
       <footer class="modal-foot setup-foot">
-        <span class="modal-note mono" id="setup-step-note">Step 1 of 4</span>
+        <span class="modal-note mono" id="setup-step-note">Step 1 of 5</span>
         <div class="modal-actions">
           <button class="btn" type="button" id="setup-skip">Skip setup</button>
           <button class="btn" type="button" id="setup-back" hidden>Back</button>

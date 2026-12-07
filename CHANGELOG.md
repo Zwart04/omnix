@@ -5,13 +5,20 @@ Notable changes to Omnix. Release notes for every tag are also on the
 
 ## [Unreleased]
 
-- First-run setup and Settings → General offer English or Indonesian. Choose
-  a soft chime, clear ping, or bell, and preview it through the system audio
-  output. Desktop-only and off are also available.
+## [0.9.8] - 2026-12-07
+
+- First-run setup opens with the original welcome screen. After picking a
+  project and agents, choose English or Indonesian and preview a soft chime,
+  clear ping, or bell. Linux also supports desktop popups; Windows and macOS
+  offer sound-only notifications or off.
+- Setup keeps the wizard open if a project folder or agent setting cannot be saved.
+- Workspace startup no longer counts the history index. Per-process memory
+  details are collected only while the Memory panel is open.
 - OpenCode tabs use the composer's busy indicator instead of treating idle
   terminal redraws as new work.
-- Project Team makes its lead and specialties easier to scan. The role picker
-  and star change the same lead; the task field appears only in Auto start.
+- Project Team has a dedicated Orchestrator picker. With one member, that
+  member leads automatically. Changing the lead does not replace a member's
+  chosen specialty, and the task field appears only in Auto start.
 - The project sidebar keeps closed conversations under Saved sessions and only
   lists active panes once. Closing a tab does not delete the conversation.
 

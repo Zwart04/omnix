@@ -2313,9 +2313,6 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
             Ok(json!({ "ok": true }))
         }
         "status" => (|| {
-            let db = history_db(&app.root);
-            let conn = history::open(&db)?;
-            let (sessions, messages, bytes) = history::status(&conn, &db)?;
             let mut workspaces = workspace::list(&app.root)?;
             // A Claude id that never got a first message has nothing to resume.
             let home = crate::control::home();
@@ -2332,9 +2329,6 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
             }
             Ok(json!({
                 "root": app.root.to_string_lossy(),
-                "sessions": sessions,
-                "messages": messages,
-                "dbBytes": bytes,
                 "workspaces": workspaces,
                 "conflicts": pane_conflicts(app),
             }))
@@ -2804,6 +2798,7 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
             crate::gc::run(&app.root, dry)
         }
         "memory" => {
+            let details = as_bool(&args, "details");
             let table = procs::snapshot();
             let pid = std::process::id();
             let (app_rss, app_count) = table.sum_tree(pid);
@@ -2812,27 +2807,30 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
             let mut ai_count = 0usize;
             for (key, pane) in &app.pane_procs {
                 let (rss, count) = table.sum_tree(pane.pid);
-                let top = table.top_names(pane.pid, 3);
                 if count == 0 {
                     continue;
                 }
                 ai_rss = ai_rss.saturating_add(rss);
                 ai_count += count;
-                rows.push((
-                    rss,
-                    json!({
-                        "key": key,
-                        "label": pane.label,
-                        "cwd": pane.cwd,
-                        "pid": pane.pid,
-                        "rss": rss,
-                        "processes": count,
-                        "top": top,
-                    }),
-                ));
+                if details {
+                    rows.push((
+                        rss,
+                        json!({
+                            "key": key,
+                            "label": pane.label,
+                            "cwd": pane.cwd,
+                            "pid": pane.pid,
+                            "rss": rss,
+                            "processes": count,
+                            "top": table.top_names(pane.pid, 3),
+                        }),
+                    ));
+                }
             }
-            rows.sort_by_key(|row| std::cmp::Reverse(row.0));
-            let panes: Vec<Value> = rows.into_iter().map(|(_, row)| row).collect();
+            let panes = details.then(|| {
+                rows.sort_by_key(|row| std::cmp::Reverse(row.0));
+                rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>()
+            });
             let limit = std::env::var("OMNIX_AI_RAM_MB")
                 .ok()
                 .and_then(|value| value.parse::<u64>().ok())

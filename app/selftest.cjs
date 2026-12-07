@@ -118,6 +118,7 @@ const byId = new Map();
   'fallback-modal', 'fallback-close', 'fallback-cancel', 'fallback-save',
   'fallback-agent', 'fallback-command', 'fallback-auto', 'fallback-error', 'fallback-sub',
   'team-modal', 'team-close', 'team-cancel', 'team-save', 'team-start', 'team-add-member',
+  'team-orchestrator-picker', 'team-orchestrator-hint',
   'team-members', 'team-on-quota', 'team-fallback-btn',
   'team-project', 'team-task', 'team-error',
   'team-task-field',
@@ -131,13 +132,15 @@ const byId = new Map();
   'settings-general', 'settings-title', 'settings-lang', 'settings-notify', 'settings-notify-test',
   'settings-sound', 'settings-sound-status',
   'about-version', 'about-setup-state', 'about-support', 'about-repo', 'about-setup',
-  'setup-modal', 'setup-step-0', 'setup-step-1', 'setup-step-2', 'setup-step-3',
-  'setup-dot-0', 'setup-dot-1', 'setup-dot-2', 'setup-dot-3',
-  'setup-project', 'setup-project-error', 'setup-browse', 'setup-agents',
-  'setup-agents-note', 'setup-support', 'setup-step-note',
+  'setup-modal', 'setup-step-0', 'setup-step-1', 'setup-step-2', 'setup-step-3', 'setup-step-4',
+  'setup-dot-0', 'setup-dot-1', 'setup-dot-2', 'setup-dot-3', 'setup-dot-4',
+  'setup-project', 'setup-project-error', 'setup-browse', 'setup-agents-error', 'setup-agents',
+  'setup-agents-note', 'setup-step-note', 'setup-support',
   'setup-skip', 'setup-back', 'setup-next',
   'setup-lang', 'setup-notify',
   'setup-sound', 'setup-sound-status', 'setup-notify-test',
+  'setup-notify-sound-option', 'setup-notify-desktop-option',
+  'settings-notify-sound-option', 'settings-notify-desktop-option',
   'plugin-install-source', 'plugin-install-btn', 'plugin-search', 'plugin-search-btn',
   'plugin-doctor-btn', 'plugin-catalog-note', 'plugin-list', 'plugin-catalog',
   'plugin-panel-modal', 'plugin-panel-title', 'plugin-panel-note', 'plugin-panel-frame',
@@ -318,16 +321,31 @@ require('./app.js');
 
   const [infoReq, statusReq] = posted;
 
-  window.__omnix.reply(infoReq.id, true,
-    '{"version":"0.1.0","root":"/repo","engine":{"lightpanda":true,"version":"9.9"},' +
-    '"agents":[{"name":"codex","bin":"codex"},{"name":"claude","bin":"claude"},' +
-    '{"name":"codex:akun2","bin":"codex","label":"Akun 2"}],' +
-    '"pluginCommands":[["hello:hello","Hello"]],' +
-    '"pluginPanels":[{"plugin":"hello","name":"status","title":"Status"}],' +
-    '"setup":{"needed":false,"complete":true,"completedAt":1700000000}}');
+  const platform = process.argv[2] || 'linux';
+  window.__omnix.reply(infoReq.id, true, JSON.stringify({
+    version: '0.1.0', root: '/repo', platform, engine: { lightpanda: true, version: '9.9' },
+    agents: [{ name: 'codex', bin: 'codex' }, { name: 'claude', bin: 'claude' },
+      { name: 'codex:akun2', bin: 'codex', label: 'Akun 2' }],
+    pluginCommands: [['hello:hello', 'Hello']],
+    pluginPanels: [{ plugin: 'hello', name: 'status', title: 'Status' }],
+    setup: { needed: false, complete: true, completedAt: 1700000000 }
+  }));
   window.__omnix.reply(statusReq.id, true,
-    '{"sessions":0,"messages":0,"dbBytes":0,"workspaces":[]}');
+    '{"root":"/repo","workspaces":[],"conflicts":[]}');
   await tick();
+  if (platform === 'windows' || platform === 'macos') {
+    for (const view of ['setup', 'settings']) {
+      const unavailable = byId.get(view + '-notify-desktop-option');
+      assert.ok(unavailable.hidden && unavailable.disabled, 'platform lacks desktop alerts');
+      assert.strictEqual(byId.get(view + '-notify-sound-option').textContent, 'Sound only');
+    }
+    const language = byId.get('setup-lang');
+    language.value = 'id';
+    language.handlers.change();
+    assert.strictEqual(byId.get('settings-notify-sound-option').textContent, 'Suara saja');
+    console.log('selftest ok: notification choices for ' + platform);
+    process.exit(0);
+  }
 
   const bootProjectsReq = lastReq('projects');
   assert.ok(bootProjectsReq, 'boot lists the saved projects');
@@ -1171,6 +1189,7 @@ require('./app.js');
   await tick();
   const memReq = lastReq('memory');
   assert.ok(memReq, 'visibility refresh asks for memory');
+  assert.strictEqual(memReq.args.details, false, 'idle refresh requests summary only');
   window.__omnix.reply(memReq.id, true, JSON.stringify({
     available: true, pid: 1,
     app: { rss: 104857600, processes: 3 },
@@ -1679,12 +1698,19 @@ require('./app.js');
   assert.strictEqual(byId.get('usage-modal').hidden, true, 'usage menu closes');
 
   // memory has its own menu and its own RPC, separate from AI quotas
+  docHandlers.visibilitychange();
+  await tick();
+  const summaryDuringOpen = lastReq('memory');
   byId.get('memory-chip').handlers.click(noop());
   await tick();
   assert.strictEqual(byId.get('usage-modal').hidden, true, 'memory is not the usage modal');
   assert.strictEqual(byId.get('memory-modal').hidden, false, 'memory menu opens');
+  assert.strictEqual(lastReq('memory').id, summaryDuringOpen.id, 'opening joins the pending refresh');
+  window.__omnix.reply(summaryDuringOpen.id, true, '{"panes":null}');
+  await tick();
   const memOpenReq = lastReq('memory');
-  assert.ok(memOpenReq, 'memory menu refreshes memory');
+  assert.notStrictEqual(memOpenReq.id, summaryDuringOpen.id, 'opening fetches details after a pending summary');
+  assert.strictEqual(memOpenReq.args.details, true, 'memory modal requests process details');
   window.__omnix.reply(memOpenReq.id, true, JSON.stringify({
     available: true, pid: 1,
     app: { rss: 157286400, processes: 4 },
@@ -1790,11 +1816,24 @@ require('./app.js');
   await tick();
   assert.strictEqual(byId.get('setup-modal').hidden, false, 'wizard opens on demand');
   assert.strictEqual(byId.get('setup-step-0').hidden, false, 'wizard starts at welcome');
+  const nextSetup = () => byId.get('setup-next').handlers.click(noop());
+  assert.strictEqual(byId.get('setup-step-3').hidden, true, 'welcome has no preferences');
+  nextSetup();
+  assert.strictEqual(byId.get('setup-step-1').hidden, false, 'project follows welcome');
+  nextSetup();
+  assert.strictEqual(byId.get('setup-step-2').hidden, false, 'agent selection follows project');
+  const setupRows = all(byId.get('setup-agents'),
+    (n) => String(n.className).split(/\s+/).indexOf('setup-agent') >= 0);
+  assert.ok(setupRows.length >= 2, 'installed agents appear in setup');
+  assert.ok(!all(byId.get('setup-agents'), (n) => n.id === 'setup-agent-gemini').length,
+    'setup does not offer a checkbox for an unavailable CLI');
+  nextSetup();
+  assert.strictEqual(byId.get('setup-step-3').hidden, false, 'preferences follow agent selection');
   const language = byId.get('setup-lang');
   language.value = 'id';
   language.handlers.change();
   assert.strictEqual(byId.get('setup-next').textContent, 'Lanjut');
-  assert.strictEqual(byId.get('setup-step-note').textContent, 'Langkah 1 dari 4');
+  assert.strictEqual(byId.get('setup-step-note').textContent, 'Langkah 4 dari 5');
   settingsNavButtons.find((n) => n.dataset.settings === 'general').handlers.click(noop());
   assert.strictEqual(byId.get('settings-general').hidden, false);
   assert.strictEqual(byId.get('settings-title').textContent, 'Umum');
@@ -1821,17 +1860,38 @@ require('./app.js');
   previewFailure = '';
   byId.get('settings-notify').value = 'both';
   byId.get('settings-notify').handlers.change();
-  byId.get('setup-next').handlers.click(noop());
-  assert.strictEqual(byId.get('setup-step-1').hidden, false, 'project step follows');
-  byId.get('setup-next').handlers.click(noop());
-  assert.strictEqual(byId.get('setup-step-2').hidden, false, 'agent step follows');
-  const setupRows = all(byId.get('setup-agents'),
-    (n) => String(n.className).split(/\s+/).indexOf('setup-agent') >= 0);
-  assert.ok(setupRows.length >= 2, 'installed agents appear in setup');
-  byId.get('setup-next').handlers.click(noop());
-  assert.strictEqual(byId.get('setup-step-3').hidden, false, 'support step follows');
-  assert.match(byId.get('setup-step-note').textContent, /4 of 4/, 'step counter is honest');
-  byId.get('setup-next').handlers.click(noop());
+  byId.get('setup-back').handlers.click(noop());
+  assert.strictEqual(byId.get('setup-step-2').hidden, false);
+  nextSetup();
+  assert.strictEqual(byId.get('setup-sound').value, 'soft', 'going back preserves the tone choice');
+  nextSetup();
+  assert.strictEqual(byId.get('setup-step-4').hidden, false, 'finish follows preferences');
+  assert.strictEqual(byId.get('setup-step-note').textContent, 'Step 5 of 5');
+  byId.get('setup-project').value = '/missing/project';
+  const beforeSetupSave = posted.length;
+  nextSetup();
+  window.__omnix.reply(lastReq('projectAdd').id, false, '{"message":"directory does not exist"}');
+  await tick();
+  assert.strictEqual(byId.get('setup-step-1').hidden, false, 'a rejected project returns to the folder field');
+  assert.match(byId.get('setup-project-error').textContent, /directory does not exist/);
+  byId.get('setup-project').value = '';
+  nextSetup();
+  const setupToggle = all(setupRows[0], (n) => n.type === 'checkbox')[0];
+  setupToggle.checked = !setupToggle.checked;
+  nextSetup();
+  nextSetup();
+  nextSetup();
+  await tick();
+  window.__omnix.reply(lastReq('agentEnable').id, false, '{"message":"could not save agent"}');
+  await tick();
+  assert.strictEqual(byId.get('setup-step-2').hidden, false, 'a rejected agent setting returns to the agent list');
+  assert.match(byId.get('setup-agents-error').textContent, /could not save agent/);
+  assert.ok(!posted.slice(beforeSetupSave).some((r) => r.cmd === 'setupComplete'),
+    'neither failed save marks setup complete');
+  setupToggle.checked = !setupToggle.checked;
+  nextSetup();
+  nextSetup();
+  nextSetup();
   await tick();
   const setupDoneReq = lastReq('setupComplete');
   assert.ok(setupDoneReq, 'finish records the setup state');
@@ -2025,9 +2085,34 @@ require('./app.js');
   assert.ok(!posted.slice(beforeH2).some((r) => r.cmd === 'ptySpawn'),
     'a second click returns to that terminal instead of opening another');
 
-  // ---- team: compact roster, lead picked on its row, start opens a pane per member ----
+  // ---- team: one lead, picked separately from the members' specialties ----
   const teamBtn = byClass('workspace-list', 'proj-team')[0];
   assert.ok(teamBtn, 'a project row has a team button');
+  document.body = fakeEl('body');
+  const leadPicker = byId.get('team-orchestrator-picker');
+  function chooseLead(label) {
+    all(leadPicker, (n) => n.className === 'team-picker')[0].handlers.click(noop());
+    const option = all(document.body, (n) => n.attrs.role === 'option').find((n) => label.test(n.textContent));
+    assert.ok(option, `orchestrator menu offers ${label}`);
+    option.handlers.click(noop());
+  }
+  teamBtn.handlers.click({ stopPropagation: noop });
+  await tick();
+  window.__omnix.reply(lastReq('teamGet').id, true, JSON.stringify({
+    project: '/home/you/code/omnix',
+    team: { mode: 'manual', orchestrator: 'claude', members: [{ agent: 'claude', role: 'planner' }] }
+  }));
+  await tick();
+  assert.match(byId.get('team-orchestrator-hint').textContent, /Add another member/);
+  assert.match(leadPicker.textContent, /Claude/);
+  assert.ok(!all(leadPicker, (n) => n.className === 'team-picker').length, 'one member is not a choice');
+  byId.get('team-add-member').handlers.click(noop());
+  chooseLead(/^2\./);
+  const added = byClass('team-members', 'team-member');
+  assert.ok(/is-lead/.test(added[1].className) && !/is-lead/.test(added[0].className));
+  all(added[1], (n) => n.className.includes('team-remove'))[0].handlers.click(noop());
+  assert.match(leadPicker.textContent, /Claude/, 'removing the lead assigns the remaining member');
+  byId.get('team-cancel').handlers.click(noop());
   teamBtn.handlers.click({ stopPropagation: noop });
   await tick();
   const teamGetReq = lastReq('teamGet');
@@ -2046,16 +2131,13 @@ require('./app.js');
   assert.ok(/is-lead/.test(teamRows[0].className), 'the saved orchestrator is the lead');
   assert.strictEqual(byClass('team-members', 'team-members-head').length, 1,
     'column titles are shown once, not per member');
-  const leads = byClass('team-members', 'team-lead');
-  leads[1].handlers.click(noop());
+  chooseLead(/Codex/);
   await tick();
   teamRows = byClass('team-members', 'team-member');
   assert.ok(/is-lead/.test(teamRows[1].className) && !/is-lead/.test(teamRows[0].className),
-    'the lead moves to the clicked row');
+    'the lead moves to the selected member');
   assert.match(teamRows[1].textContent, /Implementer.*Lead/, 'the lead badge does not replace its specialty');
   assert.strictEqual(byId.get('team-task-field').hidden, false, 'Auto start shows the task field');
-  assert.strictEqual(byClass('team-members', 'team-lead')[1].attrs['aria-pressed'], 'true');
-  document.body = fakeEl('body');
   function pickTeam(row, column, value) {
     const picker = all(teamRows[row], (n) => n.className === 'team-pick team-pick-' + column)[0];
     all(picker, (n) => n.className === 'team-picker')[0].handlers.click(noop());
@@ -2065,11 +2147,13 @@ require('./app.js');
     option.handlers.click(noop());
     teamRows = byClass('team-members', 'team-member');
   }
-  pickTeam(0, 'role', 'Orchestrator');
-  assert.ok(/is-lead/.test(teamRows[0].className) && !/is-lead/.test(teamRows[1].className));
-  pickTeam(1, 'role', 'Orchestrator');
+  chooseLead(/Claude/);
+  assert.ok(/is-lead/.test(byClass('team-members', 'team-member')[0].className));
+  chooseLead(/Codex/);
+  teamRows = byClass('team-members', 'team-member');
   pickTeam(1, 'model', 'gpt-5');
-  assert.ok(/is-lead/.test(teamRows[1].className), 'changing the lead model does not move the star');
+  assert.ok(/is-lead/.test(teamRows[1].className), 'changing the lead model keeps the same lead');
+  assert.match(leadPicker.textContent, /Codex.*gpt-5/, 'the selected lead reflects the new model');
   byId.get('team-task').value = 'fix the login';
   const beforeTeam = posted.length;
   byId.get('team-start').handlers.click(noop());
