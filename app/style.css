@@ -5465,3 +5465,26 @@ html[data-platform="macos"] #resize-edges { display: none; }
 
 .qc-help { margin: 2px 0 0 24px; font-size: 11px; color: var(--meta); }
 #qc-name { font-family: var(--sans); }
+
+/* Custom tooltip. WebKitGTK draws native title tooltips in a separate X
+   window that can cover the control and swallow the next click. */
+.app-tip {
+  position: fixed;
+  z-index: 1200;
+  max-width: 340px;
+  padding: 6px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: #151519;
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 11px;
+  line-height: 1.45;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .45);
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.app-tip[hidden] { display: none; }

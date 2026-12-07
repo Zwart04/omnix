@@ -237,6 +237,98 @@
     } catch (err) { /* private mode: keep the in-memory title */ }
   }
 
+  /* WebKitGTK draws native `title` tooltips in a separate X window. That
+     window can sit over the control under the pointer and eat the next click,
+     which made collapse and tab close flaky. Keep the hint text, but collect
+     it in data-tip and render one pointer-events:none tooltip ourselves. */
+  function installTooltipFixes() {
+    if (typeof HTMLElement === 'undefined' || !HTMLElement.prototype) return;
+    try {
+      Object.defineProperty(HTMLElement.prototype, 'title', {
+        configurable: true,
+        get: function () { return this.getAttribute('data-tip') || ''; },
+        set: function (value) {
+          var text = value == null ? '' : String(value);
+          if (!text) {
+            this.removeAttribute('data-tip');
+            return;
+          }
+          this.setAttribute('data-tip', text);
+          if (!this.getAttribute('aria-label')) this.setAttribute('aria-label', text);
+        }
+      });
+    } catch (err) { return; }
+
+    /* Attributes parsed from index.html never pass through the setter. */
+    var nodes = document.querySelectorAll ? document.querySelectorAll('[title]') : [];
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i];
+      var tag = node.tagName ? String(node.tagName).toUpperCase() : '';
+      if (tag === 'IFRAME' || tag === 'IMG' || tag === 'ABBR' || tag === 'AREA') continue;
+      var text = node.getAttribute('title');
+      node.removeAttribute('title');
+      if (text) {
+        node.setAttribute('data-tip', text);
+        if (!node.getAttribute('aria-label')) node.setAttribute('aria-label', text);
+      }
+    }
+
+    if (!document.body || !document.createElement || !document.addEventListener) return;
+    var tip = null;
+    var source = null;
+    function hideTip() {
+      source = null;
+      if (tip) tip.hidden = true;
+    }
+    function showTip(node) {
+      var text = node.getAttribute('data-tip');
+      if (!text) return hideTip();
+      if (!tip) {
+        tip = document.createElement('div');
+        tip.className = 'app-tip';
+        tip.hidden = true;
+        document.body.appendChild(tip);
+      }
+      tip.textContent = text;
+      tip.hidden = false;
+      var box = node.getBoundingClientRect ? node.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+      var width = tip.offsetWidth || 220;
+      var height = tip.offsetHeight || 28;
+      var vw = window.innerWidth || 1024;
+      var vh = window.innerHeight || 768;
+      var left = Math.max(8, Math.min(vw - width - 8, box.left + box.width / 2 - width / 2));
+      var top = box.bottom + 6;
+      if (top + height > vh - 8) top = box.top - height - 6;
+      tip.style.left = Math.round(left) + 'px';
+      tip.style.top = Math.round(Math.max(8, top)) + 'px';
+    }
+    document.addEventListener('mouseover', function (ev) {
+      var node = ev && ev.target && ev.target.closest ? ev.target.closest('[data-tip]') : null;
+      if (!node) return hideTip();
+      if (node !== source) {
+        source = node;
+        showTip(node);
+      }
+    });
+    document.addEventListener('mouseout', function (ev) {
+      if (!source) return;
+      var to = ev && ev.relatedTarget;
+      if (to && source.contains && source.contains(to)) return;
+      hideTip();
+    });
+    document.addEventListener('focusin', function (ev) {
+      var node = ev && ev.target && ev.target.closest ? ev.target.closest('[data-tip]') : null;
+      if (!node) return hideTip();
+      source = node;
+      showTip(node);
+    });
+    document.addEventListener('focusout', hideTip);
+    document.addEventListener('mousedown', hideTip, true);
+    document.addEventListener('wheel', hideTip, true);
+    window.addEventListener('scroll', hideTip, true);
+  }
+  installTooltipFixes();
+
   function shortId(id) {
     if (!id) return 'new';
     var s = String(id);
