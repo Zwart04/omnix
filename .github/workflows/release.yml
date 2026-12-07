@@ -98,14 +98,25 @@ jobs:
         run: |
           $installer = "dist/windows/build/Omnix-${env:OMNIX_VERSION}-Windows-x64-Setup.exe"
           $dest = Join-Path $env:RUNNER_TEMP "omnix-install"
-          $install = Start-Process $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dest`"" -PassThru -Wait
-          if ($install.ExitCode -ne 0) { throw "Install failed: $($install.ExitCode)" }
+          $log = Join-Path $env:RUNNER_TEMP "omnix-install.log"
+          # The installer can launch Omnix; wait for the installer, not its process tree.
+          $install = Start-Process $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dest`"", "/LOG=`"$log`"" -PassThru
+          if (!$install.WaitForExit(120000) -or $install.ExitCode -ne 0) {
+            if (!$install.HasExited) { $install.Kill() }
+            if (Test-Path $log) { Get-Content $log -Tail 40 }
+            throw "Windows installer did not finish successfully"
+          }
+          Write-Host "Silent installation completed"
           $exe = Join-Path $dest "omnix.exe"
           if ((Get-FileHash $exe).Hash -ne (Get-FileHash "target/release/omnix.exe").Hash) {
             throw "Installed binary does not match the built binary"
           }
           $out = Join-Path $env:RUNNER_TEMP "omnix-version.txt"
-          $cli = Start-Process $exe -ArgumentList '--version' -RedirectStandardOutput $out -PassThru -Wait
+          $cli = Start-Process $exe -ArgumentList '--version' -RedirectStandardOutput $out -PassThru
+          if (!$cli.WaitForExit(15000)) {
+            $cli.Kill()
+            throw "Installed binary did not exit after --version"
+          }
           if ($cli.ExitCode -ne 0 -or (Get-Content $out -Raw).Trim() -ne "omnix $env:OMNIX_VERSION") {
             throw "Installed binary did not report the expected version"
           }
@@ -129,7 +140,7 @@ jobs:
           hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount"
           trap 'hdiutil detach "$mount"; rmdir "$mount"' EXIT
           app="$mount/Omnix.app"
-          lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/omnix"
+          lipo "$app/Contents/MacOS/omnix" -verify_arch arm64 x86_64
           codesign --verify --deep --strict "$app"
           test "$("$app/Contents/MacOS/omnix" --version)" = "omnix $OMNIX_VERSION"
 
