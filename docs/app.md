@@ -158,23 +158,76 @@ konfirmasi.
 
 ### macOS
 
+Unduh `Omnix-0.9.9-macOS-universal-adhoc.dmg` dari [halaman rilis](https://github.com/Zwart04/omnix/releases/tag/v0.9.9). DMG berisi aplikasi siap pakai untuk Intel dan Apple Silicon; arsip `Source code` hanya untuk membangun sendiri.
+
+DMG publik v0.9.9 bertanda tangan ad-hoc, tanpa Developer ID atau notarisasi Apple. Jika kamu percaya sumber unduhan, seret Omnix ke Aplikasi dan coba buka dari sana. Jika Apple tidak dapat memverifikasi pengembang, pilih Selesai, lalu buka Pengaturan Sistem → Privasi & Keamanan → Buka Saja (Open Anyway) untuk Omnix dan konfirmasi. Tombol tersedia sekitar satu jam setelah percobaan membuka aplikasi. Pengecualian gratis ini hanya berlaku untuk Omnix; tidak perlu akun Apple Developer. Jika macOS melaporkan malware atau aplikasi rusak, jangan abaikan peringatan atau tandatangani ulang aplikasi. [Panduan Apple](https://support.apple.com/en-us/102445).
+
+**Build pengembangan** (di Mac dengan Rust dan Xcode Command Line Tools):
+
 ```bash
 cd omnix
 cargo build --release
-sh dist/macos/build-app.sh --binary <arm64-binary> --binary <x64-binary>
+sh dist/macos/build-app.sh
 ```
 
-Dua `--binary` digabung dengan `lipo` menjadi satu aplikasi universal. Hasilnya
-`Omnix.app` di `dist/macos/build/` dan
-`dist/macos/Omnix-<versi>-macOS-universal.dmg` berisi aplikasi plus pintasan
-`Applications`. Satu binary tanpa `--binary` ganda menghasilkan
-`...-macOS.dmg` (atau `...-macOS-arm64.dmg` / `...-macOS-x64.dmg` kalau
-`OMNIX_ARCH` diset).
-Bundle memakai
-`CFBundleIdentifier dev.omnix.app` dan `LSMinimumSystemVersion 11.0`. Skrip
-melakukan ad-hoc codesign kalau `codesign` tersedia; itu bukan notarization.
-Gatekeeper di Mac lain tetap bisa menolak aplikasi yang belum dinotarisasi
-(klik kanan → Open, atau `xattr -dr com.apple.quarantine Omnix.app`).
+Hasil lokal: `dist/macos/build/Omnix.app` dan `dist/macos/Omnix-<versi>-macOS.dmg`.
+Build lokal ini bertanda tangan ad-hoc, bukan Developer ID.
+
+**Rilis universal dengan notarisasi (opsional).** Pengelola perlu keanggotaan Apple Developer Program aktif,
+sertifikat **Developer ID Application** yang valid beserta private key (bukan
+Developer ID Installer), serta akses layanan notarisasi untuk tim yang sama.
+Simpan sebagai GitHub Actions secrets; jangan commit sertifikat atau kata sandi:
+
+| Secret | Isi |
+| --- | --- |
+| `MACOS_CERTIFICATE_P12_BASE64` | Ekspor sertifikat dan private key sebagai `.p12` berpassword, lalu enkode base64. |
+| `MACOS_CERTIFICATE_PASSWORD` | Password ekspor `.p12`. |
+| `APPLE_ID` | Akun Apple untuk notarisasi (autentikasi dua faktor aktif). |
+| `APPLE_TEAM_ID` | Team ID pemilik sertifikat. |
+| `APPLE_APP_PASSWORD` | App-specific password untuk `APPLE_ID`, bukan password akun. |
+
+Lindungi akses tulis ke workflow, branch rilis, dan tag `v*`. Push tag rilis
+atau jalankan workflow `release` dari `master` dengan `publish` aktif. CI
+dalam mode notarisasi menggabungkan binary Intel dan Apple Silicon, menandatangani aplikasi dengan
+hardened runtime dan secure timestamp, lalu meminta dan menempelkan tiket Apple
+pada aplikasi dan DMG. Jika kredensial, notarisasi, atau pemeriksaan Gatekeeper
+gagal, rilis tidak diterbitkan. Dispatch tanpa publikasi dari branch membuat
+artefak pengembangan saja.
+
+Untuk menguji jalur rilis tanpa menerbitkan, impor identitas ke login keychain
+Mac, lalu jalankan perintah berikut dengan Xcode yang menyediakan `notarytool`
+dan `stapler`. `store-credentials` meminta kredensial secara interaktif:
+
+```bash
+xcrun notarytool store-credentials omnix-release
+security find-identity -v -p codesigning # salin SHA-1 identitas Developer ID Application
+export MACOS_SIGNING_IDENTITY='<SHA-1>' MACOS_NOTARY_PROFILE=omnix-release
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+cargo build --locked --release --target aarch64-apple-darwin
+cargo build --locked --release --target x86_64-apple-darwin
+OMNIX_MACOS_MODE=release sh dist/macos/build-app.sh \
+  --binary target/aarch64-apple-darwin/release/omnix \
+  --binary target/x86_64-apple-darwin/release/omnix
+```
+
+Periksa berkas akhir, bukan hanya aplikasi di direktori build:
+
+```bash
+dmg="dist/macos/Omnix-$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml)-macOS-universal.dmg"
+hdiutil verify "$dmg"
+xcrun stapler validate "$dmg"
+spctl --assess --verbose=4 --type open --context context:primary-signature "$dmg"
+mount=$(mktemp -d)
+hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount"
+codesign --verify --deep --strict "$mount/Omnix.app"
+xcrun stapler validate "$mount/Omnix.app"
+spctl --assess --verbose=4 --type execute "$mount/Omnix.app"
+lipo "$mount/Omnix.app/Contents/MacOS/omnix" -verify_arch arm64 x86_64
+hdiutil detach "$mount" && rmdir "$mount"
+```
+
+Uji pemasangan pertama di Mac bersih: unduh DMG via browser agar atribut
+karantina tetap ada, lalu ikuti langkah pemasangan biasa dengan Gatekeeper aktif.
 
 ## Update
 
@@ -711,6 +764,7 @@ Search everything, dan rail. Di macOS, `Ctrl` diganti `Cmd`.
   huruf). Teks seperti `localhost:3000` atau `example.com` memberi baris
   `Go to ...` yang membuka tab browser. Panah atas/bawah berputar, PageUp/Down
   lompat 8, Enter membuka.
+- **Folder dan checkout Git.** Folder biasa bisa menjadi induk checkout Git yang sudah ada, termasuk checkout di luar folder itu. Menautkan checkout ke folder lain memindahkan relasinya. Melepas tautan atau menghapus folder dari sidebar tidak menghapus file maupun branch Git.
 - **Go to file (`Ctrl+P`).** Mencari nama file di project aktif (pakai
   `git ls-files`, jadi file yang di-gitignore tidak ikut; di luar repo
   menelusuri folder tanpa `node_modules`, `target`, `.git`, dan sejenisnya),

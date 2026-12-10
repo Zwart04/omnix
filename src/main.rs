@@ -15,11 +15,13 @@ mod discover;
 mod fallback;
 #[cfg(feature = "gui")]
 mod files;
+mod folder_ssh;
 #[cfg(feature = "gui")]
 mod gc;
 #[cfg(feature = "gui")]
 mod gui;
 mod handoff;
+mod harness;
 mod history;
 #[cfg(feature = "gui")]
 mod keep_awake;
@@ -79,6 +81,16 @@ const HELP: &str = r#"omnix - a light workbench for worktrees, agents, and brows
   omnix sleep [--workspace PATH]
   omnix resume [--workspace PATH] [--run]
   omnix status
+
+  omnix folder list [--json]
+  omnix folder add <absolute-directory> [--json]
+  omnix folder show <selector> [--json]
+  omnix folder rename <selector> <new-name> [--json]
+  omnix folder attach <selector> <absolute-checkout> [--json]
+  omnix folder detach <selector> <absolute-checkout> [--json]
+  omnix folder remove <selector> [--json]       forget only; never delete files
+      Selector: folder:<id>, name:<name>, path:<absolute-path>, or absolute path.
+      All folder commands: [--environment local|ssh:<host-alias>] (default local).
 
   omnix handoff <name> --repo PATH --prompt-file FILE [--prompt TEXT] [--agent A]
       [--base REF] [--worktree-dir PATH] [--link NAME=SRC] [--model M] [--effort E]
@@ -195,6 +207,115 @@ fn positional(args: &[String], value_flags: &[&str]) -> Vec<String> {
         out.push(arg.clone());
     }
     out
+}
+
+fn folder_args(args: &[String]) -> Result<(Vec<&str>, bool)> {
+    let mut words = Vec::new();
+    let mut json = false;
+    let mut environment = None;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--json" => json = true,
+            "--environment" => {
+                let target = args.next().context("--environment needs a target")?;
+                if environment.replace(target).is_some() {
+                    bail!("specify --environment only once");
+                }
+            }
+            _ if arg.starts_with("--environment=") => {
+                if environment
+                    .replace(&arg["--environment=".len()..])
+                    .is_some()
+                {
+                    bail!("specify --environment only once");
+                }
+            }
+            _ if arg.starts_with('-') => bail!("unknown folder option '{arg}'"),
+            _ => words.push(arg),
+        }
+    }
+    if let Some(target) = environment.filter(|&e| e != "local") {
+        bail!("cannot run folder command locally for environment '{target}'");
+    }
+    Ok((words, json))
+}
+
+fn folder_row(list: &[projects::Project], selector: &str) -> Result<Value> {
+    let folder = projects::resolve_folder(list, selector)?;
+    projects::folder_rows(std::slice::from_ref(folder))
+        .pop()
+        .context("not a folder")
+}
+
+fn folder_result(root: &Path, words: &[&str]) -> Result<Value> {
+    match words {
+        ["list"] => Ok(Value::Array(projects::folder_rows(&projects::load(root)?))),
+        ["show", selector] => folder_row(&projects::load(root)?, selector),
+        ["add", path] => {
+            let (path, list) = projects::add_folder(root, path)?;
+            folder_row(&list, &path)
+        }
+        ["remove", selector] | ["rename" | "attach" | "detach", selector, _] => {
+            // Resolve once: a concurrent rename or path re-registration must never
+            // redirect the mutation to a different entry when the store is locked.
+            let list = projects::load(root)?;
+            let folder = projects::resolve_folder(&list, selector)?;
+            let stable = format!("folder:{}", folder.id);
+            let updated = match words[0] {
+                "remove" => {
+                    projects::remove(root, &stable)?;
+                    return Ok(json!({"removed":stable}));
+                }
+                "rename" => projects::rename_folder(root, &stable, words[2])?,
+                op => {
+                    if !Path::new(words[2]).is_absolute() {
+                        bail!("checkout path must be absolute");
+                    }
+                    projects::set_attachment(root, &stable, words[2], op == "attach")?
+                }
+            };
+            folder_row(&updated, &stable)
+        }
+        _ => bail!("invalid folder command or arguments; see omnix folder --help"),
+    }
+}
+
+fn cmd_folder(args: &[String]) -> Result<()> {
+    if let Some(args) = crate::folder_ssh::receive(args)? {
+        return cmd_folder(&args);
+    }
+    if crate::folder_ssh::dispatch(args)? {
+        return Ok(());
+    }
+    let (words, json) = folder_args(args)?;
+    let result = folder_result(&root(), &words)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+    } else if let Some(removed) = result["removed"].as_str() {
+        println!("removed {removed} from the registry (files unchanged)");
+    } else {
+        let rows = result
+            .as_array()
+            .map_or(std::slice::from_ref(&result), Vec::as_slice);
+        if rows.is_empty() {
+            println!("no folders");
+        }
+        for row in rows {
+            println!(
+                "{}\t{}\t{}",
+                row["selector"].as_str().unwrap_or_default(),
+                row["name"].as_str().unwrap_or_default(),
+                row["path"].as_str().unwrap_or_default(),
+            );
+            if !result.is_array() {
+                for tree in row["worktrees"].as_array().into_iter().flatten() {
+                    println!("  {}", tree["path"].as_str().unwrap_or_default());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn cmd_history(args: &[String]) -> Result<()> {
@@ -2575,30 +2696,24 @@ fn run_headless_worker(record_path: &Path, force: bool) -> Result<()> {
                 .flatten(),
             prompt: None,
         };
-        let mut argv = agent::headless_args(&record.agent, &launch, &next_prompt)?;
+        let bin = agent::resolve(&record.agent)
+            .with_context(|| format!("{} is not installed", record.agent))?;
+        let mut command = harness::headless_command(
+            &bin,
+            Path::new(&record.repo),
+            &record.agent,
+            &launch,
+            &next_prompt,
+        )?;
         if record.session_id.is_none() {
             let sid = agent::new_session_id();
             let extra = agent::new_session_args(&record.agent, &sid);
             if !extra.is_empty() {
-                argv.extend(extra);
+                command.args(extra);
                 record.session_id = Some(sid);
             }
         }
-        #[cfg(feature = "gui")]
-        if agent::base_agent(&record.agent) != "claude"
-            && agent::base_agent(&record.agent) != "codex"
-        {
-            if let Ok(hargs) = pty::harness_args(&PathBuf::from(&record.repo), &record.agent, &argv)
-            {
-                argv.extend(hargs);
-            }
-        }
-        let bin = agent::resolve(&record.agent)
-            .with_context(|| format!("{} is not installed", record.agent))?;
-
-        let mut command = crate::syscmd::command(&bin);
         command
-            .args(&argv)
             .current_dir(&record.worktree)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -3008,6 +3123,7 @@ fn run() -> Result<()> {
     }
     match args.first().map(String::as_str) {
         Some("history") => cmd_history(&args[1..]),
+        Some("folder") => cmd_folder(&args[1..]),
         Some("agent") => cmd_agent(&args[1..]),
         Some("sleep") => cmd_sleep(&args[1..]),
         Some("resume") => cmd_resume(&args[1..]),
@@ -3097,6 +3213,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn folder_local_parser_never_accepts_a_remote_mutation() {
+        let args = |words: &[&str]| words.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let remove = ["remove", "name:demo"];
+        for suffix in [
+            vec!["--environment", "remote"],
+            vec!["--environment=ssh:build"],
+            vec!["--environment=local", "--environment", "remote"],
+            vec!["--environment=remote", "--environment", "local"],
+            vec!["--environment"],
+            vec!["--environmnt=remote"],
+        ] {
+            let cmd = args(&[remove.as_slice(), &suffix].concat());
+            assert!(folder_args(&cmd).is_err(), "{cmd:?}");
+        }
+        let local = args(&["remove", "--environment=local", "name:demo", "--json"]);
+        assert_eq!(folder_args(&local).unwrap(), (remove.to_vec(), true));
+    }
+
+    #[test]
+    fn folder_cli_excludes_git_projects_and_forgets_only_metadata() -> Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "omnix-folder-cli-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos(),
+        ));
+        std::fs::create_dir(&root)?;
+        let team = root.join("Team");
+        let repo = root.join("Repo");
+        std::fs::create_dir(&team)?;
+        std::fs::create_dir_all(repo.join(".git"))?;
+        let repo = repo.to_str().unwrap();
+        projects::add(&root, repo)?;
+        let row = folder_result(&root, &["add", team.to_str().unwrap()])?;
+        let selector = row["selector"].as_str().unwrap();
+        assert!(selector.starts_with("folder:"));
+        assert_eq!(folder_result(&root, &["list"])?, json!([row]));
+        assert!(folder_result(&root, &["show", repo]).is_err());
+        assert!(folder_result(&root, &["remove", repo]).is_err());
+        let renamed = folder_result(&root, &["rename", "name:Team", "Web Team"])?;
+        assert_eq!(renamed["selector"], selector);
+        assert_eq!(
+            folder_result(&root, &["show", selector])?["name"],
+            "Web Team"
+        );
+        folder_result(&root, &["remove", selector])?;
+        assert!(team.is_dir());
+        assert_eq!(folder_result(&root, &["list"])?, json!([]));
+        assert_eq!(projects::load(&root)?.len(), 1);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn wait_does_not_call_a_failed_exit_turn_done() {
         let until = vec!["turn-done".to_string()];
         assert!(wait_state_hit("turn-done", None, &until));
@@ -3141,6 +3312,7 @@ mod tests {
             "diagnostics",
             "update",
             "history",
+            "folder",
         ] {
             assert!(help(&[cmd, "--help"]).is_some(), "{cmd} has no --help");
         }

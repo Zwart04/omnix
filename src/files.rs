@@ -30,14 +30,19 @@ const SKIP_DIRS: &[&str] = &[
 /// `rel` inside `root`, refusing `..` and absolute parts so the UI cannot
 /// read outside the project it opened.
 pub fn inside(root: &Path, rel: &str) -> Result<PathBuf> {
-    let rel = rel.trim().trim_start_matches('/');
-    let mut out = root.to_path_buf();
+    let rel = rel.trim_start_matches('/');
+    let root = root.canonicalize()?;
+    let mut out = root.clone();
     for part in Path::new(rel).components() {
         match part {
             Component::Normal(name) => out.push(name),
             Component::CurDir => {}
             _ => bail!("path leaves the project"),
         }
+    }
+    let out = out.canonicalize()?;
+    if !out.starts_with(&root) {
+        bail!("path leaves the project");
     }
     Ok(out)
 }
@@ -122,7 +127,7 @@ fn git(root: &Path, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
     }
 }
 
-/// Git status of the whole checkout as `{path: letter}` plus the ignored
+/// Git status relative to the open folder as `{path: letter}` plus the ignored
 /// paths (folders are reported once, not walked). Empty outside a repo.
 pub fn status(root: &Path) -> Value {
     let Some(raw) = git(
@@ -133,10 +138,26 @@ pub fn status(root: &Path) -> Value {
             "-z",
             "--ignored=matching",
             "--untracked-files=normal",
+            "--",
+            ".",
         ],
         Duration::from_secs(4),
     ) else {
         return json!({ "repo": false, "status": {}, "ignored": [] });
+    };
+    // Porcelain v1 always emits paths relative to the checkout, not the cwd.
+    let prefix = if root.join(".git").exists() {
+        String::new()
+    } else {
+        let bytes = git(
+            root,
+            &["rev-parse", "--show-prefix"],
+            Duration::from_secs(1),
+        )
+        .unwrap_or_default();
+        String::from_utf8_lossy(&bytes)
+            .trim_end_matches(['\r', '\n'])
+            .to_owned()
     };
     let text = String::from_utf8_lossy(&raw);
     let mut map: HashMap<String, String> = HashMap::new();
@@ -147,21 +168,24 @@ pub fn status(root: &Path) -> Value {
             continue;
         }
         let code = &item[..2];
-        let path = item[3..].trim_end_matches('/').to_string();
-        if code.starts_with('R') || code.starts_with('C') {
+        if code.contains(['R', 'C']) {
             // Rename/copy: the old name follows as its own field.
             let _ = parts.next();
         }
+        let Some(path) = item[3..].strip_prefix(&prefix) else {
+            continue;
+        };
+        let path = path.trim_end_matches('/').to_owned();
         if code == "!!" {
             ignored.push(path);
             continue;
         }
         let letter = match code {
             "??" => "U",
+            "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU" => "C",
             c if c.contains('D') => "D",
             c if c.contains('A') => "A",
-            c if c.starts_with('R') => "R",
-            c if c.contains('U') => "C",
+            c if c.contains('R') => "R",
             _ => "M",
         };
         map.insert(path, letter.to_string());
@@ -379,14 +403,20 @@ mod tests {
 
     #[test]
     fn a_path_cannot_leave_the_project() {
-        let root = Path::new("/w/app");
+        let root = crate::control::TestDir::new("omnix-inside");
+        let project = root.join("project");
+        let leaf = project.join("src");
+        std::fs::create_dir_all(&leaf).unwrap();
         assert_eq!(
-            inside(root, "src/main.rs").unwrap(),
-            Path::new("/w/app/src/main.rs")
+            inside(&project, "/src").unwrap(),
+            leaf.canonicalize().unwrap()
         );
-        assert_eq!(inside(root, "/src").unwrap(), Path::new("/w/app/src"));
-        assert!(inside(root, "../etc").is_err());
-        assert!(inside(root, "src/../../etc").is_err());
+        assert!(inside(&project, "src/../../etc").is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&root, project.join("outside")).unwrap();
+            assert!(inside(&project, "outside").is_err());
+        }
     }
 
     #[test]
@@ -430,9 +460,14 @@ mod tests {
         git(&["init", "-q"]);
         std::fs::write(root.join(".gitignore"), "secret/\n").unwrap();
         std::fs::write(root.join("kept.txt"), "hello world\n").unwrap();
+        std::fs::create_dir(root.join("nested")).unwrap();
+        std::fs::write(root.join("nested/inside.txt"), "one").unwrap();
         git(&["add", "."]);
         git(&["commit", "-qm", "i"]);
         std::fs::write(root.join("kept.txt"), "hello again\n").unwrap();
+        std::fs::write(root.join("nested/inside.txt"), "two").unwrap();
+        let nested = status(&root.join("nested"));
+        assert_eq!(nested["status"], json!({"inside.txt": "M"}));
         std::fs::write(root.join("new.txt"), "fresh\n").unwrap();
         std::fs::create_dir_all(root.join("secret")).unwrap();
         std::fs::write(root.join("secret/key.txt"), "hello\n").unwrap();

@@ -62,6 +62,7 @@ function fakeEl(tag) {
     },
     removeAttribute(key) { delete node.attrs[key]; },
     querySelector() { return null; },
+    contains(other) { return node === other || node.children.some((c) => c.contains && c.contains(other)); },
     querySelectorAll() { return []; },
     focus() { global.document.activeElement = node; },
     getBoundingClientRect() { return { x: 10, y: 20, width: 400, height: 300 }; }
@@ -105,12 +106,20 @@ const byId = new Map();
   'history-agents', 'history-scope', 'history-collapse', 'history-expand', 'agents-panel',
   'history-filter', 'history-sort', 'history-collapse-all', 'history-time',
   'project-tree', 'project-refresh', 'project-add-icon', 'side-search', 'side-toggle', 'side-settings',
+  'rs-tab-files', 'rs-tab-agents', 'files-pane', 'files-tree', 'files-root', 'files-refresh', 'files-results',
   'side-support', 'rail-agents',
   'win-min', 'win-max', 'win-close',
   'side-workspace', 'workspace-group', 'workspace-group-body', 'workspace-collapse',
   'workspace-refresh',
+  'update-notice', 'update-notes', 'update-preview', 'update-text', 'update-install', 'update-dismiss',
   'usage-chip', 'usage-open', 'usage-strip', 'usage-strip-refresh', 'usage-modal', 'usage-close',
-  'usage-refresh', 'usage-list', 'usage-note',
+  'usage-refresh', 'usage-list', 'usage-inspect', 'usage-add', 'usage-profile-form', 'usage-sort',
+  'usage-box', 'usage-inspector',
+  'usage-details', 'analytics-modal', 'analytics-close', 'analytics-refresh', 'analytics-days',
+  'analytics-cost', 'analytics-tokens', 'analytics-limits', 'analytics-providers', 'analytics-status',
+  'analytics-overview', 'analytics-chart-title', 'analytics-chart', 'analytics-totals', 'analytics-mix',
+  'analytics-total', 'analytics-summary-label', 'analytics-provider-list',
+  'analytics-breakdown', 'analytics-pager', 'analytics-page-label', 'analytics-prev', 'analytics-next',
   'memory-chip', 'memory-strip', 'memory-modal', 'memory-close', 'memory-refresh',
   'memory-total', 'memory-ai', 'memory-list', 'memory-ram',
   'handoff-modal', 'handoff-close', 'handoff-cancel', 'handoff-start',
@@ -159,6 +168,11 @@ for (const [id, el] of byId.entries()) {
   if (id.endsWith('-modal')) el.hidden = true;
 }
 byId.get('palette').hidden = true;
+const quotaBox = byId.get('usage-box'), quotaInspector = byId.get('usage-inspector');
+quotaBox.appendChild(byId.get('usage-list'));
+quotaBox.appendChild(quotaInspector);
+quotaInspector.appendChild(byId.get('usage-inspect'));
+quotaInspector.appendChild(byId.get('usage-add')).appendChild(byId.get('usage-profile-form'));
 
 // scope chips ship in index.html; the stub rebuilds that initial DOM
 ['workspace', 'project', 'all'].forEach((scope) => {
@@ -196,6 +210,7 @@ const storage = new Map();
 storage.set('omnix.sideW', '310');
 storage.set('omnix.histW', '340');
 storage.set('omnix.notifySound', 'bell');
+storage.set('omnix.histProject', '/previous-launch'); // obsolete path must not override the active project
 let previewFailure = '';
 function soundRequests() { return posted.filter((r) => r.cmd === 'playNotificationSound'); }
 
@@ -244,17 +259,22 @@ global.window = {
   FitAddon: { FitAddon: class FakeFit { fit() {} } }
 };
 
+const quotaModes = ['compact', 'detailed'].map((mode) => {
+  const tab = fakeEl('button'); tab.setAttribute('data-usage-mode', mode); return tab;
+});
 global.document = {
   readyState: 'complete',
   activeElement: null,
   getElementById(id) { return byId.get(id) || null; },
   createElement(tag) { return fakeEl(tag); },
+  createElementNS(_namespace, tag) { return fakeEl(tag); },
   createTextNode(text) { return { textContent: text }; },
   querySelector(sel) {
     const match = /data-kind="([a-z]+)"/.exec(sel);
     return match ? (paneByKind[match[1]] || null) : null;
   },
   querySelectorAll(sel) {
+    if (sel === '[data-usage-mode]') return quotaModes;
     if (sel.indexOf('.panel-btn') === 0) return panelButtons;
     if (sel.indexOf('.settings-nav-item') === 0) return settingsNavButtons;
     return [];
@@ -343,7 +363,22 @@ require('./app.js');
     language.value = 'id';
     language.handlers.change();
     assert.strictEqual(byId.get('settings-notify-sound-option').textContent, 'Suara saja');
-    console.log('selftest ok: notification choices for ' + platform);
+    const disk = platform === 'windows' ? 'C:\\' : '/';
+    const checkout = platform === 'windows' ? '\\\\?\\C:\\Mixed Case' : '/Mixed Case';
+    window.__omnix.reply(lastReq('projects').id, true, JSON.stringify({ projects: [
+      { path: disk, name: 'root', kind: 'folder' }, { path: checkout, name: 'checkout', kind: 'git' }
+    ] }));
+    window.__omnix.reply(lastReq('historyProjects').id, true, '{"projects":[]}');
+    await tick();
+    const platformRows = byClass('workspace-list', 'proj-row');
+    platformRows[0].handlers.click(noop());
+    byId.get('rs-tab-files').handlers.click(noop());
+    assert.strictEqual(lastReq('fsList').args.root, disk, 'filesystem root stays absolute');
+    const underCheckout = platform === 'windows' ? 'c:/mixed CASE/sub' : '/Mixed Case/sub';
+    window.__omnix.emit('paneOpen', { paneKey: 'worker-path', cwd: underCheckout, title: 'worker-path' });
+    assert.ok(byClass('workspace-list', 'proj').find((n) => n.className.includes('is-active'))
+      .children[0].attrs['aria-label'].endsWith(checkout), 'nested checkout beats disk root regardless of path spelling');
+    console.log('selftest ok: notification choices and folder paths for ' + platform);
     process.exit(0);
   }
 
@@ -478,6 +513,11 @@ require('./app.js');
   await tick();
   const scanReq = posted.filter((r) => r.cmd === 'historyScan').pop();
   assert.ok(scanReq, 'expanding Agents starts the scan');
+  const preScanList = lastReq('historySessions');
+  byId.get('history-rescan').handlers.click(noop());
+  byId.get('rs-tab-agents').handlers.click(noop());
+  assert.strictEqual(lastReq('historyScan').id, scanReq.id, 'rescan joins the current index walk');
+  assert.strictEqual(lastReq('historySessions').id, preScanList.id, 'open shares the pending cached listing');
   window.__omnix.reply(scanReq.id, true, JSON.stringify({
     files: 290,
     messages: 44846,
@@ -499,9 +539,11 @@ require('./app.js');
   // ---- historySessions: scope arg, count, cards ----
   const sessionsReq = posted[posted.length - 1];
   assert.strictEqual(sessionsReq.cmd, 'historySessions', 'scan is followed by historySessions');
-  assert.deepStrictEqual(sessionsReq.args, { scope: 'all', limit: 500 }, 'default scope is all');
+  assert.strictEqual(sessionsReq.args.scope, 'all');
+  assert.strictEqual(sessionsReq.args.offset, 0);
+  assert.ok(sessionsReq.args.limit > 0 && sessionsReq.args.limit < 500, 'first read is a small page');
 
-  window.__omnix.reply(sessionsReq.id, true, JSON.stringify({
+  const firstPage = {
     scope: 'all',
     root: '/repo',
     total: 290,
@@ -526,7 +568,9 @@ require('./app.js');
         preview: 'project tree rows'
       }
     ]
-  }));
+  };
+  window.__omnix.reply(sessionsReq.id, true, JSON.stringify(firstPage));
+  window.__omnix.reply(preScanList.id, true, '{"total":0,"sessions":[]}'); // superseded by post-scan listing
   await tick();
 
   assert.strictEqual(byId.get('history-count').textContent, '290 sessions', 'session count text');
@@ -573,14 +617,19 @@ require('./app.js');
   assert.deepStrictEqual(heads.map((h) => h.getAttribute('aria-expanded')),
     ['true', 'true'], 'collapse all toggles back to expanded');
 
-  // newest/oldest sort flips card order
+  // Order applies to the entire index, not just the cards currently in memory.
   byId.get('history-sort').handlers.click(noop());
   assert.strictEqual(byId.get('history-sort').dataset.order, 'asc', 'sort flips to oldest');
+  const oldest = lastReq('historySessions');
+  assert.strictEqual(oldest.args.sort, 'asc');
+  window.__omnix.reply(oldest.id, true, JSON.stringify({ total: 290, sessions: [{ title: 'oldest indexed' }] }));
+  await tick();
   let titles = byClass('history-list', 'sess-title').map((n) => n.textContent);
-  assert.strictEqual(titles[titles.length - 1], 'wire indexed history',
-    'oldest first puts the freshest session last');
+  assert.deepStrictEqual(titles, ['oldest indexed']);
   assert.strictEqual(window.localStorage.getItem('omnix.histSort'), 'asc', 'sort order persists');
   byId.get('history-sort').handlers.click(noop());
+  window.__omnix.reply(lastReq('historySessions').id, true, JSON.stringify(firstPage));
+  await tick();
   titles = byClass('history-list', 'sess-title').map((n) => n.textContent);
   assert.strictEqual(titles[0], 'wire indexed history', 'newest first is the default');
 
@@ -619,6 +668,23 @@ require('./app.js');
     'the card keeps one overflow button; resume and handoff live in its menu');
 
 
+  const pagerButton = (label) => all(byId.get('history-list'), (n) => n.textContent === label)[0];
+  assert.strictEqual(pagerButton('Previous').disabled, true, 'no page before first');
+  pagerButton('Next').handlers.click(noop());
+  const nextPage = lastReq('historySessions');
+  assert.strictEqual(nextPage.args.offset, sessionsReq.args.limit);
+  window.__omnix.reply(nextPage.id, true, JSON.stringify({ total: nextPage.args.offset + 1, sessions: [{ title: 'older page' }] }));
+  await tick();
+  assert.deepStrictEqual(byClass('history-list', 'sess-title').map((n) => n.textContent), ['older page']);
+  assert.strictEqual(pagerButton('Next').disabled, true, 'last partial page cannot advance');
+  pagerButton('Previous').handlers.click(noop());
+  const previousPage = lastReq('historySessions');
+  assert.strictEqual(previousPage.args.offset, 0);
+  window.__omnix.reply(previousPage.id, true, JSON.stringify(firstPage));
+  await tick();
+  pagerButton('Next').handlers.click(noop());
+  const supersededPage = lastReq('historySessions');
+
   // ---- scope chip sends the right scope ----
   const scopeChips = byId.get('history-scope').children;
   scopeChips[1].handlers.click(noop());
@@ -627,9 +693,16 @@ require('./app.js');
   assert.strictEqual(req.cmd, 'historySessions', 'scope switch reloads sessions');
   assert.strictEqual(req.args.scope, 'project', 'project chip sends scope project');
   assert.strictEqual(req.args.cwd, '/repo', 'project scope scopes to the active folder');
+  assert.strictEqual(req.args.offset, 0);
+  window.__omnix.reply(supersededPage.id, true, JSON.stringify(firstPage));
+  await tick();
+  assert.strictEqual(byClass('history-list', 'sess').length, 0, 'previous scope is not actionable while loading');
+  assert.strictEqual(byId.get('history-count').textContent, '\u2014', 'pending scope does not show a global count');
   window.__omnix.reply(req.id, true, '{"scope":"project","root":"/repo","total":0,"sessions":[]}');
   await tick();
   assert.strictEqual(byClass('history-list', 'empty').length, 1, 'empty state after empty result');
+  byId.get('rs-tab-agents').handlers.click(noop());
+  assert.strictEqual(lastReq('historySessions').id, req.id, 'an empty listing is a completed read');
 
   scopeChips[2].handlers.click(noop());
   await tick();
@@ -1243,6 +1316,18 @@ require('./app.js');
   assert.match(byClass('history-list', 'error')[0].textContent, /db locked/, 'error carries the message');
 
   // ---- remaining panels still work ----
+  // No stale handoff source survives an empty page; provide a current one.
+  byId.get('history-rescan').handlers.click(noop());
+  await tick();
+  window.__omnix.reply(lastReq('historyScan').id, true, '{"agents":[]}');
+  await tick();
+  window.__omnix.reply(lastReq('historySessions').id, true, JSON.stringify({scope:'all', total:1, sessions:[{
+    agent:'claude', sessionId:'uuid-1', title:'wire indexed history', cwd:'/repo'
+  }]}));
+  await tick();
+  byId.get('search-query').value = 'outdated query';
+  byId.get('search-form').handlers.submit({ preventDefault: noop });
+  const outdatedSearch = lastReq('historySearch');
   byId.get('search-query').value = 'blank restore';
   byId.get('search-conversation').checked = true;
   byId.get('search-agent').value = 'codex';
@@ -1253,6 +1338,7 @@ require('./app.js');
     query: 'blank restore', limit: 20, agent: 'codex', conversation: true
   });
   window.__omnix.reply(searchReq.id, true, '{"hits":[{"agent":"codex","sessionId":"s-1","title":"t","cwd":"/r","resumeCommand":"codex resume s-1","snippet":"snip"}]}');
+  window.__omnix.reply(outdatedSearch.id, false, '{"message":"outdated failure"}');
   await tick();
   assert.match(byId.get('search-meta').textContent, /1 hit for "blank restore"/);
 
@@ -1317,25 +1403,20 @@ require('./app.js');
   await tick();
 
   // adding a project: native folder dialog -> projectAdd -> refresh -> terminal there
+  byId.get('side-search').value = 'not-this-project';
+  byId.get('side-search').handlers.input(noop());
+  byId.get('workspace-collapse').handlers.click(noop());
   byId.get('new-project').handlers.click(noop());
   await tick();
   const pickReq = posted[posted.length - 1];
   assert.strictEqual(pickReq.cmd, 'pickFolder', '+ Project asks the host for a folder');
-  window.__omnix.reply(pickReq.id, true, JSON.stringify({ path: '/home/you/code/newrepo' }));
+  window.__omnix.reply(pickReq.id, true, JSON.stringify({ path: '/home/you/code/link-to-newrepo' }));
   await tick();
   const addReq = posted[posted.length - 1];
   assert.strictEqual(addReq.cmd, 'projectAdd', 'picked folder is added');
-  assert.deepStrictEqual(addReq.args, { path: '/home/you/code/newrepo' }, 'add sends the folder');
+  assert.deepStrictEqual(addReq.args, { path: '/home/you/code/link-to-newrepo' }, 'add sends the picked folder');
   window.__omnix.reply(addReq.id, true, JSON.stringify({
-    projects: [
-      { path: '/home/you/code/omnix', name: 'omnix' },
-      { path: '/home/you/code/newrepo', name: 'newrepo' }
-    ]
-  }));
-  await tick();
-  const addProjectsReq = lastReq('projects');
-  assert.ok(addProjectsReq, 'add refreshes the list');
-  window.__omnix.reply(addProjectsReq.id, true, JSON.stringify({
+    path: '/home/you/code/newrepo',
     projects: [
       { path: '/home/you/code/omnix', name: 'omnix' },
       { path: '/home/you/code/omnix/packages/tools', name: 'omnix' },
@@ -1346,9 +1427,8 @@ require('./app.js');
     ]
   }));
   await tick();
-  assert.strictEqual(posted[posted.length - 1].cmd, 'historyProjects', 'add reloads session stats');
-  window.__omnix.reply(posted[posted.length - 1].id, true, JSON.stringify({ projects: [] }));
-  await tick();
+  assert.strictEqual(byId.get('side-search').value, '');
+  assert.strictEqual(byId.get('workspace-group-body').hidden, false);
   const spawnReq = lastReq('ptySpawn');
   assert.ok(spawnReq, 'add opens a terminal for the new project');
   assert.strictEqual(spawnReq.args.cwd, '/home/you/code/newrepo', 'terminal starts in the folder');
@@ -1385,11 +1465,51 @@ require('./app.js');
   const featSpawn = posted.slice(beforeFeat).find((r) => r.cmd === 'ptySpawn');
   assert.ok(featSpawn, 'a worktree row opens a terminal');
   assert.strictEqual(featSpawn.args.cwd, '/home/you/code/newrepo-feat', 'in that worktree');
+  const olderHistory = lastReq('historySessions');
   window.__omnix.reply(featSpawn.id, true, '{"paneKey":"tab:feat","pid":92}');
   await tick();
   treeRows = all(newrepoWrap(), (n) => /^wt-row/.test(String(n.className)));
   assert.ok(String(treeRows[1].className).includes('has-agents'),
     'a terminal in a sibling worktree folder still belongs to its project');
+  // Switching between checkout tabs bypasses the project/worktree click handlers.
+  for (const cwd of [spawnReq.args.cwd, featSpawn.args.cwd]) {
+    const tab = byClass('tabstrip-tabs', 'strip-tab').find((n) => n.tabRef.cwd === cwd);
+    const beforeSwitch = posted.length;
+    all(tab, (n) => n.className === 'strip-main')[0].handlers.click(noop());
+    assert.deepStrictEqual(posted.slice(beforeSwitch).filter((r) => r.cmd === 'historySessions').map((r) => r.args.cwd),
+      [cwd], 'Project history follows the newly focused checkout exactly once');
+    window.__omnix.reply(lastReq('historySessions').id, true, '{"sessions":[]}');
+    await tick();
+  }
+
+  // Files targets the selected checkout, not its owning project. Refreshing
+  // before an old reply arrives cannot replace the newer directory listing.
+  byId.get('rs-tab-files').handlers.click(noop());
+  const oldListing = lastReq('fsList');
+  assert.strictEqual(oldListing.args.root, featSpawn.args.cwd);
+  byId.get('files-refresh').handlers.click(noop());
+  const freshListing = lastReq('fsList');
+  window.__omnix.reply(freshListing.id, true, JSON.stringify({ entries: [
+    { path: 'constructor', name: 'constructor', dir: true },
+    { path: 'fresh', name: 'fresh', dir: false }
+  ] }));
+  window.__omnix.reply(oldListing.id, true, JSON.stringify({ entries: [{ path: 'stale', name: 'stale' }] }));
+  await tick();
+  assert.match(byId.get('files-tree').textContent, /fresh/);
+  assert.doesNotMatch(byId.get('files-tree').textContent, /stale/);
+  const ctor = all(byId.get('files-tree'), (n) => n.dataset.path === 'constructor')[0];
+  byId.get('files-tree').handlers.click({ target: { closest: () => ctor } });
+  assert.strictEqual(lastReq('fsList').args.path, 'constructor', 'real directory names never collide with map methods');
+  byId.get('rs-tab-agents').handlers.click(noop());
+  const primaryBefore = posted.length;
+  treeRows[0].handlers.click(noop());
+  await tick();
+  assert.strictEqual(lastReq('historySessions').args.cwd, spawnReq.args.cwd, 'primary row selects the main checkout');
+  assert.ok(!posted.slice(primaryBefore).some((r) => r.cmd === 'ptySpawn'), 'existing main terminal is reused');
+  window.__omnix.reply(lastReq('historySessions').id, true, '{"sessions":[]}');
+  window.__omnix.reply(olderHistory.id, false, '{"message":"obsolete checkout lookup"}');
+  await tick();
+  assert.doesNotMatch(byId.get('history-list').textContent, /obsolete checkout lookup/);
 
   // a pane that opens in a worktree made after the last read re-reads .git
   const beforeWorker = posted.length;
@@ -1614,12 +1734,18 @@ require('./app.js');
   const updateReq = posted.find((r) => r.cmd === 'updateCheck');
   assert.ok(updateReq, 'boot checks for updates');
   window.__omnix.reply(updateReq.id, true,
-    '{"available":true,"current":"0.6.0","version":"0.6.1"}');
+    '{"available":true,"current":"0.6.0","version":"0.6.1","notes":"Fix sidebar scrolling.\\n<img src=x>","preview":"https://untrusted.invalid/preview.png"}');
   await tick();
   assert.strictEqual(byId.get('update-chip').hidden, false, 'update chip appears');
   assert.strictEqual(byId.get('update-chip').textContent, 'Update 0.6.1');
+  assert.strictEqual(byId.get('update-notes').textContent, 'Fix sidebar scrolling.\n<img src=x>');
+  assert.strictEqual(byId.get('update-preview').hidden, true);
+  byId.get('update-dismiss').handlers.click(noop());
   const beforeUpdate = posted.length;
   byId.get('update-chip').handlers.click(noop());
+  assert.strictEqual(byId.get('update-notice').hidden, false);
+  assert.strictEqual(posted.length, beforeUpdate, 'viewing notes must not start installation');
+  byId.get('update-install').handlers.click(noop());
   assert.strictEqual(posted[posted.length - 1].cmd, 'updateInstall', 'chip downloads the release');
   window.__omnix.reply(posted[posted.length - 1].id, true,
     '{"ok":true,"quit":false,"message":"opened"}');
@@ -1634,8 +1760,9 @@ require('./app.js');
   assert.ok(usageReq, 'usage modal reads quotas');
   window.__omnix.reply(usageReq.id, true, JSON.stringify({
     ram: { totalBytes: 16 * 1024 * 1024 * 1024, usedBytes: 6 * 1024 * 1024 * 1024 },
+    unknown: ['claude', 'codex:akun2'],
     agents: [
-      { agent: 'codex', plan: 'free', windows: [
+      { agent: 'codex', plan: 'free', credits: { balance: 0 }, windows: [
         { kind: 'primary', usedPercent: 100, resetsInSeconds: 900, windowMinutes: 300 },
         { kind: 'secondary', usedPercent: 11, resetsInSeconds: 4000, windowMinutes: 10080 }
       ] },
@@ -1649,23 +1776,62 @@ require('./app.js');
   }));
   await tick();
   const limits = byClass('usage-list', 'usage-row');
-  assert.strictEqual(limits.length, 2, 'one quota line per agent');
+  assert.strictEqual(limits.length, 4, 'compact lists measured and unreported accounts once');
   const codexName = all(limits[0], (n) => n.className === 'usage-name')[0];
   assert.strictEqual(codexName.textContent, 'Codex', 'agent name is readable');
   const codexPlan = all(limits[0], (n) => n.className === 'usage-plan')[0];
   assert.match(codexPlan.textContent, /Free/, 'plan is shown');
-  const codexWhen = all(limits[0], (n) => n.className === 'usage-window')[0];
-  assert.match(codexWhen.textContent, /resets in/, 'reset countdown is shown');
+  assert.strictEqual(all(limits[0], (n) => n.className === 'usage-row-reset')[0].textContent, '15m');
   const codexPct = all(limits[0], (n) => n.className === 'usage-window-pct')[0];
-  assert.strictEqual(codexPct.textContent, '100% used', 'the tightest window wins');
-  const fallback = all(limits[0], (n) => n.className === 'usage-fallback')[0];
-  assert.ok(fallback, 'a full quota exposes the fallback action');
-  assert.strictEqual(limits[0].children[limits[0].children.length - 2], fallback,
-    'fallback sits before the chevron, not in a clipped fourth row');
+  assert.strictEqual(codexPct.textContent, '100%', 'the tightest window wins');
+  const inspect = byId.get('usage-inspect');
+  assert.strictEqual(quotaInspector.hidden, true, 'quota opens list-only, even after data arrives');
+  limits[0].handlers.mouseenter();
+  assert.strictEqual(quotaInspector.hidden, false, 'hover reveals selected quota');
+  assert.match(inspect.textContent, /0 credits remaining/, 'reported zero is not missing');
+  assert.ok(byClass('usage-inspect', 'usage-fallback').length, 'full account has a fallback action');
+  const profileInput = byClass('usage-profile-form', 'input')[0];
+  // Crossing from a row to the adjacent form exits the row and list, not the dialog.
+  for (const from of [limits[0], byId.get('usage-list')]) {
+    if (from.handlers.mouseleave) from.handlers.mouseleave({ relatedTarget: profileInput });
+  }
+  assert.strictEqual(quotaInspector.hidden, false, 'pointer can cross into account controls');
+  quotaBox.handlers.focusout({ relatedTarget: profileInput });
+  profileInput.focus();
+  quotaBox.handlers.mouseleave();
+  assert.strictEqual(quotaInspector.hidden, false, 'editing an account survives pointer exit');
+  byId.get('usage-open').focus();
+  quotaBox.handlers.focusout({ relatedTarget: document.activeElement });
+  assert.strictEqual(quotaInspector.hidden, true, 'focus leaving popup collapses inspector');
   assert.strictEqual(limits[0].children[limits[0].children.length - 1].className, 'usage-chev',
     'the chevron remains the last column');
   const agPct = all(limits[1], (n) => n.className === 'usage-window-pct')[0];
-  assert.strictEqual(agPct.textContent, '1% used', 'antigravity reports remaining quota');
+  assert.strictEqual(agPct.textContent, '1%', 'tightest Antigravity window');
+  limits[1].handlers.mouseenter();
+  assert.match(inspect.textContent, /Gemini Models · Weekly/);
+  assert.match(inspect.textContent, /Usage creditsNot reported/);
+  assert.strictEqual(byClass('usage-inspect', 'usage-bar').length, 2, 'only reported windows have bars');
+  quotaBox.handlers.mouseleave();
+  assert.strictEqual(quotaInspector.hidden, true, 'leaving popup ends hover preview');
+  limits[2].handlers.focus();
+  assert.strictEqual(quotaInspector.hidden, false, 'row focus reveals inspector');
+  assert.match(inspect.textContent, /Quota windows not reported/);
+  assert.doesNotMatch(limits[2].textContent + inspect.textContent, /0%|resets in|\$/);
+  quotaBox.handlers.mouseleave();
+  limits[3].handlers.click({ detail: 1 });
+  assert.strictEqual(quotaInspector.hidden, false, 'tap opens collapsed account details');
+  assert.match(inspect.textContent, /akun2/);
+  assert.doesNotMatch(inspect.textContent, /100%|credits remaining/, 'profile never inherits system quota');
+  limits[0].handlers.click({ detail: 0 });
+  assert.strictEqual(document.activeElement, quotaInspector, 'keyboard activation reaches account controls');
+  assert.match(inspect.textContent, /Codex/);
+  assert.strictEqual(limits[0].getAttribute('aria-expanded'), 'true');
+  byId.get('usage-sort').handlers.click();
+  assert.deepStrictEqual(byClass('usage-list', 'usage-row').map(n => n.dataset.agent), ['antigravity', 'codex', 'claude', 'codex:akun2']);
+  quotaModes[1].handlers.click({currentTarget: quotaModes[1]});
+  assert.strictEqual(byClass('usage-list', 'usage-row').length, 6, 'detailed shows four windows plus both unreported accounts');
+  assert.match(inspect.textContent, /Codex/, 'mode and sort retain selected account');
+  quotaModes[0].handlers.click({currentTarget: quotaModes[0]});
 
   // the same snapshot fills the compact strip in the status bar
   assert.strictEqual(byId.get('usage-chip').hidden, false, 'AI chip appears with data');
@@ -1680,6 +1846,13 @@ require('./app.js');
     'the bar leaves reset times to the menu');
   const stripMarks = byClass('usage-strip', 'usage-mark');
   assert.strictEqual(stripMarks.length, 2, 'each entry has a brand mark');
+  byId.get('usage-close').handlers.click();
+  assert.strictEqual(document.activeElement, byId.get('usage-open'), 'close restores focus to quota chip');
+  byId.get('usage-open').handlers.click();
+  assert.strictEqual(quotaInspector.hidden, true, 'reopening with cached quotas forgets previous selection');
+  const cachedQuotaReq = lastReq('usage');
+  window.__omnix.reply(cachedQuotaReq.id, true, '{"agents":[]}');
+  await tick();
   const beforeUsage = posted.length;
   byId.get('usage-strip-refresh').handlers.click(noop());
   assert.strictEqual(posted.length, beforeUsage + 1, 'strip refresh reads quotas again');
@@ -1694,8 +1867,134 @@ require('./app.js');
   const emptyText = all(emptyEntry,
     (n) => n !== emptyEntry && n.className === 'usage-pct')[0];
   assert.strictEqual(emptyText.textContent, 'AI –', 'the empty entry reads AI -');
-  byId.get('usage-close').handlers.click(noop());
-  assert.strictEqual(byId.get('usage-modal').hidden, true, 'usage menu closes');
+  const clickUsage = (id) => byId.get(id).handlers.click();
+  clickUsage('usage-details');
+  const firstAnalytics = lastReq('usageAnalytics');
+  assert.strictEqual(byId.get('usage-modal').hidden, true, 'details leaves quota menu');
+  assert.strictEqual(byId.get('analytics-modal').hidden, false);
+  const days = byId.get('analytics-days');
+  const periodButtons = [1, 7, 30, 90].map((n) => {
+    const target = days.appendChild(fakeEl('button')); target.dataset.days = String(n); return target;
+  });
+  days.handlers.click({ target: periodButtons[2] });
+  assert.strictEqual(lastReq('usageAnalytics').args.days, 30);
+  assert.strictEqual(periodButtons[2].getAttribute('aria-pressed'), 'true');
+  const asOf = Date.UTC(2026, 5, 12, 12) / 1000;
+  function analyticsReply(req, rows) { window.__omnix.reply(req.id, true, JSON.stringify({ asOf, rows })); }
+  const row = { day: '2026-06-12', agent: 'omp', model: 'anthropic/claude-sonnet-4', sessions: 2,
+    pricedSessions: 1, input: 100, cacheRead: 40, cacheWrite: 3, output: 7, cost: .25 };
+  analyticsReply(lastReq('usageAnalytics'), [row, { ...row, agent: 'codex', model: '<private>',
+    input: 50, sessions: 1, pricedSessions: 0, cost: null },
+    { ...row, day: '2026-06-11', model: 'gpt-5', sessions: 1, pricedSessions: 1,
+      cost: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+    { ...row, agent: 'opencode', sessions: 1, pricedSessions: 1, cost: 0,
+      input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }]);
+  await tick();
+  analyticsReply(firstAnalytics, []);
+  await tick();
+  const totals = byId.get('analytics-totals'), breakdown = byId.get('analytics-breakdown');
+  assert.strictEqual(byId.get('analytics-overview').hidden, false, 'superseded request cannot clear newer period');
+  assert.match(totals.textContent, /\$0\.25 \(partial\)/);
+  assert.match(totals.textContent, /250/);
+  assert.match(totals.textContent, /3 \/ 5 sessions/);
+  assert.strictEqual(breakdown.children.length, 3, 'same model/day across launchers combines');
+  assert.strictEqual(breakdown.children[0].children[3].textContent, '3');
+  const summary = byId.get('analytics-provider-list');
+  assert.match(summary.textContent, /Anthropic.*OpenAI.*Unknown provider/);
+  assert.match(summary.children[0].children[0].children[0].innerHTML, /<svg/);
+  assert.match(breakdown.children[0].children[1].textContent, /Anthropic/);
+  assert.strictEqual(breakdown.children[0].children[1].children[0].children[0].innerHTML,
+    summary.children[0].children[0].children[0].innerHTML, 'model family mark matches summary');
+  const chartPart = (cls) => byClass('analytics-chart', 'analytics-' + cls)[0];
+  const inspector = chartPart('inspector'), tip = chartPart('tooltip');
+  inspector.getBoundingClientRect = () => ({ left: 10, width: 300 });
+  const graph = inspector.children[0], firstDetail = breakdown.children[0];
+  assert.ok(tip.hidden);
+  inspector.handlers.pointermove({ clientX: 310 });
+  assert.strictEqual(tip.dataset.day, '2026-06-12');
+  assert.strictEqual(tip.hidden, false);
+  assert.match(tip.textContent, /Anthropic\$0\.25 \(partial\).*OpenAINo sessions.*Unknown providerUnpriced/);
+  inspector.handlers.pointerleave(); assert.ok(tip.hidden);
+  inspector.handlers.focus(); assert.strictEqual(tip.hidden, false);
+  inspector.handlers.keydown({ key: 'ArrowLeft', preventDefault: noop });
+  assert.match(inspector.getAttribute('aria-valuetext'), /2026-06-11 UTC.*OpenAI: \$0\.00/);
+  inspector.handlers.keydown({ key: 'Home', preventDefault: noop });
+  assert.match(tip.textContent, /2026-05-13 UTC.*No sessions/);
+  inspector.handlers.pointerdown({ pointerType: 'touch', clientX: 310 });
+  assert.strictEqual(tip.dataset.day, '2026-06-12');
+  assert.strictEqual(inspector.children[0], graph, 'inspection keeps plotted series');
+  assert.strictEqual(breakdown.children[0], firstDetail, 'inspection keeps report rows');
+  inspector.handlers.blur(); assert.ok(tip.hidden);
+  const providers = byId.get('analytics-providers');
+  providers.focus(); providers.value = 'Unknown provider'; providers.handlers.change();
+  assert.strictEqual(document.activeElement, providers, 'filter keeps keyboard focus');
+  assert.match(totals.textContent, /Unpriced/);
+  assert.ok(!totals.textContent.includes('$0.00'), 'unknown cost is not a zero bill');
+  assert.match(byId.get('analytics-chart').textContent, /No cost estimates/);
+  assert.strictEqual(breakdown.children.length, 1);
+  assert.strictEqual(breakdown.children[0].children[2].textContent, '<private>');
+  clickUsage('analytics-tokens');
+  assert.strictEqual(byId.get('analytics-total').textContent, '100');
+  assert.match(byId.get('analytics-mix').textContent, /Cache read40/);
+  providers.value = ''; providers.handlers.change();
+  assert.strictEqual(byId.get('analytics-total').textContent, '250');
+  assert.match(summary.textContent, /Anthropic.*Unknown provider.*OpenAI/, 'token counts outrank measured zero');
+  chartPart('inspector').handlers.focus();
+  assert.match(chartPart('tooltip').textContent, /Anthropic150.*Unknown provider100/);
+  days.handlers.click({ target: periodButtons[3] });
+  const sparse = { ...row, model: 'oc/deepseek-v3', sessions: 1, pricedSessions: 1, cost: .000003 };
+  analyticsReply(lastReq('usageAnalytics'), [sparse, { ...sparse, model: 'gpt-5', cost: 42 },
+    { ...sparse, day: '2026-05-01' }, { ...sparse, day: '2026-05-01', model: 'claude-opus' },
+    { ...sparse, day: '2026-05-02', model: 'qwen3', cost: 0 },
+    { ...sparse, day: '2026-05-03', model: 'kimi', pricedSessions: 0, cost: null },
+    { ...sparse, day: '2026-05-04', model: 'gemini', cost: .000003 }]);
+  await tick();
+  clickUsage('analytics-cost');
+  assert.match(summary.textContent, /OpenAI.*DeepSeek.*Anthropic.*Google.*Alibaba.*Moonshot/, 'rank raw cost, then name on ties, then zero before unpriced');
+  const marks = chartPart('inspector').children[0].children.filter((node) => node.tagName === 'rect');
+  assert.strictEqual(marks.length, 4, 'one mark per priced UTC day; missing and unpriced days remain gaps');
+  assert.strictEqual(marks[1].getAttribute('class'), 'analytics-zero');
+  assert.strictEqual(Number(marks[3].getAttribute('height')), 144, 'full daily spike fits chart');
+  assert.ok(Math.abs(Number(marks[0].getAttribute('height')) / Number(marks[2].getAttribute('height')) - 2) < 1e-9, 'tiny bars retain summed daily proportions');
+  assert.match(chartPart('tooltip').textContent, /DeepSeek\$0\.000003/);
+  assert.ok(chartPart('axis').children.length > 2, 'long range has intermediate date labels');
+  days.handlers.click({ target: periodButtons[0] });
+  window.__omnix.reply(lastReq('usageAnalytics').id, false, '{"message":"database unavailable"}');
+  await tick();
+  assert.match(byId.get('analytics-status').textContent, /Refresh to retry/);
+  assert.strictEqual(byId.get('analytics-overview').hidden, true, 'do not mislabel stale data as current');
+  clickUsage('analytics-refresh');
+  analyticsReply(lastReq('usageAnalytics'), []);
+  await tick();
+  assert.match(byId.get('analytics-status').textContent, /No indexed sessions/);
+  clickUsage('analytics-refresh');
+  analyticsReply(lastReq('usageAnalytics'), [null]);
+  await tick();
+  assert.match(byId.get('analytics-status').textContent, /Refresh to retry/);
+  clickUsage('analytics-refresh');
+  analyticsReply(lastReq('usageAnalytics'), Array.from({ length: 30 }, (_, i) => ({ ...row, model: 'model-' + i })));
+  await tick();
+  assert.strictEqual(breakdown.children.length, 25, 'large breakdown paginates');
+  clickUsage('analytics-next');
+  assert.strictEqual(breakdown.children.length, 5);
+  assert.strictEqual(byId.get('analytics-next').disabled, true);
+  assert.match(byId.get('analytics-page-label').textContent, /26–30 of 30/);
+  docHandlers.keydown({ key: 'Escape', preventDefault: noop });
+  assert.strictEqual(byId.get('analytics-modal').hidden, true);
+  assert.strictEqual(document.activeElement, byId.get('usage-open'));
+  docHandlers.keydown({ key: 'k', ctrlKey: true, preventDefault: noop });
+  byId.get('palette-input').value = 'Usage Dashboard';
+  byId.get('palette-input').handlers.input();
+  byId.get('palette-input').handlers.keydown({ key: 'Enter', preventDefault: noop });
+  assert.strictEqual(byId.get('analytics-modal').hidden, false, 'palette opens report directly');
+  const pendingAnalytics = lastReq('usageAnalytics');
+  clickUsage('analytics-limits');
+  assert.strictEqual(byId.get('usage-modal').hidden, false, 'limits opens live quota controls');
+  analyticsReply(pendingAnalytics, [row]);
+  window.__omnix.reply(lastReq('usage').id, true, '{"agents":[]}');
+  await tick();
+  assert.strictEqual(byId.get('analytics-modal').hidden, true, 'late analytics reply cannot reopen report');
+  clickUsage('usage-close');
 
   // memory has its own menu and its own RPC, separate from AI quotas
   docHandlers.visibilitychange();
@@ -2280,6 +2579,18 @@ require('./app.js');
   archived().handlers.click();
   assert.strictEqual(archived().textContent, '▸Saved sessions1', 'OpenCode aliases share a single saved entry');
   const archivedRow = sessionRows().find((n) => n.title.endsWith('ses_continued'));
+  const forgetSaved = archivedRow.parentNode.children[1];
+  forgetSaved.handlers.click();
+  byId.get('confirm-cancel').handlers.click();
+  await tick();
+  assert.strictEqual(lastReq('forgetSavedSession'), null, 'cancel keeps the saved session');
+  forgetSaved.handlers.click();
+  byId.get('confirm-ok').handlers.click();
+  await tick();
+  const forgetReq = lastReq('forgetSavedSession');
+  assert.deepStrictEqual(forgetReq.args, {agent: 'opencode', sessionId: archive.session_id, cwd: root});
+  window.__omnix.reply(forgetReq.id, false, '{"message":"read-only fixture"}');
+  await tick();
   archivedRow.handlers.click();
   archivedRow.handlers.click();
   const launch = lastReq('ptySpawn');
@@ -2291,7 +2602,8 @@ require('./app.js');
   assert.strictEqual(archived(), undefined, 'an open session is not duplicated in Saved sessions');
   const resumed = all(byId.get('tabstrip-tabs'), (row) => row.tabRef &&
     row.tabRef.paneKey === launch.args.paneKey)[0];
-  all(resumed, (n) => n.className === 'strip-close')[0].handlers.click({ stopPropagation: noop });
+  const liveSidebar = sessionRows().find(n => n.title === 'Running in this window' && n.textContent.includes('OpenCode'));
+  liveSidebar.parentNode.children[1].handlers.click();
   await tick();
   byId.get('confirm-ok').handlers.click();
   await tick();
@@ -2304,7 +2616,82 @@ require('./app.js');
   await tick();
   assert.strictEqual(archived(), undefined, 'a late exit from the closed tab cannot affect the resumed session');
 
-  console.log('selftest ok: rpc, reply/emit, sidebar, projects+sessions, settings, splits, palette, tabs, links, sessions, status, updates, attention, tab keys, handoff rows, team, quick commands, go to file, keep awake');
+  const folder = { name: 'My folder', path: '/folder with spaces', kind: 'folder', selector: 'folder:workspace-1', worktrees: [] };
+  const checkout = { name: 'feature', path: '/repo/feature', kind: 'git', worktrees: [] };
+  const pins = [folder, checkout];
+  const pinRow = (path) => byClass('workspace-list', 'proj-row').find((r) => r.attrs['aria-label'].endsWith(path));
+  const replyPins = (req, projects) => window.__omnix.reply(req.id, true, JSON.stringify({ projects }));
+  byId.get('workspace-refresh').handlers.click();
+  replyPins(lastReq('projects'), pins);
+  replyPins(lastReq('historyProjects'), []);
+  await tick();
+  // A stale refresh may finish after the attachment edit.
+  byId.get('workspace-refresh').handlers.click();
+  const stalePins = lastReq('projects'), staleStats = lastReq('historyProjects');
+  assert.strictEqual(byClass('workspace-list', 'proj-attach').length, 0, 'checkout action does not displace remove onto another row');
+  const removeButton = byClass('workspace-list', 'proj-remove')[0];
+  const beforeNestedKey = posted.length;
+  pinRow(folder.path).handlers.keydown({ target: removeButton, currentTarget: pinRow(folder.path),
+    key: 'Enter', preventDefault: noop });
+  assert.ok(!posted.slice(beforeNestedKey).some((r) => r.cmd === 'ptySpawn'),
+    'keyboard activation of a child control must not also open its project');
+  pinRow(folder.path).handlers.click(noop());
+  const pickCheckout = () => {
+    docHandlers.keydown({ key: 'k', ctrlKey: true, preventDefault: noop });
+    byId.get('palette-input').value = 'Attach Existing Git Checkout';
+    byId.get('palette-input').handlers.input(noop());
+    byId.get('palette-input').handlers.keydown({ key: 'Enter', preventDefault: noop });
+  };
+  pickCheckout();
+  window.__omnix.reply(lastReq('pickFolder').id, true, '{"path":null}');
+  await tick();
+  assert.strictEqual(lastReq('projectAttach'), null, 'cancel leaves metadata unchanged');
+  pickCheckout();
+  window.__omnix.reply(lastReq('pickFolder').id, true, JSON.stringify({ path: checkout.path }));
+  await tick();
+  const attachment = lastReq('projectAttach');
+  assert.deepStrictEqual(attachment.args, { path: folder.selector, checkout: checkout.path });
+  replyPins(attachment, [{ ...folder, worktrees: [{ path: checkout.path, attached: true, branch: 'my-feature' }] }, checkout]);
+  replyPins(stalePins, pins);
+  replyPins(staleStats, []);
+  await tick();
+  const attachedRow = byClass('workspace-list', 'wt-row')[0];
+  assert.match(attachedRow.textContent, /my-feature.*attached/);
+  attachedRow.handlers.click(noop());
+  const inFolder = lastReq('ptySpawn');
+  assert.strictEqual(inFolder.args.cwd, checkout.path);
+  window.__omnix.reply(inFolder.id, true, '{"pid":301}');
+  await tick();
+  assert.ok(pinRow(folder.path).parentNode.className.includes('is-active'));
+  pinRow(checkout.path).handlers.click(noop());
+  const inRepo = lastReq('ptySpawn');
+  assert.notStrictEqual(inRepo.id, inFolder.id, 'same checkout pinned separately gets its own scope');
+  window.__omnix.reply(inRepo.id, true, '{"pid":302}');
+  await tick();
+  attachedRow.handlers.click(noop());
+  assert.ok(pinRow(folder.path).parentNode.className.includes('is-active'), 'attached row reuses its own pane');
+  assert.strictEqual(lastReq('ptySpawn').id, inRepo.id);
+  docHandlers.keydown({ key: 'k', ctrlKey: true, preventDefault: noop });
+  byId.get('palette-input').value = 'Detach Checkout';
+  byId.get('palette-input').handlers.input(noop());
+  assert.match(paletteRows()[0].textContent, /Detach Checkout: \/repo\/feature/);
+  byId.get('palette-input').handlers.keydown({ key: 'Enter', preventDefault: noop });
+  await tick();
+  const detach = lastReq('projectDetach');
+  assert.deepStrictEqual(detach.args, attachment.args);
+  window.__omnix.reply(detach.id, false, '{"message":"store busy"}');
+  await tick();
+  assert.match(byClass('workspace-list', 'wt-row')[0].textContent, /attached/);
+  byClass('workspace-list', 'wt-detach')[0].handlers.click(noop());
+  await tick();
+  replyPins(lastReq('projectDetach'), pins);
+  await tick();
+  assert.strictEqual(byClass('workspace-list', 'wt-detach').length, 0);
+  assert.ok(pinRow(checkout.path).parentNode.className.includes('is-active'));
+  assert.ok(all(byId.get('tabstrip-tabs'), (n) => n.tabRef && n.tabRef.paneKey === inFolder.args.paneKey).length,
+    'detaching keeps the running terminal in the remaining checkout scope');
+
+  console.log('selftest ok: rpc, reply/emit, sidebar, projects+sessions, folder attachments, checkout files, settings, splits, palette, tabs, links, sessions, status, updates, attention, tab keys, handoff rows, team, quick commands, go to file, keep awake');
   process.exit(0);
 })().catch((err) => {
   console.error(err && err.stack ? err.stack : err);

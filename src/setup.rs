@@ -134,7 +134,7 @@ pub fn load(root: &Path) -> State {
 /// Show the wizard only on a genuinely new workspace. A saved project means
 /// the person already chose where they work, even if this file is missing.
 pub fn needed(root: &Path) -> bool {
-    !store_path(root).exists() && crate::projects::load(root).is_empty()
+    !store_path(root).exists() && crate::projects::load(root).is_ok_and(|p| p.is_empty())
 }
 
 pub fn payload(root: &Path) -> Value {

@@ -5,32 +5,17 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Travels with every terminal. The app writes this to `.omnix/agent-guide.md`
-/// and exports the path as `OMNIX_HARNESS_GUIDE`.
-const AGENT_GUIDE: &str = include_str!("../harness/AGENT.md");
+pub use crate::harness::install_guide;
 
-pub fn install_guide(root: &Path) -> Result<()> {
-    let path = root.join(".omnix").join("agent-guide.md");
-    let changed = std::fs::read_to_string(&path)
-        .map(|current| current != AGENT_GUIDE)
-        .unwrap_or(true);
-    if changed {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        std::fs::write(&path, AGENT_GUIDE)?;
-    }
-    Ok(())
-}
-
-fn browser_env(cmd: &mut CommandBuilder) {
-    let guide = crate::root().join(".omnix").join("agent-guide.md");
+fn browser_env(cmd: &mut CommandBuilder, root: &Path) -> Result<()> {
+    let guide = crate::harness::guide_path(root)?;
     cmd.env("OMNIX_BROWSER", "lightpanda");
-    cmd.env("OMNIX_HARNESS_GUIDE", guide.to_string_lossy().to_string());
+    cmd.env(crate::harness::ENV, guide);
     cmd.env("OMNIX_LIGHTPANDA", crate::browser::binary());
     if let Ok(exe) = std::env::current_exe() {
         cmd.env("OMNIX_BROWSER_MCP", exe.to_string_lossy().to_string());
     }
+    Ok(())
 }
 
 /// Each terminal is its own browser-session owner. An agent can then stop its
@@ -49,42 +34,13 @@ fn terminal_identity() -> String {
     )
 }
 
-fn escape_toml(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 16);
-    for ch in text.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            ch => out.push(ch),
-        }
-    }
-    out
-}
-
-fn has_flag(argv: &[String], needle: &str) -> bool {
-    argv.iter()
-        .any(|arg| arg == needle || arg.starts_with(&format!("{needle}=")))
-}
-
-/// Deliver the harness rules through each CLI's own supported mechanism. The
-/// user's project files are never touched: Claude gets an extra system prompt,
-/// Codex gets a developer-instructions config override, and Antigravity gets a
-/// guide directory added to its workspace (it reads `GEMINI.md`/`AGENTS.md`).
 pub fn harness_args(root: &Path, agent: &str, argv: &[String]) -> Result<Vec<String>> {
-    install_guide(root)?;
-    let guide_dir = root.join(".omnix").join("agent-guide");
-    let mut out = Vec::new();
+    let mut out = crate::harness::args(root, agent, argv)?;
+    let guide_dir = crate::harness::guide_path(root)?.with_extension("");
     match crate::agent::base_agent(agent) {
         "claude" => {
-            if !has_flag(argv, "--append-system-prompt") {
-                out.push("--append-system-prompt".into());
-                out.push(AGENT_GUIDE.to_string());
-            }
             // Status hooks for this launch only; a user `--settings` wins.
-            if !has_flag(argv, "--settings") {
+            if !crate::harness::has_flag(argv, "--settings") {
                 if let Some(file) = crate::status_hooks::claude_settings_file(&guide_dir) {
                     out.push("--settings".into());
                     out.push(file.to_string_lossy().into_owned());
@@ -92,16 +48,6 @@ pub fn harness_args(root: &Path, agent: &str, argv: &[String]) -> Result<Vec<Str
             }
         }
         "codex" => {
-            let already = argv.iter().any(|arg| {
-                arg.contains("developer_instructions") || arg.contains("model_instructions_file")
-            });
-            if !already {
-                out.push("-c".into());
-                out.push(format!(
-                    "developer_instructions=\"{}\"",
-                    escape_toml(AGENT_GUIDE)
-                ));
-            }
             let has_notify = argv
                 .iter()
                 .any(|arg| arg.trim_start().starts_with("notify"));
@@ -115,20 +61,6 @@ pub fn harness_args(root: &Path, agent: &str, argv: &[String]) -> Result<Vec<Str
                     out.push(arg);
                 }
             }
-        }
-        "antigravity" => {
-            std::fs::create_dir_all(&guide_dir)?;
-            for name in ["GEMINI.md", "AGENTS.md"] {
-                let path = guide_dir.join(name);
-                let changed = std::fs::read_to_string(&path)
-                    .map(|current| current != AGENT_GUIDE)
-                    .unwrap_or(true);
-                if changed {
-                    std::fs::write(&path, AGENT_GUIDE)?;
-                }
-            }
-            out.push("--add-dir".into());
-            out.push(guide_dir.to_string_lossy().into_owned());
         }
         _ => {}
     }
@@ -170,7 +102,7 @@ fn path_with_exe_dir(
     std::env::join_paths(dirs).ok()
 }
 
-fn open(cmd: CommandBuilder, cwd: &Path) -> Result<Spawned> {
+fn open(cmd: CommandBuilder, cwd: &Path, root: &Path) -> Result<Spawned> {
     let mut cmd = cmd;
     cmd.cwd(cwd);
     if let Ok(exe) = std::env::current_exe() {
@@ -186,7 +118,7 @@ fn open(cmd: CommandBuilder, cwd: &Path) -> Result<Spawned> {
     let identity = terminal_identity();
     cmd.env("OMNIX_OWNER", &identity);
     cmd.env("OMNIX_BROWSER_SESSION", &identity);
-    browser_env(&mut cmd);
+    browser_env(&mut cmd, root)?;
     let pair = portable_pty::native_pty_system().openpty(PtySize {
         rows: 24,
         cols: 80,
@@ -222,7 +154,7 @@ pub fn spawn_command(line: &str, cwd: &Path) -> Result<Spawned> {
     for arg in parts {
         cmd.arg(arg);
     }
-    open(cmd, cwd)
+    open(cmd, cwd, &crate::root())
 }
 
 /// Spawn one program with exact argv entries. No shell parsing, so a worktree
@@ -232,7 +164,7 @@ pub fn spawn_program(bin: &str, args: &[&str], cwd: &Path) -> Result<Spawned> {
     for arg in args {
         cmd.arg(arg);
     }
-    open(cmd, cwd)
+    open(cmd, cwd, &crate::root())
 }
 
 /// Resolve the binary and the full argv/env for an agent launch: saved extra
@@ -317,7 +249,7 @@ pub fn spawn_agent_with(
     for (key, value) in extra_env {
         cmd.env(key, value);
     }
-    open(cmd, cwd)
+    open(cmd, cwd, root)
 }
 
 /// Open the agent's own sign-in flow inside a profile. Omnix passes only the
@@ -343,7 +275,7 @@ pub fn spawn_login(root: &Path, name: &str, cwd: &Path) -> Result<(Spawned, Opti
     for (key, value) in crate::agent::prepare_profile(root, name)? {
         cmd.env(key, value);
     }
-    let spawned = open(cmd, cwd)?;
+    let spawned = open(cmd, cwd, root)?;
     let prompt = type_login.then(|| "/login".to_string());
     Ok((spawned, prompt))
 }
@@ -351,38 +283,14 @@ pub fn spawn_login(root: &Path, name: &str, cwd: &Path) -> Result<(Spawned, Opti
 /// Spawn a shell, or resume an agent TUI directly in the pty.
 /// Agent args come from `agent::resume_args`, so the id is validated first.
 pub fn spawn(shell: Option<&str>, cwd: &Path, agent: Option<(&str, &str)>) -> Result<Spawned> {
-    let cmd = match agent {
-        Some((name, session)) => {
-            let bin = crate::agent::resolve(name)
-                .or_else(|| crate::agent::launch_cmd(name).map(std::path::PathBuf::from))
-                .with_context(|| format!("unknown agent '{name}'"))?;
-            let mut cmd = CommandBuilder::new(bin);
-            for arg in crate::agent::isolation_args(name) {
-                cmd.arg(arg);
-            }
-            for arg in crate::agent::profile_isolation_args(&crate::root(), name) {
-                cmd.arg(arg);
-            }
-            for arg in crate::agent::resume_args(name, session)? {
-                cmd.arg(arg);
-            }
-            for (key, value) in crate::agent::config_for(&crate::root(), name).env_list() {
-                cmd.env(key, value);
-            }
-            for (key, value) in crate::agent::prepare_profile(&crate::root(), name)? {
-                cmd.env(key, value);
-            }
-            cmd
-        }
-        None => {
-            let shell = shell
-                .map(str::to_string)
-                .or_else(|| std::env::var("SHELL").ok())
-                .unwrap_or_else(default_shell);
-            CommandBuilder::new(shell)
-        }
-    };
-    open(cmd, cwd)
+    if let Some((name, session)) = agent {
+        return spawn_agent_with(&crate::root(), name, Some(session), cwd, &[], &[]);
+    }
+    let shell = shell
+        .map(str::to_string)
+        .or_else(|| std::env::var("SHELL").ok())
+        .unwrap_or_else(default_shell);
+    open(CommandBuilder::new(shell), cwd, &crate::root())
 }
 
 #[cfg(all(test, unix))]
@@ -514,6 +422,20 @@ mod tests {
         assert!(dir.join("GEMINI.md").is_file());
         assert!(dir.join("AGENTS.md").is_file());
         assert!(root.join(".omnix").join("agent-guide.md").is_file());
+
+        let (_, argv, _) = agent_argv(&root, "omp:worker", Some("abc")).unwrap();
+        let i = argv.iter().position(|a| a == "--add-dir").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&argv[i + 1]).join("AGENTS.md")).unwrap(),
+            crate::harness::GUIDE
+        );
+        assert_eq!(&argv[argv.len() - 2..], ["--resume", "abc"]);
+        let mut cmd = CommandBuilder::new("unused");
+        browser_env(&mut cmd, &root).unwrap();
+        assert_eq!(
+            cmd.get_env(crate::harness::ENV),
+            Some(crate::harness::guide_path(&root).unwrap().as_os_str())
+        );
 
         let other = harness_args(&root, "kiro", &[]).unwrap();
         assert!(other.is_empty(), "unknown CLIs keep their argv: {other:?}");

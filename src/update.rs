@@ -17,18 +17,23 @@ const UA: &str = "omnix-updater";
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
+    body: Option<String>,
     assets: Vec<Asset>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Asset {
     name: String,
     browser_download_url: String,
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 struct Update {
     version: String,
     asset: Asset,
+    notes: String,
+    preview: Option<String>,
 }
 
 /// Latest release when it is newer than this build, otherwise `None`.
@@ -42,12 +47,20 @@ fn check() -> Result<Option<Update>> {
     let Some(asset) = pick_asset(&release.assets) else {
         bail!("release {version} has no package for this platform");
     };
+    let preview_url = format!(
+        "https://github.com/Zwart04/omnix/releases/download/{}/release-preview.png",
+        release.tag_name
+    );
+    let preview = release
+        .assets
+        .iter()
+        .any(|a| a.name == "release-preview.png" && a.browser_download_url == preview_url)
+        .then_some(preview_url);
     Ok(Some(Update {
         version,
-        asset: Asset {
-            name: asset.name.clone(),
-            browser_download_url: asset.browser_download_url.clone(),
-        },
+        asset: asset.clone(),
+        notes: release.body.unwrap_or_default(),
+        preview,
     }))
 }
 
@@ -59,6 +72,8 @@ pub fn check_payload() -> Result<Value> {
             "available": true,
             "current": current,
             "version": update.version,
+            "notes": update.notes,
+            "preview": update.preview,
         }),
         None => json!({"available": false, "current": current}),
     })
@@ -76,7 +91,23 @@ pub fn install(restart: bool) -> Result<Value> {
             "message": format!("Omnix {} is up to date.", env!("CARGO_PKG_VERSION")),
         }));
     };
+    // Let the browser download the ad-hoc DMG with normal macOS quarantine.
+    // Never stage or open it ourselves, even if Gatekeeper settings are relaxed.
+    #[cfg(target_os = "macos")]
+    if update.asset.name.ends_with("-macOS-universal-adhoc.dmg") {
+        crate::setup::open_url(&format!(
+            "https://github.com/Zwart04/omnix/releases/tag/v{}",
+            update.version
+        ))?;
+        return Ok(json!({
+            "ok": true,
+            "quit": false,
+            "message": format!("Download {} manually from the GitHub release. This build is not notarized.", update.asset.name),
+        }));
+    }
     let bytes = download(&update.asset.browser_download_url)?;
+    #[cfg(target_os = "macos")]
+    verify_mac_download(&bytes, update.asset.digest.as_deref())?;
     install_asset(&update.asset.name, &bytes, &update.version, restart)
 }
 
@@ -113,14 +144,34 @@ fn download(url: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn verify_mac_download(bytes: &[u8], digest: Option<&str>) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let expected = digest
+        .and_then(|s| s.strip_prefix("sha256:"))
+        .context("release missing SHA-256; update not opened")?;
+    if format!("{:x}", Sha256::digest(bytes)) != expected {
+        bail!("release checksum mismatch; update not opened");
+    }
+    Ok(())
+}
+
 fn pick_asset(assets: &[Asset]) -> Option<&Asset> {
     if cfg!(target_os = "windows") {
-        return assets
-            .iter()
-            .find(|asset| asset.name.ends_with(".exe") && asset.name.contains("setup"));
+        return assets.iter().find(|asset| {
+            let name = asset.name.to_ascii_lowercase();
+            name.ends_with(".exe") && name.contains("setup")
+        });
     }
     if cfg!(target_os = "macos") {
-        return assets.iter().find(|asset| asset.name.ends_with(".dmg"));
+        return assets
+            .iter()
+            .find(|asset| asset.name.ends_with("-macOS-universal.dmg"))
+            .or_else(|| {
+                assets
+                    .iter()
+                    .find(|asset| asset.name.ends_with("-macOS-universal-adhoc.dmg"))
+            });
     }
     // Linux updates prefer the raw binary so a user-local install can replace
     // itself; fall back to the native package opened by the system installer.
@@ -211,10 +262,28 @@ fn install_asset(name: &str, bytes: &[u8], _version: &str, _restart: bool) -> Re
 #[cfg(target_os = "macos")]
 fn install_asset(name: &str, bytes: &[u8], version: &str, _restart: bool) -> Result<Value> {
     let path = temp_file(name, bytes)?;
-    crate::syscmd::command("open")
+    let assessment = crate::syscmd::command("/usr/sbin/spctl")
+        .args([
+            "--assess",
+            "--type",
+            "open",
+            "--context",
+            "context:primary-signature",
+        ])
         .arg(&path)
-        .spawn()
-        .context("open the disk image")?;
+        .output()
+        .context("check installer with Gatekeeper")?;
+    if !assessment.status.success() {
+        bail!("Gatekeeper did not approve the update; disk image not opened");
+    }
+    if !crate::syscmd::command("/usr/bin/open")
+        .arg(&path)
+        .status()
+        .context("open the disk image")?
+        .success()
+    {
+        bail!("macOS could not open the disk image");
+    }
     Ok(json!({
         "ok": true,
         "quit": true,
@@ -291,6 +360,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mac_update_rejects_missing_or_changed_download() {
+        let digest =
+            Some("sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert!(verify_mac_download(b"abc", digest).is_ok());
+        assert!(verify_mac_download(b"abd", digest).is_err());
+        assert!(verify_mac_download(b"abc", None).is_err());
+    }
+
+    #[test]
     fn newer_compares_numerically() {
         assert!(newer("0.6.0", "0.5.9"));
         assert!(newer("v0.10.0", "0.9.9"));
@@ -313,10 +391,12 @@ mod tests {
             Asset {
                 name: "Omnix-0.8.0-Linux-Debian-Ubuntu-x64.deb".into(),
                 browser_download_url: "https://example.invalid/deb".into(),
+                digest: None,
             },
             Asset {
                 name: "Omnix-0.8.0-Linux-x64".into(),
                 browser_download_url: "https://example.invalid/bin".into(),
+                digest: None,
             },
         ];
         assert_eq!(

@@ -594,6 +594,9 @@ fn brief_body(
     if !paths.is_empty() {
         body.push_str(&format!("- Paths: {}\n", paths.join(", ")));
     }
+    body.push('\n');
+    body.push_str(crate::harness::REMINDER);
+    body.push('\n');
     if let Some(role) = role {
         body.push_str("\n## Role card\n\n");
         body.push_str(role.trim());
@@ -1310,7 +1313,7 @@ pub fn format_launch_preview(root: &Path, record: &Handoff) -> String {
         prompt: None,
     };
     let extra = crate::agent::extra_args(&record.agent, &launch).unwrap_or_default();
-    // An agent without a headless mode (OMP) still needs its profile flags.
+    // Pane-only launches still need their profile flags.
     let pane_argv = |extra: Vec<String>| {
         let mut argv = extra;
         argv.extend(
@@ -2454,6 +2457,7 @@ mod tests {
         let text = fs::read_to_string(&record.brief).unwrap();
         assert!(text.contains("long task from a file"));
         assert!(text.contains("extra detail"));
+        assert!(text.contains(crate::harness::REMINDER));
         assert!(text.contains("You are the builder."));
         assert!(text.contains("- Parent: orchestrator"));
         assert!(text.contains("src/**"));
@@ -2783,7 +2787,10 @@ mod tests {
         assert!(line.contains(" codex exec "), "{line}");
         record.agent = "omp:akun2".into();
         let line = format_launch_preview(&dir, &record);
-        assert!(line.ends_with("&& omp --profile akun2"), "{line}");
+        assert!(
+            line.ends_with("&& omp --profile akun2 -p <brief>"),
+            "{line}"
+        );
         fs::remove_dir_all(&dir).ok();
     }
 

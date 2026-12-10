@@ -620,7 +620,11 @@
     <img class="update-art" src="/tako.png" alt="" />
     <div class="update-copy">
       <strong id="update-title">A new Omnix is available</strong>
-      <p id="update-text">Update now, or support Omnix on Tako so the updates keep coming.</p>
+      <p id="update-text"></p>
+      <div class="update-highlights" tabindex="0" aria-label="Release notes">
+        <div id="update-notes"></div>
+        <img id="update-preview" hidden alt="Release preview" loading="lazy" referrerpolicy="no-referrer" />
+      </div>
       <div class="update-actions">
         <button class="btn primary" type="button" id="update-install">Update now</button>
         <button class="btn" type="button" id="update-support">Support on Tako</button>
@@ -640,7 +644,7 @@
       Update
     </button>
     <div id="usage-chip" class="status-usage mono" title="AI usage">
-      <button id="usage-open" class="usage-open" type="button" title="Open AI usage">
+      <button id="usage-open" class="usage-open" type="button" title="Open AI usage" aria-haspopup="dialog" aria-controls="usage-modal">
         <span id="usage-strip" class="usage-strip">
           <span class="usage-item usage-item-empty" title="AI usage">
             <span class="usage-pct">AI –</span>
@@ -1015,12 +1019,13 @@
   </div>
 
   <div id="usage-modal" class="modal" hidden>
-    <div class="modal-box usage-box" role="dialog" aria-modal="true" aria-labelledby="usage-title">
+    <div id="usage-box" class="modal-box usage-box" role="dialog" aria-modal="true" aria-labelledby="usage-title">
+      <section class="usage-panel usage-menu" aria-labelledby="usage-title">
       <header class="modal-head usage-head">
         <div class="usage-heading">
-          <h2 id="usage-title">AI Usage</h2>
+          <h2 id="usage-title">Usage</h2>
           <span class="usage-scope">&middot; all agents</span>
-          <button class="usage-refresh" type="button" id="usage-refresh" aria-label="Refresh usage" title="Refresh usage">
+          <button class="usage-refresh" type="button" id="usage-refresh" data-autofocus aria-label="Refresh usage" title="Refresh usage">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5V5H11" />
@@ -1043,11 +1048,9 @@
           </button>
         </div>
       </header>
-      <div class="usage-tabs" role="tablist" aria-label="Usage detail">
-        <button class="usage-tab" type="button" role="tab" data-usage-mode="detailed"
-                aria-selected="false">Detailed</button>
-        <button class="usage-tab is-active" type="button" role="tab" data-usage-mode="compact"
-                aria-selected="true">Compact</button>
+      <div class="usage-tabs" role="group" aria-label="Quota list view">
+        <button class="usage-tab" type="button" data-usage-mode="detailed" aria-pressed="false">Detailed</button>
+        <button class="usage-tab is-active" type="button" data-usage-mode="compact" aria-pressed="true">Compact</button>
       </div>
       <div class="usage-list" id="usage-list"></div>
       <div class="usage-links">
@@ -1066,8 +1069,75 @@
           </svg>
         </button>
       </div>
-      <div class="modal-foot">
-        <span class="modal-note" id="usage-note">Agents only appear when they keep local usage data.</span>
+      </section>
+      <section id="usage-inspector" class="usage-panel usage-inspector" aria-label="Selected account quota" tabindex="-1" hidden>
+        <div id="usage-inspect"></div>
+        <details class="usage-add" id="usage-add">
+          <summary>Add another account&hellip;</summary>
+          <div id="usage-profile-form"></div>
+        </details>
+      </section>
+    </div>
+  </div>
+
+  <div id="analytics-modal" class="modal" hidden>
+    <div class="modal-box analytics-box" role="dialog" aria-modal="true" aria-labelledby="analytics-title">
+      <header class="analytics-head">
+        <h2 id="analytics-title">Usage</h2>
+        <select class="input" id="analytics-providers" aria-label="Local environment and model provider"><option value="">Local · All providers</option></select>
+        <div id="analytics-days" class="analytics-modes" role="group" aria-label="Usage period">
+          <button type="button" data-days="1" aria-pressed="false">24h</button>
+          <button type="button" data-days="7" aria-pressed="true">7d</button>
+          <button type="button" data-days="30" aria-pressed="false">30d</button>
+          <button type="button" data-days="90" aria-pressed="false">90d</button>
+        </div>
+        <div class="analytics-modes" role="group" aria-label="Usage view">
+          <button type="button" id="analytics-cost" aria-pressed="true">Cost</button>
+          <button type="button" id="analytics-tokens" aria-pressed="false">Tokens</button>
+          <button type="button" id="analytics-limits" aria-haspopup="dialog">Limits</button>
+        </div>
+        <button class="btn sm" type="button" id="analytics-refresh">Refresh</button>
+        <button class="icon-btn" type="button" id="analytics-close" aria-label="Close usage dashboard" data-autofocus>
+          <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m5 5 8 8M13 5l-8 8" /></svg>
+        </button>
+      </header>
+      <div class="analytics-scroll">
+        <p id="analytics-status" class="analytics-status" role="status"></p>
+        <div class="analytics-overview" id="analytics-overview" hidden>
+          <section class="analytics-card analytics-summary">
+            <h3 id="analytics-summary-label">Estimated cost</h3>
+            <strong id="analytics-total"></strong>
+            <div id="analytics-provider-list" role="group" aria-label="Provider totals"></div>
+          </section>
+          <section class="analytics-card analytics-trend">
+            <h3 id="analytics-chart-title">Daily estimated cost</h3>
+            <div id="analytics-chart"></div>
+            <p class="analytics-note">Each bar sums the selected providers’ sessions by last update day (UTC), on a linear scale. An outlined mark means measured zero; a gap means no sessions or no recorded estimate. Partial costs include only priced sessions. Hover, tap or use arrow keys for the daily breakdown.</p>
+          </section>
+          <section class="analytics-card">
+            <h3>Totals</h3>
+            <dl id="analytics-totals" class="analytics-totals"></dl>
+          </section>
+          <section class="analytics-card analytics-mix">
+            <h3>Tokens by type</h3>
+            <div id="analytics-mix"></div>
+          </section>
+          <section class="analytics-card analytics-detail">
+            <h3>Model breakdown by day</h3>
+            <div class="analytics-table-scroll" tabindex="0" role="region" aria-label="Usage breakdown table">
+              <table><caption class="sr-only">Usage by UTC day, provider and model</caption>
+                <thead><tr><th scope="col">Day (UTC)</th><th scope="col">Provider</th><th scope="col">Model</th><th scope="col">Sessions</th><th scope="col">Tokens</th><th scope="col">Est. cost</th></tr></thead>
+                <tbody id="analytics-breakdown"></tbody>
+              </table>
+            </div>
+            <div class="analytics-pager" id="analytics-pager" hidden>
+              <span id="analytics-page-label"></span>
+              <button type="button" class="btn sm" id="analytics-prev">Previous</button>
+              <button type="button" class="btn sm" id="analytics-next">Next</button>
+            </div>
+          </section>
+        </div>
+        <p class="analytics-foot">Local indexed history only. Sessions are grouped by their last update (UTC) and last recorded model. Costs are recorded USD estimates, not bills. Per-token-type costs and cache savings are not available.</p>
       </div>
     </div>
   </div>

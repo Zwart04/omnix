@@ -59,21 +59,19 @@ Paket siap pasang dibangun CI pada tag `v*` dan tersedia di
 
 | Platform | Berkas | Cara pasang |
 | --- | --- | --- |
-| Linux x86_64 (Debian/Ubuntu) | `Omnix-0.8.0-Linux-Debian-Ubuntu-x64.deb` | `sudo apt install ./Omnix-0.8.0-Linux-Debian-Ubuntu-x64.deb` |
-| Linux x86_64 (Arch) | `Omnix-0.8.0-Linux-Arch-x64.pkg.tar.zst` | `sudo pacman -U Omnix-0.8.0-Linux-Arch-x64.pkg.tar.zst` |
-| Linux x86_64 (portable) | `Omnix-0.8.0-Linux-x64` | `chmod +x`, lalu jalankan; berkas ini juga dipakai auto-update |
-| Windows 10/11 x64 | `Omnix-0.8.0-Windows-x64-Setup.exe` | jalankan installer; WebView2 dipasang otomatis bila belum ada |
-| macOS 11+ (Intel & Apple Silicon) | `Omnix-0.8.0-macOS-universal.dmg` | buka DMG, seret `Omnix` ke `/Applications` |
+| Linux x86_64 (Debian/Ubuntu) | `Omnix-0.9.9-Linux-Debian-Ubuntu-x64.deb` | `sudo apt install ./Omnix-0.9.9-Linux-Debian-Ubuntu-x64.deb` |
+| Linux x86_64 (Arch) | `Omnix-0.9.9-Linux-Arch-x64.pkg.tar.zst` | `sudo pacman -U Omnix-0.9.9-Linux-Arch-x64.pkg.tar.zst` |
+| Linux x86_64 (portable) | `Omnix-0.9.9-Linux-x64` | `chmod +x`, lalu jalankan; berkas ini juga dipakai auto-update |
+| Windows 10/11 x64 | `Omnix-0.9.9-Windows-x64-Setup.exe` | jalankan installer; WebView2 dipasang otomatis bila belum ada |
+| macOS 11+ (Intel & Apple Silicon) | `Omnix-0.9.9-macOS-universal-adhoc.dmg` | buka DMG, seret `Omnix` ke `/Applications`, lalu buka dari sana |
 
 Pilih satu berkas sesuai OS dan prosesor (x64 untuk Intel/AMD, universal
 untuk macOS Intel maupun Apple Silicon). Berkas `Source code` di halaman rilis
 hanya diperlukan kalau kamu ingin membangun sendiri.
 
-Build macOS ditandatangani ad-hoc dan belum dinotarisasi; kalau Gatekeeper
-menolak, klik kanan `Omnix.app` lalu **Open**, atau jalankan
-`xattr -dr com.apple.quarantine /Applications/Omnix.app`. Installer Windows
-belum ditandatangani, jadi SmartScreen bisa menampilkan **More info → Run
-anyway**.
+DMG publik v0.9.9 bertanda tangan ad-hoc, tanpa Developer ID atau notarisasi Apple. Jika kamu percaya sumber unduhan, seret Omnix ke Aplikasi dan coba buka dari sana. Jika Apple tidak dapat memverifikasi pengembang, pilih Selesai, lalu buka Pengaturan Sistem → Privasi & Keamanan → Buka Saja (Open Anyway) untuk Omnix dan konfirmasi. Tombol tersedia sekitar satu jam setelah percobaan membuka aplikasi. Pengecualian gratis ini hanya berlaku untuk Omnix; tidak perlu akun Apple Developer. Jika macOS melaporkan malware atau aplikasi rusak, jangan abaikan peringatan atau tandatangani ulang aplikasi. Pada Mac yang dikelola kantor, hubungi administrator. [Panduan Apple](https://support.apple.com/en-us/102445).
+
+Untuk pemakaian sendiri, alternatif tanpa keanggotaan berbayar: di Mac dengan Rust dan Xcode Command Line Tools, dari source tepercaya jalankan `cargo build --locked --release` lalu `sh dist/macos/build-app.sh`. Buka DMG di `dist/macos/`; hasil lokal memakai tanda tangan ad-hoc, bukan rilis yang dinotarisasi. Installer Windows belum ditandatangani, jadi SmartScreen bisa menampilkan **More info → Run anyway**.
 
 ### Build dari source
 

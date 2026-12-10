@@ -5,6 +5,13 @@ Notable changes to Omnix. Release notes for every tag are also on the
 
 ## [Unreleased]
 
+## [0.9.9] - 2026-12-10
+
+- Usage opens by the status bar control. Hover, focus, or tap an account for its quota windows and reported credits. The dashboard ranks providers by the chosen metric, distinguishes missing cost from zero, and shows per-day chart details.
+- The update notice shows published release notes before installation and a preview image when supplied. macOS has a clearly labeled ad-hoc DMG for manual installation; it is not notarized by Apple.
+- Folder workspaces have stable identifiers, can attach existing Git checkouts, and appear immediately after selection. Close running panes or remove a saved sidebar session without deleting its transcript.
+- Indexed history includes OMP conversations and configured profiles. History reads run off the UI thread and results are paged. Managed agent launches pass the orchestration guide through supported CLI flags or task prompts.
+
 ## [0.9.8] - 2026-12-07
 
 - First-run setup opens with the original welcome screen. After picking a

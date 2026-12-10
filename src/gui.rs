@@ -69,6 +69,35 @@ enum Msg {
     },
 }
 
+// FIFO workers bound simultaneous database opens. A long scan never queues ahead of
+// a panel read; idle workers hold no SQLite connection or read transaction.
+type HistoryOp = fn(&Path, &Value) -> Result<Value>;
+type HistoryRequest = (u64, HistoryOp, Value);
+type HistoryQueue = std::sync::mpsc::SyncSender<HistoryRequest>;
+
+fn history_worker(
+    root: PathBuf,
+    tx: Sender<Msg>,
+    proxy: EventLoopProxy<UserEvent>,
+) -> HistoryQueue {
+    let (jobs, requests) = std::sync::mpsc::sync_channel::<HistoryRequest>(32);
+    std::thread::spawn(move || {
+        for (id, run, args) in requests {
+            if tx.send(Msg::Reply(id, run(&root, &args))).is_err() {
+                break;
+            }
+            let _ = proxy.send_event(UserEvent::Wake);
+        }
+    });
+    jobs
+}
+
+fn enqueue_history(queue: &HistoryQueue, ui: &WebView, id: u64, run: HistoryOp, args: Value) {
+    if let Err(e) = queue.try_send((id, run, args)) {
+        reply(ui, id, Err(anyhow!("history request not queued: {e}")));
+    }
+}
+
 struct PaneProc {
     pid: u32,
     label: String,
@@ -209,6 +238,8 @@ struct App {
     ui: WebView,
     window: Window,
     root: PathBuf,
+    history_reads: HistoryQueue,
+    history_writes: HistoryQueue,
     size: (f64, f64),
     content_rect: (f64, f64, f64, f64),
     content_visible: bool,
@@ -523,11 +554,14 @@ fn native_pick_folder(_app: &App, start: Option<PathBuf>) -> Result<Option<Strin
         .output()
         .context("open the macOS folder picker")?;
     if !out.status.success() {
-        return Ok(None);
+        let error = String::from_utf8_lossy(&out.stderr);
+        if error.contains("(-128)") {
+            return Ok(None);
+        }
+        bail!("macOS folder picker: {}", error.trim());
     }
     let picked = String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .trim_end_matches('/')
+        .trim_end_matches(['\r', '\n'])
         .to_string();
     Ok(if picked.is_empty() {
         None
@@ -1832,6 +1866,295 @@ fn open_log_pane(
     }))
 }
 
+fn history_projects(root: &Path, args: &Value) -> Result<Value> {
+    let conn = history::open_reader(&history_db(root))?;
+    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(60) as usize;
+    let rows = history::projects(&conn, limit)?;
+    let projects: Vec<Value> = rows
+        .into_iter()
+        .map(|p| {
+            let name = std::path::Path::new(&p.path)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| p.path.clone());
+            json!({
+                "path": p.path,
+                "name": name,
+                "sessions": p.sessions,
+                "messages": p.messages,
+                "updatedAt": p.updated_at,
+                "agents": p.agents.split(',').filter(|a| !a.is_empty()).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    Ok(json!({ "root": root.to_string_lossy(), "projects": projects }))
+}
+
+fn history_sessions(root: &Path, args: &Value) -> Result<Value> {
+    let mut conn = history::open_reader(&history_db(root))?;
+    let scope = as_str(args, "scope").unwrap_or_else(|| "all".into());
+    let project = args
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|cwd| !cwd.is_empty());
+    let cwd_prefix = match scope.as_str() {
+        "workspace" => Some(root.to_string_lossy().to_string()),
+        "project" => Some(
+            project
+                .map(str::to_owned)
+                .unwrap_or_else(|| root.to_string_lossy().into_owned()),
+        ),
+        "all" => None,
+        _ => return Err(anyhow!("unknown history scope")),
+    };
+    let agent = as_str(args, "agent");
+    let query = as_str(args, "query");
+    let limit = args
+        .get("limit")
+        .and_then(Value::as_u64)
+        .unwrap_or(80)
+        .clamp(1, 500) as usize;
+    let requested = args
+        .get("offset")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0);
+    let oldest_first = args.get("sort").and_then(Value::as_str) == Some("asc");
+    let snapshot = conn.transaction()?;
+    let total = history::count(
+        &snapshot,
+        agent.as_deref(),
+        cwd_prefix.as_deref(),
+        query.as_deref(),
+    )?;
+    // Deletions between page requests can remove the entire last page.
+    let offset = if requested > 0 && requested >= total {
+        (total - 1).max(0) / limit as i64 * limit as i64
+    } else {
+        requested
+    };
+    let rows = history::list(
+        &snapshot,
+        agent.as_deref(),
+        cwd_prefix.as_deref(),
+        query.as_deref(),
+        limit,
+        offset,
+        oldest_first,
+    )?;
+    snapshot.commit()?;
+    let mut branches: HashMap<String, Option<String>> = HashMap::new();
+    let sessions: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            let branch = r.cwd.as_deref().and_then(|cwd| {
+                branches
+                    .entry(cwd.to_string())
+                    .or_insert_with(|| git_branch(cwd))
+                    .clone()
+            });
+            json!({
+                "agent": r.agent,
+                "sessionId": r.session_id,
+                "title": r.title,
+                "cwd": r.cwd,
+                "updatedAt": r.updated_at,
+                "messageCount": r.message_count,
+                "resumeCommand": r.resume_command,
+                "logPath": r.file_path,
+                "model": r.model,
+                "branch": branch,
+                "preview": r.preview,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "scope": scope,
+        "root": root.to_string_lossy(),
+        "total": total,
+        "offset": offset,
+        "sessions": sessions,
+    }))
+}
+
+fn history_search(root: &Path, args: &Value) -> Result<Value> {
+    let query = as_str(args, "query").ok_or_else(|| anyhow!("query is required"))?;
+    let conn = history::open_reader(&history_db(root))?;
+    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
+    let hits = history::search(
+        &conn,
+        &query,
+        as_str(args, "agent").as_deref(),
+        as_bool(args, "conversation"),
+        as_bool(args, "newest"),
+        limit,
+    )?;
+    let hits: Vec<Value> = hits
+        .into_iter()
+        .map(|h| {
+            json!({
+                "agent": h.agent,
+                "sessionId": h.session_id,
+                "title": h.title,
+                "cwd": h.cwd,
+                "updatedAt": h.updated_at,
+                "score": h.score,
+                "snippet": h.snippet,
+                "resumeCommand": h.resume_command,
+            })
+        })
+        .collect();
+    Ok(json!({ "hits": hits }))
+}
+
+fn usage_analytics(root: &Path, args: &Value) -> Result<Value> {
+    let days = args
+        .get("days")
+        .and_then(Value::as_u64)
+        .filter(|d| matches!(d, 1 | 7 | 30 | 90))
+        .context("expected 1, 7, 30 or 90 days")?;
+    history::usage_analytics(&history::open_reader(&history_db(root))?, days)
+}
+
+fn history_index(root: &Path, args: &Value) -> Result<Value> {
+    let dir = as_str(args, "dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join(".omnix").join("transcripts"));
+    let agent = as_str(args, "agent");
+    let db = history_db(root);
+    let mut conn = history::open(&db)?;
+    let report = history::index_dir(&mut conn, &dir, agent.as_deref(), &root.to_string_lossy())?;
+    Ok(json!({
+        "files": report.files,
+        "messages": report.messages,
+        "skippedLines": report.skipped_lines,
+        "db": db.to_string_lossy(),
+    }))
+}
+
+fn history_scan(root: &Path, _args: &Value) -> Result<Value> {
+    let probe_on = std::env::var_os("OMNIX_GUI_PROBE").is_some();
+    if probe_on {
+        eprintln!("scan thread start");
+    }
+    let start = std::time::Instant::now();
+    let result = (|| -> Result<Value> {
+        let db = history_db(root);
+        if probe_on {
+            eprintln!("scan: opening {}", db.display());
+        }
+        let mut conn = history::open(&db)?;
+        if probe_on {
+            eprintln!("scan: opened, walking sources");
+        }
+        let report = sources::scan(&mut conn, root)?;
+        if probe_on {
+            eprintln!("scan: walked {} files", report.files);
+        }
+        let counts = history::agent_counts(&conn)?;
+        Ok(json!({
+            "files": report.files,
+            "messages": report.messages,
+            "skipped": report.skipped,
+            "unchanged": report.unchanged,
+            "pruned": report.pruned,
+            "db": db.to_string_lossy(),
+            "agents": counts
+                .iter()
+                .map(|c| json!({"agent": c.agent, "sessions": c.sessions, "messages": c.messages}))
+                .collect::<Vec<_>>(),
+            "roots": sources::roots(root)
+                .iter()
+                .map(|(agent, path)| json!({"agent": agent, "path": path.to_string_lossy()}))
+                .collect::<Vec<_>>(),
+        }))
+    })();
+    println!(
+        "scan thread done in {}ms ok={}",
+        start.elapsed().as_millis(),
+        result.is_ok()
+    );
+    result
+}
+
+fn history_delete(root: &Path, args: &Value) -> Result<Value> {
+    let agent = as_str(args, "agent").ok_or_else(|| anyhow!("agent is required"))?;
+    let session = as_str(args, "sessionId").ok_or_else(|| anyhow!("sessionId is required"))?;
+    let conn = history::open(&history_db(root))?;
+    let removed = history::remove_session(&conn, &agent, &session)?;
+    Ok(json!({ "removed": removed }))
+}
+
+fn history_handoff(root: &Path, args: &Value) -> Result<Value> {
+    let agent = as_str(args, "agent").ok_or_else(|| anyhow!("agent is required"))?;
+    if crate::agent::launch_cmd(&agent).is_none() {
+        return Err(anyhow!("unknown agent '{agent}'"));
+    }
+    let source_agent = as_str(args, "sourceAgent").unwrap_or_default();
+    let session = as_str(args, "sessionId").unwrap_or_default();
+    let focused = as_str(args, "context").as_deref() != Some("full");
+    let cwd = as_str(args, "cwd")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.to_path_buf());
+    let mut model = as_str(args, "model").unwrap_or_default();
+    if let Some(root) = crate::team::find_root(&cwd) {
+        let team = crate::team::load_at(&root)?;
+        if let Some(member) = crate::team::resolve(&team, &agent, &model)? {
+            model = member.model.clone();
+        }
+    }
+
+    let (body, title, messages, source_cwd) = if source_agent.is_empty() || session.is_empty() {
+        (
+            String::from("_(no source session selected)_"),
+            String::new(),
+            0,
+            None,
+        )
+    } else {
+        let conn = history::open_reader(&history_db(root))?;
+        match history::transcript(&conn, &source_agent, &session, focused) {
+            Ok(t) => (t.text, t.title, t.messages, t.cwd),
+            Err(err) => (
+                format!("_(transcript unavailable: {err:#})_"),
+                String::new(),
+                0,
+                None,
+            ),
+        }
+    };
+
+    let dir = cwd.join(".omnix").join("handoffs");
+    std::fs::create_dir_all(&dir)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let brief = dir.join(format!("{stamp}-to-{agent}.md"));
+    let text = format!(
+        "# Handoff to {agent}\n\n- From: {source_agent} {session}\n- Cwd: {}\n- Context: {}\n- Messages: {messages}\n- Created: {stamp}\n\n## Stopping point\n\n{body}",
+        cwd.display(),
+        if focused { "focused" } else { "full" },
+    );
+    std::fs::write(&brief, &text)?;
+    Ok(json!({
+        "agent": agent,
+        "cwd": cwd.to_string_lossy(),
+        "brief": brief.to_string_lossy(),
+        "title": title,
+        "messages": messages,
+        "sourceCwd": source_cwd,
+        "model": model,
+        "preview": text.chars().take(1400).collect::<String>(),
+        "prompt": text,
+    }))
+}
+
+fn history_gc(root: &Path, args: &Value) -> Result<Value> {
+    let dry = args.get("dryRun").and_then(Value::as_bool).unwrap_or(true);
+    crate::gc::run(root, dry)
+}
+
 fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<UserEvent>) {
     let parsed: Value = match serde_json::from_str(raw) {
         Ok(value) => value,
@@ -1987,20 +2310,34 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
             });
             return;
         }
-        "projects" => Ok(json!({
-            "projects": projects::rows(&projects::load(&app.root)),
-            "path": projects::store_path(&app.root).to_string_lossy(),
-        })),
+        "projects" => projects::load(&app.root).map(|list| {
+            json!({
+                "projects": projects::rows(&list),
+                "path": projects::store_path(&app.root).to_string_lossy(),
+            })
+        }),
         "projectAdd" => (|| {
             let path = as_str(&args, "path").ok_or_else(|| anyhow!("path is required"))?;
             if path.len() > 4096 {
                 return Err(anyhow!("project path is too long"));
             }
-            Ok(json!({ "projects": projects::rows(&projects::add(&app.root, &path)?) }))
+            let (path, list) = if as_str(&args, "kind").as_deref() == Some("folder") {
+                projects::add_folder(&app.root, &path)?
+            } else {
+                projects::add(&app.root, &path)?
+            };
+            Ok(json!({ "path": path, "projects": projects::rows(&list) }))
         })(),
         "projectRemove" => (|| {
             let path = as_str(&args, "path").ok_or_else(|| anyhow!("path is required"))?;
             Ok(json!({ "projects": projects::rows(&projects::remove(&app.root, &path)?) }))
+        })(),
+        "projectAttach" | "projectDetach" => (|| {
+            let path = as_str(&args, "path").context("project folder is required")?;
+            let checkout = as_str(&args, "checkout").context("checkout is required")?;
+            let list =
+                projects::set_attachment(&app.root, &path, &checkout, cmd == "projectAttach")?;
+            Ok(json!({ "projects": projects::rows(&list) }))
         })(),
         "pickFolder" => (|| {
             // Native folder chooser: GTK portal on Linux, the system dialog on
@@ -2010,11 +2347,22 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
                 .filter(|path| path.is_dir());
             Ok(json!({ "path": native_pick_folder(app, start)? }))
         })(),
-        "usage" => Ok(if as_bool(&args, "local") {
-            crate::usage::snapshot_local_for(&app.root, &crate::control::home())
-        } else {
-            crate::usage::snapshot_live_for(&app.root, &crate::control::home())
-        }),
+        "usageAnalytics" => {
+            return enqueue_history(&app.history_reads, &app.ui, id, usage_analytics, args);
+        }
+        "usage" => {
+            let root = app.root.clone();
+            let local = as_bool(&args, "local");
+            reply_later(id, tx.clone(), proxy.clone(), move || {
+                let home = crate::control::home();
+                Ok(if local {
+                    usage::snapshot_local_for(&root, &home)
+                } else {
+                    usage::snapshot_live_for(&root, &home)
+                })
+            });
+            return;
+        }
         "agentSettings" => {
             let saved = crate::agent::load_settings(&app.root);
             let defaults = crate::agent::load_defaults(&app.root);
@@ -2060,6 +2408,11 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
                 return Err(anyhow!("profile settings contain control characters"));
             }
             let mut saved = crate::agent::load_settings(&app.root);
+            if args.get("createOnly").and_then(Value::as_bool) == Some(true)
+                && saved.contains_key(&name)
+            {
+                return Err(anyhow!("profile '{name}' already exists"));
+            }
             let mut cfg = saved.remove(&name).unwrap_or_default();
             cfg.args = extra_args;
             cfg.env = env;
@@ -2333,170 +2686,21 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
                 "conflicts": pane_conflicts(app),
             }))
         })(),
-        "historyIndex" => (|| {
-            let dir = as_str(&args, "dir")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| app.root.join(".omnix").join("transcripts"));
-            let agent = as_str(&args, "agent");
-            let db = history_db(&app.root);
-            let mut conn = history::open(&db)?;
-            let report = history::index_dir(
-                &mut conn,
-                &dir,
-                agent.as_deref(),
-                &app.root.to_string_lossy(),
-            )?;
-            Ok(json!({
-                "files": report.files,
-                "messages": report.messages,
-                "skippedLines": report.skipped_lines,
-                "db": db.to_string_lossy(),
-            }))
-        })(),
-        "historyScan" => {
-            // First scan can walk hundreds of files: keep the event loop free.
-            let root = app.root.clone();
-            let tx_scan = tx.clone();
-            let proxy_scan = proxy.clone();
-            let probe_on = std::env::var_os("OMNIX_GUI_PROBE").is_some();
-            std::thread::spawn(move || {
-                if probe_on {
-                    eprintln!("scan thread start");
-                }
-                let start = std::time::Instant::now();
-                let result = (|| -> Result<Value> {
-                    let db = history_db(&root);
-                    if probe_on {
-                        eprintln!("scan: opening {}", db.display());
-                    }
-                    let mut conn = history::open(&db)?;
-                    if probe_on {
-                        eprintln!("scan: opened, walking sources");
-                    }
-                    let report = sources::scan(&mut conn, &root)?;
-                    if probe_on {
-                        eprintln!("scan: walked {} files", report.files);
-                    }
-                    let counts = history::agent_counts(&conn)?;
-                    Ok(json!({
-                        "files": report.files,
-                        "messages": report.messages,
-                        "skipped": report.skipped,
-                        "unchanged": report.unchanged,
-                        "pruned": report.pruned,
-                        "db": db.to_string_lossy(),
-                        "agents": counts
-                            .iter()
-                            .map(|c| json!({"agent": c.agent, "sessions": c.sessions, "messages": c.messages}))
-                            .collect::<Vec<_>>(),
-                        "roots": sources::roots(&root)
-                            .iter()
-                            .map(|(agent, path)| json!({"agent": agent, "path": path.to_string_lossy()}))
-                            .collect::<Vec<_>>(),
-                    }))
-                })();
-                println!(
-                    "scan thread done in {}ms ok={}",
-                    start.elapsed().as_millis(),
-                    result.is_ok()
-                );
-                let _ = tx_scan.send(Msg::Reply(id, result));
-                let _ = proxy_scan.send_event(UserEvent::Wake);
-            });
-            return;
+        "historyIndex" => {
+            return enqueue_history(&app.history_writes, &app.ui, id, history_index, args);
         }
-        "historyProjects" => (|| {
-            let conn = history::open(&history_db(&app.root))?;
-            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(60) as usize;
-            let rows = history::projects(&conn, limit)?;
-            let projects: Vec<Value> = rows
-                .into_iter()
-                .map(|p| {
-                    let name = std::path::Path::new(&p.path)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| p.path.clone());
-                    json!({
-                        "path": p.path,
-                        "name": name,
-                        "sessions": p.sessions,
-                        "messages": p.messages,
-                        "updatedAt": p.updated_at,
-                        "agents": p.agents.split(',').filter(|a| !a.is_empty()).collect::<Vec<_>>(),
-                    })
-                })
-                .collect();
-            Ok(json!({ "root": app.root.to_string_lossy(), "projects": projects }))
-        })(),
-        "historySessions" => (|| {
-            let conn = history::open(&history_db(&app.root))?;
-            let scope = as_str(&args, "scope").unwrap_or_else(|| "all".into());
-            let project = as_str(&args, "cwd").filter(|cwd| !cwd.is_empty());
-            let cwd_prefix = match scope.as_str() {
-                "workspace" => Some(app.root.to_string_lossy().to_string()),
-                "project" => Some(
-                    project
-                        .clone()
-                        .unwrap_or_else(|| app.root.to_string_lossy().to_string()),
-                ),
-                _ => None,
-            };
-            let agent = as_str(&args, "agent");
-            let query = as_str(&args, "query");
-            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(80) as usize;
-            let rows = history::list(
-                &conn,
-                agent.as_deref(),
-                cwd_prefix.as_deref(),
-                query.as_deref(),
-                limit,
-            )?;
-            let total = history::count(
-                &conn,
-                agent.as_deref(),
-                cwd_prefix.as_deref(),
-                query.as_deref(),
-            )?;
-            let mut branches: HashMap<String, Option<String>> = HashMap::new();
-            let sessions: Vec<Value> = rows
-                .into_iter()
-                .map(|r| {
-                    let branch = r.cwd.as_deref().and_then(|cwd| {
-                        branches
-                            .entry(cwd.to_string())
-                            .or_insert_with(|| git_branch(cwd))
-                            .clone()
-                    });
-                    json!({
-                        "agent": r.agent,
-                        "sessionId": r.session_id,
-                        "title": r.title,
-                        "cwd": r.cwd,
-                        "updatedAt": r.updated_at,
-                        "messageCount": r.message_count,
-                        "resumeCommand": r.resume_command,
-                        "logPath": r.file_path,
-                        "model": r.model,
-                        "branch": branch,
-                        "preview": r.preview,
-                    })
-                })
-                .collect();
-            Ok(json!({
-                "scope": scope,
-                "root": app.root.to_string_lossy(),
-                "total": total,
-                "sessions": sessions,
-            }))
-        })(),
-        "historyDeleteSession" => (|| {
-            let agent = as_str(&args, "agent").ok_or_else(|| anyhow!("agent is required"))?;
-            let session =
-                as_str(&args, "sessionId").ok_or_else(|| anyhow!("sessionId is required"))?;
-            let conn = history::open(&history_db(&app.root))?;
-            let removed = history::remove_session(&conn, &agent, &session)?;
-            Ok(json!({ "removed": removed }))
-        })(),
+        "historyScan" => {
+            return enqueue_history(&app.history_writes, &app.ui, id, history_scan, args);
+        }
+        "historyProjects" => {
+            return enqueue_history(&app.history_reads, &app.ui, id, history_projects, args);
+        }
+        "historySessions" => {
+            return enqueue_history(&app.history_reads, &app.ui, id, history_sessions, args);
+        }
+        "historyDeleteSession" => {
+            return enqueue_history(&app.history_writes, &app.ui, id, history_delete, args);
+        }
         "openPath" => (|| {
             let path = as_str(&args, "path").ok_or_else(|| anyhow!("path is required"))?;
             let mut target = PathBuf::from(&path);
@@ -2528,35 +2732,9 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
                 "branch": moved.branch,
             }))
         })(),
-        "historySearch" => (|| {
-            let query = as_str(&args, "query").ok_or_else(|| anyhow!("query is required"))?;
-            let conn = history::open(&history_db(&app.root))?;
-            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
-            let hits = history::search(
-                &conn,
-                &query,
-                as_str(&args, "agent").as_deref(),
-                as_bool(&args, "conversation"),
-                as_bool(&args, "newest"),
-                limit,
-            )?;
-            let hits: Vec<Value> = hits
-                .into_iter()
-                .map(|h| {
-                    json!({
-                        "agent": h.agent,
-                        "sessionId": h.session_id,
-                        "title": h.title,
-                        "cwd": h.cwd,
-                        "updatedAt": h.updated_at,
-                        "score": h.score,
-                        "snippet": h.snippet,
-                        "resumeCommand": h.resume_command,
-                    })
-                })
-                .collect();
-            Ok(json!({ "hits": hits }))
-        })(),
+        "historySearch" => {
+            return enqueue_history(&app.history_reads, &app.ui, id, history_search, args);
+        }
         "ptySpawn" => pty_spawn(app, &args, tx, proxy),
         "ptyWrite" => (|| {
             let key = as_str(&args, "paneKey").ok_or_else(|| anyhow!("paneKey is required"))?;
@@ -2733,6 +2911,16 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
             crate::setup::open_url(&url)?;
             Ok(json!({ "url": url }))
         })(),
+        "forgetSavedSession" => (|| {
+            let agent = as_str(&args, "agent").context("missing agent")?;
+            let id = as_str(&args, "sessionId").context("missing session")?;
+            let cwd = args["cwd"]
+                .as_str()
+                .filter(|c| !c.is_empty())
+                .context("missing cwd")?;
+            workspace::forget(&app.root, &agent, &id, cwd)?;
+            Ok(json!({ "ok": true }))
+        })(),
         "workspaceWake" => (|| {
             let path = as_str(&args, "path").ok_or_else(|| anyhow!("path is required"))?;
             let ws = workspace::wake(&app.root, Path::new(&path), false)?;
@@ -2793,10 +2981,7 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
             let record = crate::handoff::close_found(found, force)?;
             Ok(json!({ "name": record.name, "worktree": record.worktree }))
         })(),
-        "gc" => {
-            let dry = args.get("dryRun").and_then(Value::as_bool).unwrap_or(true);
-            crate::gc::run(&app.root, dry)
-        }
+        "gc" => return enqueue_history(&app.history_writes, &app.ui, id, history_gc, args),
         "memory" => {
             let details = as_bool(&args, "details");
             let table = procs::snapshot();
@@ -2919,71 +3104,9 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
             let text = browser::fetch_text(&url, &dump)?;
             Ok(json!({ "text": text }))
         })(),
-        "handoffAgent" => (|| {
-            let agent = as_str(&args, "agent").ok_or_else(|| anyhow!("agent is required"))?;
-            if crate::agent::launch_cmd(&agent).is_none() {
-                return Err(anyhow!("unknown agent '{agent}'"));
-            }
-            let source_agent = as_str(&args, "sourceAgent").unwrap_or_default();
-            let session = as_str(&args, "sessionId").unwrap_or_default();
-            let focused = as_str(&args, "context").as_deref() != Some("full");
-            let cwd = as_str(&args, "cwd")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| app.root.clone());
-            let mut model = as_str(&args, "model").unwrap_or_default();
-            if let Some(root) = crate::team::find_root(&cwd) {
-                let team = crate::team::load_at(&root)?;
-                if let Some(member) = crate::team::resolve(&team, &agent, &model)? {
-                    model = member.model.clone();
-                }
-            }
-
-            let (body, title, messages, source_cwd) =
-                if source_agent.is_empty() || session.is_empty() {
-                    (
-                        String::from("_(no source session selected)_"),
-                        String::new(),
-                        0,
-                        None,
-                    )
-                } else {
-                    let conn = history::open(&history_db(&app.root))?;
-                    match history::transcript(&conn, &source_agent, &session, focused) {
-                        Ok(t) => (t.text, t.title, t.messages, t.cwd),
-                        Err(err) => (
-                            format!("_(transcript unavailable: {err:#})_"),
-                            String::new(),
-                            0,
-                            None,
-                        ),
-                    }
-                };
-
-            let dir = cwd.join(".omnix").join("handoffs");
-            std::fs::create_dir_all(&dir)?;
-            let stamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let brief = dir.join(format!("{stamp}-to-{agent}.md"));
-            let text = format!(
-                "# Handoff to {agent}\n\n- From: {source_agent} {session}\n- Cwd: {}\n- Context: {}\n- Messages: {messages}\n- Created: {stamp}\n\n## Stopping point\n\n{body}",
-                cwd.display(),
-                if focused { "focused" } else { "full" },
-            );
-            std::fs::write(&brief, &text)?;
-            Ok(json!({
-                "agent": agent,
-                "cwd": cwd.to_string_lossy(),
-                "brief": brief.to_string_lossy(),
-                "title": title,
-                "messages": messages,
-                "sourceCwd": source_cwd,
-                "model": model,
-                "preview": text.chars().take(1400).collect::<String>(),
-                "prompt": text,
-            }))
-        })(),
+        "handoffAgent" => {
+            return enqueue_history(&app.history_reads, &app.ui, id, history_handoff, args);
+        }
         "fallbackShow" => {
             let agent = as_str(&args, "agent").unwrap_or_default();
             Ok(json!({
@@ -4024,9 +4147,14 @@ pub fn run() -> Result<()> {
         unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
     }
 
-    let root = std::env::var_os("OMNIX_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    // Finder can launch a bundle with cwd `/`, which is not a writable workspace.
+    let root = crate::root();
+    #[cfg(target_os = "macos")]
+    let root = if root == Path::new("/") && std::env::var_os("OMNIX_HOME").is_none() {
+        crate::control::home()
+    } else {
+        root
+    };
 
     if let Err(err) = pty::install_guide(&root) {
         eprintln!("omnix: could not write agent guide: {err}");
@@ -4144,6 +4272,8 @@ pub fn run() -> Result<()> {
         content: None,
         ui,
         window,
+        history_reads: history_worker(root.clone(), tx.clone(), proxy.clone()),
+        history_writes: history_worker(root.clone(), tx.clone(), proxy.clone()),
         root,
         size: (w, h),
         content_rect: (0.0, 0.0, w, h),
@@ -4247,6 +4377,29 @@ mod tests {
     };
     use std::collections::{BTreeMap, HashMap, HashSet};
     use std::path::PathBuf;
+
+    #[test]
+    fn history_pages_clamp_after_deletion_in_the_filtered_snapshot() {
+        let dir = crate::control::TestDir::new("gui-history-pages");
+        let db = crate::history::open(&super::history_db(&dir)).unwrap();
+        db.execute_batch(
+            "INSERT INTO sessions(agent,session_id,file_path,title,cwd,resume_command)
+            VALUES('codex','1','a','one','/repo_',''), ('codex','2','b','two','/repo_/sub',''),
+                  ('codex','3','c','other project','/repoX/sub','');",
+        )
+        .unwrap();
+        let args =
+            serde_json::json!({"scope":"project","cwd":"/repo_","limit":1,"offset":1,"sort":"asc"});
+        let page = super::history_sessions(&dir, &args).unwrap();
+        assert_eq!(page["total"], 2);
+        assert_eq!(page["sessions"][0]["title"], "two");
+        db.execute("DELETE FROM sessions WHERE session_id='2'", [])
+            .unwrap();
+        let page = super::history_sessions(&dir, &args).unwrap();
+        assert_eq!(page["offset"], 0);
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["sessions"][0]["title"], "one");
+    }
 
     fn init_git_repo(dir: &std::path::Path) {
         let git = |args: &[&str]| {

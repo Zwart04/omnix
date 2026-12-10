@@ -1,13 +1,19 @@
 # Agent browser, memory, and shared-work rules
 
-This file is the contract for every agent launched from Omnix. The app copies
-it to `.omnix/agent-guide.md` and exports `OMNIX_HARNESS_GUIDE` to each
-terminal, so the rules travel with the workspace. The same text is delivered
-through each CLI's supported entry point: Claude gets
-`--append-system-prompt`, Codex gets a `developer_instructions` config
-override, and Antigravity gets `.omnix/agent-guide/` added with `--add-dir`
-(where it reads `GEMINI.md`/`AGENTS.md`). Omnix never edits your project files
-to inject this guide.
+Omnix exports `OMNIX_HARNESS_GUIDE`, the absolute path to this guide, on
+managed local launches. Read it before planning, delegating, or editing.
+Interactive Claude gets an appended prompt; Codex gets a launch-scoped
+instruction override; Antigravity and OMP load a generated context directory
+via `--add-dir`. Explicit user prompt overrides and context opt-outs take
+precedence. Managed handoff prompts tell workers and orchestrators to read
+the guide. No project instruction file or global CLI config is required.
+
+An environment variable alone does not make a CLI read a file. For a CLI
+without native injection, ask it to read the guide in your next turn. Omnix
+does not start a turn in a blank or resumed session just to deliver rules.
+Commands typed into shells, copied launch previews, login screens, and remote
+SSH sessions are not intercepted. Outside the managed environment, supply the
+guide explicitly (copy it to the remote workspace first if needed).
 
 ## Browser: Lightpanda only
 
@@ -90,15 +96,16 @@ daemon. Keep the footprint bounded:
 
 ## Headless runs and WIP commits
 
-When running headless (`agy -p`, `codex exec`, `claude -p`, `opencode run`):
+Headless workers (`agy -p`, `codex exec`, `claude -p`, `omp -p`, `opencode run`)
+receive this guide in the same prompt as their task, including on retries.
 
 - Do not leave a dev server as an open agent background task (`agy -p` exits
-  with "root agent idle; waiting for background task(s)"). Start, probe, use,
-  and stop the server in **one shell command**, for example:
-  `setsid nohup <cmd> >/tmp/srv.log 2>&1 </dev/null & for i in $(seq 1 30); do curl -fs http://127.0.0.1:PORT/ >/dev/null && break; sleep 0.5; done; <work>; kill $(ss -ltnp | awk '/:PORT/ {match($0,/pid=([0-9]+)/,a); if(a[1]) print a[1]}') 2>/dev/null || true`
-- Commit WIP changes periodically on your handoff branch after each finished
-  step (`git commit -am "WIP: ..."` without pushing), so hitting a provider
-  quota limit mid-run never loses completed work.
+  with "root agent idle; waiting for background task(s)"). Start, probe, and
+  stop the server in one shell command. Track the PID you started and clean
+  it up on exit; never kill a process based only on its port.
+- On a handoff branch, periodically commit only your assigned changes. Review
+  the staged diff first. Do not commit a teammate's edits or push without
+  authorization. This keeps completed work recoverable after a quota stop.
 
 ## Files
 
@@ -108,6 +115,12 @@ handoffs, worktrees); do not edit those files by hand. `omnix history compact`
 reclaims the index after transcripts are deleted.
 
 ## Working in a team
+
+The orchestrator assigns one owner per worktree and path. Give each worker
+the task, allowed paths, and a concrete check. Workers stay within that scope;
+if paths overlap or a dependency is missing, report the conflict before editing.
+Report checks actually run, failures, and anything left unverified. The
+orchestrator reviews the resulting diff and checks before declaring success.
 
 - See what another agent's terminal shows: `omnix agent read <name> --lines 120`.
 - Give another agent work or a follow-up: `omnix agent send <name> --text "..."`,

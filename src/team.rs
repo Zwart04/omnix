@@ -398,7 +398,7 @@ pub fn start(app_root: &Path, project: &Path, task: &str) -> Result<Value> {
                 "cwd": record.worktree,
                 "branch": record.branch,
                 "brief": record.brief,
-                "prompt": prompt,
+                "prompt": format!("{}\n\n{prompt}", crate::harness::REMINDER),
                 "orchestrator": false,
                 "parent": record.parent,
             }));
@@ -452,7 +452,7 @@ pub fn start(app_root: &Path, project: &Path, task: &str) -> Result<Value> {
             "cwd": record.worktree,
             "branch": record.branch,
             "brief": record.brief,
-            "prompt": orchestrator_prompt,
+            "prompt": format!("{}\n\n{orchestrator_prompt}", crate::harness::REMINDER),
             "orchestrator": true,
             "parent": record.parent,
         }));

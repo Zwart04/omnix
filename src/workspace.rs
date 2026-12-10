@@ -45,13 +45,27 @@ fn now() -> u64 {
         .unwrap_or(0)
 }
 
+/// Serialize the entire read-modify-rename transaction, including across GUI/CLI processes.
+pub(crate) fn lock_store(path: &Path) -> Result<fs::File> {
+    fs::create_dir_all(path.parent().context("missing store directory")?)?;
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    fs2::FileExt::lock_exclusive(&file)?;
+    Ok(file)
+}
+
 fn load(root: &Path) -> Result<State> {
     let path = state_path(root);
-    if !path.exists() {
-        return Ok(State::default());
+    match fs::read(&path) {
+        Ok(bytes) => {
+            serde_json::from_slice(&bytes).with_context(|| format!("read {}", path.display()))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
+        Err(e) => Err(e.into()),
     }
-    let raw = fs::read_to_string(&path)?;
-    Ok(serde_json::from_str(&raw).unwrap_or_default())
 }
 
 fn save(root: &Path, state: &State) -> Result<()> {
@@ -100,6 +114,7 @@ pub fn track(
     pane_key: &str,
 ) -> Result<Session> {
     let resume_command = super::agent::resume_command(agent, session_id)?;
+    let _lock = lock_store(&state_path(root))?;
     let mut state = load(root)?;
     let ws = get_or_create(&mut state, workspace)?;
     let record = Session {
@@ -120,7 +135,35 @@ pub fn track(
     Ok(record)
 }
 
+/// Forget the sidebar resume record only. OpenCode's two launchers share session IDs.
+pub fn forget(root: &Path, agent: &str, id: &str, cwd: &str) -> Result<()> {
+    fn alias(name: &str) -> (&str, Option<&str>) {
+        let (base, profile) = name
+            .split_once(':')
+            .map_or((name, None), |(b, p)| (b, Some(p)));
+        (
+            if base == "opencode2" {
+                "opencode"
+            } else {
+                base
+            },
+            profile,
+        )
+    }
+    let _lock = lock_store(&state_path(root))?;
+    let mut state = load(root)?;
+    for ws in state.workspaces.values_mut() {
+        ws.sessions.retain(|s| {
+            !(alias(&s.agent) == alias(agent)
+                && s.session_id == id
+                && Path::new(&s.cwd) == Path::new(cwd))
+        });
+    }
+    save(root, &state)
+}
+
 pub fn sleep(root: &Path, workspace: &Path) -> Result<Workspace> {
+    let _lock = lock_store(&state_path(root))?;
     let mut state = load(root)?;
     let ws = get_or_create(&mut state, workspace)?;
     ws.sleeping = true;
@@ -145,6 +188,7 @@ pub fn describe(ws: &Workspace) {
 }
 
 pub fn wake(root: &Path, workspace: &Path, run: bool) -> Result<Workspace> {
+    let _lock = lock_store(&state_path(root))?;
     let mut state = load(root)?;
     let ws = get_or_create(&mut state, workspace)?;
     if ws.sessions.is_empty() {
@@ -177,6 +221,43 @@ mod tests {
 
     fn temp_dir() -> crate::control::TestDir {
         crate::control::TestDir::new("omnix-ws")
+    }
+
+    #[test]
+    fn forgetting_removes_alias_not_another_profile_or_folder() {
+        let root = temp_dir();
+        let other = root.join("other");
+        for (agent, cwd) in [
+            ("opencode", root.as_path()),
+            ("opencode2", root.as_path()),
+            ("opencode:other", root.as_path()),
+            ("opencode", other.as_path()),
+        ] {
+            track(&root, &root, agent, "ses_target", cwd, "pane").unwrap();
+        }
+        forget(&root, "opencode", "ses_target", root.to_str().unwrap()).unwrap();
+        let rows = &list(&root).unwrap()[0].sessions;
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter()
+                .all(|s| s.agent == "opencode:other" || Path::new(&s.cwd) == other)
+        );
+    }
+
+    #[test]
+    fn simultaneous_tracks_keep_both_conversations() {
+        let dir = temp_dir();
+        std::thread::scope(|scope| {
+            for id in ["first", "second"] {
+                let root = &dir;
+                scope.spawn(move || track(root, root, "codex", id, root, "pane").unwrap());
+            }
+        });
+        assert_eq!(list(&dir).unwrap()[0].sessions.len(), 2);
+        let path = state_path(&dir);
+        fs::write(&path, "{").unwrap();
+        assert!(sleep(&dir, &dir).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "{");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "omnix"
-version = "0.9.8"
+version = "0.9.9"
 edition = "2024"
 description = "A light Rust desktop workbench for terminals, worktrees, agent sessions, and a swappable browser."
 license = "GPL-3.0-or-later"
@@ -13,6 +13,8 @@ gui = ["dep:wry", "dep:tao", "dep:portable-pty", "dep:gtk", "dep:webkit2gtk", "d
 
 [dependencies]
 anyhow = "1"
+fs2 = "0.4"
+getrandom = "0.2"
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

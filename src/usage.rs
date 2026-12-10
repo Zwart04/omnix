@@ -29,7 +29,10 @@ fn codex_window_label(kind: &str, minutes: i64) -> &'static str {
 /// Pull one `payload.rate_limits` object out of a Codex rollout line.
 pub fn parse_codex_line(line: &str) -> Option<(Vec<Window>, Option<String>)> {
     let value: Value = serde_json::from_str(line).ok()?;
-    let limits = value.pointer("/payload/rate_limits")?;
+    parse_codex_limits(value.pointer("/payload/rate_limits")?)
+}
+
+fn parse_codex_limits(limits: &Value) -> Option<(Vec<Window>, Option<String>)> {
     let now = unix_now();
     let mut windows = Vec::new();
     for kind in ["primary", "secondary"] {
@@ -151,12 +154,17 @@ fn codex_quota_in(path: &Path) -> Option<Value> {
         if !line.contains("\"rate_limits\"") {
             continue;
         }
-        let Some((windows, plan)) = parse_codex_line(line) else {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let limits = &value["payload"]["rate_limits"];
+        let Some((windows, plan)) = parse_codex_limits(limits) else {
             continue;
         };
         return Some(json!({
             "agent": "codex",
             "plan": plan,
+            "credits": codex_credits(&limits["credits"]),
             "windows": windows.iter().map(|w| {
                 let remaining = if w.absolute_reset {
                     w.resets_in_seconds
@@ -895,6 +903,37 @@ fn query_claude_usage(config: &Path) -> Option<Value> {
     parse_claude_usage(&body, plan.as_deref())
 }
 
+fn codex_credits(value: &Value) -> Option<Value> {
+    let unlimited = value["unlimited"].as_bool();
+    let balance = value["balance"]
+        .as_f64()
+        .or_else(|| value["balance"].as_str()?.parse::<f64>().ok())
+        .filter(|n| n.is_finite() && *n >= 0.0);
+    let available = value["has_credits"].as_bool();
+    (balance.is_some() || unlimited == Some(true) || available.is_some())
+        .then(|| json!({ "balance": balance, "unlimited": unlimited, "available": available }))
+}
+
+fn claude_credits(value: &Value) -> Option<Value> {
+    let enabled = value["is_enabled"].as_bool();
+    let percent = value["utilization"].as_f64();
+    // Only format money with an identified unit. The USD fields are cents.
+    let usd = value["currency"]
+        .as_str()
+        .is_some_and(|c| c.eq_ignore_ascii_case("USD"));
+    let amount = |key: &str| {
+        value[key]
+            .as_f64()
+            .filter(|n| usd && *n >= 0.0)
+            .map(|n| n / 100.0)
+    };
+    let used = amount("used_credits");
+    let limit = amount("monthly_limit");
+    (enabled.is_some() || percent.is_some() || used.is_some() || limit.is_some()).then(|| {
+        json!({ "enabled": enabled, "usedPercent": percent, "usedUsd": used, "limitUsd": limit })
+    })
+}
+
 /// The OAuth endpoint reports `{five_hour, seven_day, ...}` with either
 /// `utilization` or `used_percentage`, plus an ISO `resets_at`.
 fn parse_claude_usage(body: &str, plan: Option<&str>) -> Option<Value> {
@@ -940,7 +979,10 @@ fn parse_claude_usage(body: &str, plan: Option<&str>) -> Option<Value> {
     if windows.is_empty() {
         return None;
     }
-    Some(json!({ "agent": "claude", "plan": plan, "windows": windows }))
+    Some(json!({
+        "agent": "claude", "plan": plan, "windows": windows,
+        "credits": claude_credits(&value["extra_usage"]),
+    }))
 }
 
 /// Claude Code has no documented quota file. If the user's install writes one
@@ -957,7 +999,7 @@ pub fn claude_quota_at(config: &Path) -> Option<Value> {
     let value: Value = serde_json::from_slice(&bytes).ok()?;
     let mut windows = Vec::new();
     for (key, entry) in value.as_object()? {
-        if !entry.is_object() {
+        if key == "extra_usage" || !entry.is_object() {
             continue;
         }
         let used = entry
@@ -982,7 +1024,10 @@ pub fn claude_quota_at(config: &Path) -> Option<Value> {
     if windows.is_empty() {
         return None;
     }
-    Some(json!({ "agent": "claude", "plan": null, "windows": windows }))
+    Some(json!({
+        "agent": "claude", "plan": null, "windows": windows,
+        "credits": claude_credits(&value["extra_usage"]),
+    }))
 }
 
 fn exhaustion_events(home: &Path) -> Vec<(String, Value)> {
@@ -1610,6 +1655,23 @@ mod tests {
         assert!(names.contains(&"claude:akun2"), "rows were {names:?}");
         assert!(!names.contains(&"codex"), "base login must not be faked");
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn usage_credits_preserve_units_and_missing_values() {
+        assert!(codex_credits(&json!({"balance": "unreported"})).is_none());
+        let credits = codex_credits(&json!({"balance": "0.00"})).unwrap();
+        assert_eq!(credits["balance"], 0.0);
+        assert!(credits["available"].is_null());
+        let quota = parse_claude_usage(
+            r#"{"five_hour":{"utilization":11},"extra_usage":{"currency":"USD","used_credits":125,"monthly_limit":1000}}"#,
+            None,
+        )
+        .unwrap();
+        assert_eq!(quota["credits"]["usedUsd"], 1.25);
+        assert_eq!(quota["credits"]["limitUsd"], 10.0);
+        assert!(quota["credits"]["usedPercent"].is_null());
+        assert!(claude_credits(&json!({"monthly_limit": 1000})).is_none());
     }
 
     #[test]

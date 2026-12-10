@@ -18,6 +18,11 @@ jobs:
   package:
     name: package (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    outputs:
+      macos_dmg: ${{ steps.verify_dmg.outputs.filename }}
+    env:
+      # Publishable runs require Developer ID unless explicitly excepted below.
+      OMNIX_MACOS_MODE: ${{ (startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/master' && inputs.publish)) && 'release' || 'local' }}
     strategy:
       fail-fast: false
       matrix:
@@ -39,6 +44,10 @@ jobs:
             test "$GITHUB_REF_NAME" = "v$version"
           fi
           echo "OMNIX_VERSION=$version" >> "$GITHUB_ENV"
+          # Explicit v0.9.9 distribution policy, not a fallback on signing errors.
+          if [[ "$OMNIX_MACOS_MODE" == release && "$version" == 0.9.9 ]]; then
+            echo 'OMNIX_MACOS_MODE=adhoc' >> "$GITHUB_ENV"
+          fi
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -121,28 +130,88 @@ jobs:
             throw "Installed binary did not report the expected version"
           }
 
-      - name: Package macOS DMG
+      - name: Build macOS binaries
         if: runner.os == 'macOS'
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           cargo build --locked --release --target aarch64-apple-darwin
           cargo build --locked --release --target x86_64-apple-darwin
+
+      - name: Prepare temporary signing keychain
+        if: runner.os == 'macOS' && env.OMNIX_MACOS_MODE == 'release'
+        shell: bash
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${CERTIFICATE:?missing MACOS_CERTIFICATE_P12_BASE64}" "${CERTIFICATE_PASSWORD:?missing MACOS_CERTIFICATE_PASSWORD}"
+          : "${APPLE_ID:?missing APPLE_ID}" "${APPLE_TEAM_ID:?missing APPLE_TEAM_ID}" "${APPLE_APP_PASSWORD:?missing APPLE_APP_PASSWORD}"
+          umask 077
+          keychain="$RUNNER_TEMP/omnix-signing.keychain-db"
+          cert="$RUNNER_TEMP/omnix-signing.p12"
+          trap 'rm -f "$cert"' EXIT
+          printf '%s' "$CERTIFICATE" | /usr/bin/base64 -D > "$cert"
+          password=$(openssl rand -hex 32)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$cert" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk -v team="$APPLE_TEAM_ID" '/"Developer ID Application: / && index($0, "(" team ")\"") {print $2}')
+          [[ "$identity" =~ ^[[:xdigit:]]{40}$ ]] || { echo 'Expected one valid Developer ID Application identity for APPLE_TEAM_ID' >&2; exit 1; }
+          xcrun notarytool store-credentials omnix-release --keychain "$keychain" \
+            --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
+          printf 'MACOS_KEYCHAIN=%s\nMACOS_SIGNING_IDENTITY=%s\nMACOS_NOTARY_PROFILE=omnix-release\n' "$keychain" "$identity" >> "$GITHUB_ENV"
+
+      - name: Package macOS DMG (${{ env.OMNIX_MACOS_MODE }})
+        if: runner.os == 'macOS'
+        run: |
           sh dist/macos/build-app.sh \
             --binary target/aarch64-apple-darwin/release/omnix \
             --binary target/x86_64-apple-darwin/release/omnix
 
+      - name: Remove temporary signing keychain
+        if: always() && runner.os == 'macOS' && env.OMNIX_MACOS_MODE == 'release'
+        run: |
+          keychain="$RUNNER_TEMP/omnix-signing.keychain-db"
+          if [ -f "$keychain" ]; then security delete-keychain "$keychain"; fi
+
       - name: Smoke-test macOS DMG
+        id: verify_dmg
         if: runner.os == 'macOS'
         run: |
           dmg="dist/macos/Omnix-$OMNIX_VERSION-macOS-universal.dmg"
+          case "$OMNIX_MACOS_MODE" in
+            adhoc|local) dmg="${dmg%.dmg}-$OMNIX_MACOS_MODE.dmg" ;;
+            release) ;;
+            *) exit 1 ;;
+          esac
           hdiutil verify "$dmg"
           mount=$(mktemp -d)
           hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount"
           trap 'hdiutil detach "$mount"; rmdir "$mount"' EXIT
           app="$mount/Omnix.app"
           lipo "$app/Contents/MacOS/omnix" -verify_arch arm64 x86_64
-          codesign --verify --deep --strict "$app"
+          codesign --verify --all-architectures --deep --strict "$app"
+          if [ "$OMNIX_MACOS_MODE" = adhoc ]; then
+            for arch in arm64 x86_64; do
+              codesign --display --verbose=2 --architecture "$arch" "$app" 2>&1 | grep -Fx 'Signature=adhoc'
+            done
+          fi
+          if [ "$OMNIX_MACOS_MODE" = release ]; then
+            codesign --verify --strict "$dmg"
+            xcrun stapler validate "$dmg"
+            spctl --assess --verbose=4 --type open --context context:primary-signature "$dmg"
+            xcrun stapler validate "$app"
+            spctl --assess --verbose=4 --type execute "$app"
+          fi
           test "$("$app/Contents/MacOS/omnix" --version)" = "omnix $OMNIX_VERSION"
+          echo "OMNIX_VERIFIED_DMG=$dmg" >> "$GITHUB_ENV"
+          echo "filename=${dmg##*/}" >> "$GITHUB_OUTPUT"
 
       - name: Upload Linux packages
         if: runner.os == 'Linux'
@@ -167,8 +236,8 @@ jobs:
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
-          name: Omnix-macOS
-          path: dist/macos/Omnix-*-macOS*.dmg
+          name: ${{ env.OMNIX_MACOS_MODE == 'local' && 'local-macOS-not-for-distribution' || format('Omnix-macOS-{0}', env.OMNIX_MACOS_MODE) }}
+          path: ${{ env.OMNIX_VERIFIED_DMG }}
           if-no-files-found: error
 
   publish:
@@ -187,6 +256,7 @@ jobs:
       - name: Publish the verified release
         env:
           GH_TOKEN: ${{ github.token }}
+          MACOS_DMG: ${{ needs.package.outputs.macos_dmg }}
         run: |
           version=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml)
           tag="v$version"
@@ -207,15 +277,19 @@ jobs:
             "$base-Linux-Arch-x64.pkg.tar.zst"
             "$base-Linux-x64"
             "$base-Windows-x64-Setup.exe"
-            "$base-macOS-universal.dmg"
+            "release-assets/$MACOS_DMG"
           )
-          for file in "${files[@]}"; do test -s "$file"; done
+          for file in "${files[@]}"; do test -f "$file" && test -s "$file" || exit 1; done
           awk -v marker="## [$version] " '
             index($0, marker) == 1 { found = 1; next }
             found && /^## \[/ { exit }
             found { print }
           ' CHANGELOG.md > release-notes.md
           grep -q '[^[:space:]]' release-notes.md
+          if [[ -f "docs/assets/releases/$tag.png" ]]; then
+            cp "docs/assets/releases/$tag.png" release-assets/release-preview.png
+            files+=(release-assets/release-preview.png)
+          fi
           gh release create "$tag" "${files[@]}" "${args[@]}" --draft \
             --title "Omnix $version" --notes-file release-notes.md
           gh release edit "$tag" --draft=false --latest

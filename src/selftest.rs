@@ -286,6 +286,36 @@ pub const JS: &str = r#"
     const fsFind = await ask('fsSearch', { root: fsRoot, query: 'x', mode: 'names' });
     record('filesSearch', fsFind.ok && Array.isArray(fsFind.payload.results), JSON.stringify(fsFind.payload).slice(0, 200));
 
+    const layoutPath = fsRoot + '/.omnix/transcripts';
+    const pinsBefore = await ask('projects', {});
+    if (pinsBefore.ok && !pinsBefore.payload.projects.some(p => p.path === layoutPath)) {
+      const added = await ask('projectAdd', {path: layoutPath, kind: 'folder'});
+      if (added.ok) {
+        document.getElementById('workspace-refresh').click();
+        const selector = '.proj-row .proj-remove';
+        const until = Date.now() + 3000;
+        const button = () => Array.from(document.querySelectorAll(selector)).find(b => b.closest('.proj-row').getAttribute('aria-label').endsWith(added.payload.path));
+        while (!button() && Date.now() < until) await new Promise(r => setTimeout(r, 25));
+        const close = button(), body = close && close.parentElement.querySelector('.proj-body');
+        const a = close && close.getBoundingClientRect(), b = body && body.getBoundingClientRect();
+        record('folderRemoveInline', !!(a && b && a.width && b.width && a.left >= b.right && a.top < b.bottom && a.bottom > b.top), 'remove beside folder name');
+        await ask('projectRemove', {path: added.payload.path});
+      }
+    }
+
+    const analytics = await ask('usageAnalytics', { days: 30 });
+    record('usageAnalytics', analytics.ok && Array.isArray(analytics.payload.rows) && analytics.payload.rows.every(row =>
+      !('cwd' in row) && !('sessionId' in row) && !('file_path' in row)), 'aggregate rows only');
+    const invalidPeriod = await ask('usageAnalytics', { days: 36500 });
+    record('usageAnalyticsRange', !invalidPeriod.ok, 'unsupported range rejected');
+    document.getElementById('usage-details').click();
+    const dashboard = document.getElementById('analytics-modal');
+    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const bounds = dashboard.getBoundingClientRect();
+    record('usageDashboardVisible', !dashboard.hidden && bounds.width > 0 && bounds.height > 0 &&
+      dashboard.contains(document.getElementById('analytics-totals')) && dashboard.contains(document.getElementById('analytics-chart')),
+      Math.round(bounds.width) + 'x' + Math.round(bounds.height));
+
     const failed = steps.filter((s) => !s.ok).length;
     record('done', failed === 0, failed + ' failed of ' + steps.length);
   } catch (err) {

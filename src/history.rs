@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -7,7 +7,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 5;
+/// Bump when transcript usage extraction changes. Old sessions keep their FTS
+/// entries while the next available scan refreshes just their usage columns.
+pub(crate) const USAGE_VERSION: i64 = 2;
 const MAX_MESSAGE_CHARS: usize = 8_000;
 
 const SCHEMA: &str = r#"
@@ -27,7 +30,9 @@ CREATE TABLE IF NOT EXISTS sessions(
   cache_read_tokens INTEGER NOT NULL DEFAULT 0,
   cache_write_tokens INTEGER NOT NULL DEFAULT 0,
   output_tokens INTEGER NOT NULL DEFAULT 0,
-  model TEXT
+  model TEXT,
+  cost_usd REAL,
+  usage_version INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS sessions_agent ON sessions(agent);
 CREATE INDEX IF NOT EXISTS sessions_updated_at ON sessions(updated_at);
@@ -60,11 +65,46 @@ pub struct IndexReport {
     pub skipped_lines: usize,
 }
 
+fn schema_version(conn: &Connection) -> Result<i64> {
+    let has_meta: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_meta {
+        return Ok(0);
+    }
+    Ok(conn
+        .query_row(
+            "SELECT CAST(value AS INTEGER) FROM meta WHERE key='schema_version'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
+/// Normal panel reads neither initialize the schema nor compete for the writer lock.
+/// Keep first-run and upgrade behavior, but only use the writer for that setup.
+#[cfg(any(feature = "gui", test))]
+pub fn open_reader(db_path: &Path) -> Result<Connection> {
+    let read_only =
+        || Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY);
+    if db_path.try_exists()? {
+        let conn = read_only()?;
+        if schema_version(&conn)? >= SCHEMA_VERSION {
+            return Ok(conn);
+        }
+    }
+    drop(open(db_path)?);
+    Ok(read_only()?)
+}
+
 pub fn open(db_path: &Path) -> Result<Connection> {
     if let Some(parent) = db_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let conn = Connection::open(db_path)?;
+    let mut conn = Connection::open(db_path)?;
     // Switching journal mode needs an exclusive lock and does not retry, so a
     // concurrent writer must not turn "open" into a hard failure.
     let _ = conn.pragma_update(None, "journal_mode", "WAL");
@@ -72,24 +112,114 @@ pub fn open(db_path: &Path) -> Result<Connection> {
     // Panel reads and a background rescan can overlap; wait instead of failing.
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
-    let prior: i64 = conn
-        .query_row(
-            "SELECT CAST(value AS INTEGER) FROM meta WHERE key='schema_version'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    conn.execute_batch(SCHEMA)?;
-    ensure_session_columns(&conn)?;
-    if prior < 2 {
-        migrate_fts(&conn)?;
+    if schema_version(&conn)? >= SCHEMA_VERSION {
+        return Ok(conn);
     }
-    conn.execute(
+    // A first read can initialize/upgrade concurrently with a scan. Check again
+    // under the writer lock so only one opener ever copies or swaps FTS tables.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let prior = schema_version(&tx)?;
+    if prior >= SCHEMA_VERSION {
+        tx.commit()?;
+        return Ok(conn);
+    }
+    tx.execute_batch(SCHEMA)?;
+    ensure_session_columns(&tx)?;
+    let rebuilt = prior < 2 && migrate_fts(&tx)?;
+    migrate_credential_messages(&tx)?;
+    migrate_titles(&tx)?;
+    // Unknown roles in old manual imports had empty message columns but
+    // still contributed private text to the searchable identifiers column.
+    tx.execute(
+        "DELETE FROM messages_fts WHERE rowid IN
+        (SELECT id FROM messages WHERE role NOT IN ('user','assistant','tool'))",
+        [],
+    )?;
+    // The old Claude parser let sidechain records overwrite cwd/session ID.
+    // Reparse these sources once when available, even if mtime is unchanged.
+    tx.execute(
+        "UPDATE sessions SET usage_version=-1 WHERE agent='claude' OR agent GLOB 'claude:*'",
+        [],
+    )?;
+    tx.execute(
         "INSERT INTO meta(key,value) VALUES('schema_version', ?1)
          ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value <> excluded.value",
         params![SCHEMA_VERSION.to_string()],
     )?;
+    tx.commit()?;
+    if rebuilt {
+        conn.execute_batch("VACUUM")?;
+    }
     Ok(conn)
+}
+
+// Repair the old scanner's two documented but missed forms without a source
+// rescan. Drive iteration from messages (not the FTS table being updated).
+fn migrate_credential_messages(conn: &Connection) -> Result<()> {
+    let mut select = conn.prepare("SELECT m.id,m.role,
+        CASE m.role WHEN 'user' THEN f.user_text WHEN 'assistant' THEN f.assistant_text ELSE f.tool_text END AS body
+        FROM messages m CROSS JOIN messages_fts f ON f.rowid=m.id
+        WHERE m.role IN ('user','assistant','tool') AND
+        (instr(body, char(34)) OR instr(body, char(39)) OR body LIKE '%bearer%') ORDER BY m.id")?;
+    let mut update = conn.prepare(
+        "UPDATE messages_fts SET user_text=?1, assistant_text=?2,
+        tool_text=?3, identifiers=?4 WHERE rowid=?5",
+    )?;
+    let mut rows = select.query([])?;
+    while let Some(row) = rows.next()? {
+        let text: String = row.get(2)?;
+        let safe = redact(&text);
+        if safe != text {
+            let role: String = row.get(1)?;
+            let body = |name| if role == name { safe.as_str() } else { "" };
+            update.execute(params![
+                body("user"),
+                body("assistant"),
+                body("tool"),
+                identifiers(&safe),
+                row.get::<_, i64>(0)?
+            ])?;
+        }
+    }
+    Ok(())
+}
+
+// Old generated titles were clipped *before* redaction. A clipped key may be
+// too short to recognize on its own. Recover the prefix from the redacted
+// first user message; leave unrelated custom titles alone.
+fn migrate_titles(conn: &Connection) -> Result<()> {
+    let mut titles = conn.prepare(
+        "SELECT s.id, s.title, CASE WHEN length(s.title)=80 THEN
+        (SELECT f.user_text FROM messages m JOIN messages_fts f ON f.rowid=m.id
+         WHERE m.session_row_id=s.id AND m.role='user' ORDER BY m.id LIMIT 1) END
+        FROM sessions s ORDER BY s.id",
+    )?;
+    let mut rows = titles.query([])?;
+    let mut update = conn.prepare("UPDATE sessions SET title=?1 WHERE id=?2")?;
+    while let Some(row) = rows.next()? {
+        let title: String = row.get(1)?;
+        let first: Option<String> = row.get(2)?;
+        let mut fixed = redact(&title);
+        if let Some(first) = first.as_deref() {
+            let safe = collapse(first, 80 + "[redacted]".len());
+            // A clipped credential is no longer recognizable on its own. Match
+            // the safe prefix up to the divergent marker, including when an
+            // earlier credential in the same title was already scrubbed.
+            for (at, _) in safe.match_indices("[redacted]") {
+                if fixed
+                    .strip_prefix(&safe[..at])
+                    .is_some_and(|tail| !tail.is_empty() && !tail.starts_with("[redacted]"))
+                {
+                    fixed = format!("{}[redacted]", &safe[..at]);
+                    break;
+                }
+            }
+        }
+        if fixed != title {
+            update.execute(params![fixed, row.get::<_, i64>(0)?])?;
+        }
+    }
+    Ok(())
 }
 
 /// Databases created before token accounting get the new columns in place;
@@ -106,6 +236,8 @@ fn ensure_session_columns(conn: &Connection) -> Result<()> {
         ("cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"),
         ("output_tokens", "INTEGER NOT NULL DEFAULT 0"),
         ("model", "TEXT"),
+        ("cost_usd", "REAL"),
+        ("usage_version", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         if !existing.contains(name) {
             conn.execute(
@@ -117,25 +249,11 @@ fn ensure_session_columns(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub fn meta(conn: &Connection, key: &str) -> Option<String> {
-    conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
-        .ok()
-}
-
-pub fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
-    conn.execute(
-        "INSERT INTO meta(key,value) VALUES(?1,?2)
-         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        params![key, value],
-    )?;
-    Ok(())
-}
-
 /// `detail=full` stores a position for every token; `detail=column` keeps
 /// enough positions for snippets and phrase queries at a fraction of the
 /// index size. Rebuild once, copying content before the swap so a failed
 /// migration never loses transcript text.
-fn migrate_fts(conn: &Connection) -> Result<()> {
+fn migrate_fts(conn: &Connection) -> Result<bool> {
     let sql: Option<String> = conn
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='messages_fts'",
@@ -144,10 +262,10 @@ fn migrate_fts(conn: &Connection) -> Result<()> {
         )
         .ok();
     let Some(sql) = sql else {
-        return Ok(());
+        return Ok(false);
     };
     if !sql.to_ascii_lowercase().contains("detail=full") {
-        return Ok(());
+        return Ok(false);
     }
     conn.execute_batch(
         r#"
@@ -158,16 +276,11 @@ fn migrate_fts(conn: &Connection) -> Result<()> {
         );
         INSERT INTO messages_fts_v2(rowid,user_text,assistant_text,tool_text,identifiers)
           SELECT rowid,user_text,assistant_text,tool_text,identifiers FROM messages_fts;
-        BEGIN IMMEDIATE;
         DROP TABLE messages_fts;
         ALTER TABLE messages_fts_v2 RENAME TO messages_fts;
-        COMMIT;
         "#,
     )?;
-    // The freed pages stay in the file until a vacuum. One pass after the
-    // one-time migration is cheaper than a smaller index that never shrinks.
-    conn.execute_batch("VACUUM")?;
-    Ok(())
+    Ok(true)
 }
 
 fn jsonl_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
@@ -247,7 +360,7 @@ fn content_hash(lines: &[TranscriptLine]) -> String {
     format!("{:x}", hash.finalize())
 }
 
-/// Secrets never reach the index. The scanner is deliberately token-shaped:
+/// Best-effort scrubbing of known credential shapes, not a general secret detector:
 /// bearer keys, GitHub/OpenAI tokens, JWTs, and `KEY=value` pairs whose name
 /// says it holds a credential. No regex dependency, no backtracking.
 pub fn redact(text: &str) -> String {
@@ -257,8 +370,7 @@ pub fn redact(text: &str) -> String {
             .map(|(i, _)| i)
             .unwrap_or(text.len())
     }
-    fn secret_at(rest: &str) -> Option<usize> {
-        let lower = rest.to_ascii_lowercase();
+    fn secret_at(rest: &str, word_start: bool) -> Option<usize> {
         for prefix in [
             "sk-",
             "sk-proj-",
@@ -269,7 +381,10 @@ pub fn redact(text: &str) -> String {
             "ghr_",
             "github_pat_",
         ] {
-            if lower.starts_with(prefix) {
+            if rest
+                .get(..prefix.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+            {
                 let len = take_while(rest, |c| {
                     c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')
                 });
@@ -293,6 +408,9 @@ pub fn redact(text: &str) -> String {
             }
         }
         // LABEL=value / "label": "value" for credential-shaped labels.
+        if !word_start {
+            return None;
+        }
         let word_len = take_while(rest, |c| c.is_ascii_alphanumeric() || c == '_');
         if word_len >= 4 {
             let word = rest[..word_len].to_ascii_lowercase();
@@ -301,22 +419,53 @@ pub fn redact(text: &str) -> String {
                 || word.contains("passwd")
                 || word.contains("api_key")
                 || word.contains("apikey")
-                || word == "token"
-                || word.ends_with("_token")
+                || word.ends_with("token")
                 || word.ends_with("_key")
-                || word == "authorization";
+                || word.ends_with("authorization");
+            if word == "bearer" && rest[word_len..].starts_with([' ', '\t']) {
+                let value = rest[word_len..].trim_start_matches([' ', '\t']);
+                let len = take_while(value, |c| {
+                    c.is_ascii_alphanumeric()
+                        || matches!(c, '-' | '.' | '_' | '~' | '+' | '/' | '=')
+                });
+                if len >= 8 {
+                    return Some(rest.len() - value.len() + len);
+                }
+            }
             if credential {
                 let after = &rest[word_len..];
-                let trimmed = after.trim_start_matches([' ', '\t']);
+                let trimmed = after
+                    .trim_start_matches(['"', '\''])
+                    .trim_start_matches([' ', '\t']);
                 if let Some(pair) = trimmed
                     .strip_prefix('=')
                     .or_else(|| trimmed.strip_prefix(':'))
                 {
-                    let spaced = pair.trim_start_matches([' ', '\t', '"', '\'']);
-                    let value_len = take_while(spaced, |c| {
-                        !c.is_whitespace() && !matches!(c, '"' | '\'' | ',' | ')' | ']' | '}')
-                    });
-                    if value_len >= 8 {
+                    let value = pair.trim_start_matches([' ', '\t']);
+                    let (spaced, value_len) = if let Some(q @ ('"' | '\'')) = value.chars().next() {
+                        let inner = &value[1..];
+                        let mut escaped = false;
+                        let end = inner
+                            .char_indices()
+                            .find_map(|(i, c)| {
+                                if !escaped && c == q {
+                                    return Some(i + 1);
+                                }
+                                escaped = !escaped && c == '\\';
+                                None
+                            })
+                            .unwrap_or(inner.len());
+                        (inner, end)
+                    } else {
+                        (
+                            value,
+                            take_while(value, |c| {
+                                !c.is_whitespace()
+                                    && !matches!(c, '"' | '\'' | ',' | ')' | ']' | '}')
+                            }),
+                        )
+                    };
+                    if value_len >= 8 && &spaced[..value_len] != "[redacted" {
                         let consumed = rest.len() - spaced.len() + value_len;
                         return Some(consumed);
                     }
@@ -330,7 +479,9 @@ pub fn redact(text: &str) -> String {
     let mut index = 0;
     while index < text.len() {
         let rest = &text[index..];
-        match secret_at(rest) {
+        let word_start = index == 0
+            || !matches!(text.as_bytes()[index - 1], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_');
+        match secret_at(rest, word_start) {
             Some(len) if len > 0 => {
                 out.push_str("[redacted]");
                 index += len;
@@ -445,14 +596,48 @@ fn push_filters(
         params.push(Box::new(agent.to_string()));
     }
     if let Some(prefix) = cwd_prefix.filter(|p| !p.is_empty()) {
-        sql.push_str(" AND (s.cwd = ? OR s.cwd LIKE ? || '/%' OR s.cwd LIKE ? || '\\%')");
-        params.push(Box::new(prefix.to_string()));
-        params.push(Box::new(prefix.to_string()));
-        params.push(Box::new(prefix.to_string()));
+        // Unix paths are case-sensitive and a backslash is a filename byte.
+        // Windows accepts either separator and uses case-insensitive drive/UNC paths.
+        let windows = cfg!(windows)
+            || prefix.starts_with(r"\\")
+            || (prefix.as_bytes().get(1) == Some(&b':')
+                && matches!(prefix.as_bytes().get(2), Some(b'/' | b'\\')));
+        let (column, prefix) = if windows {
+            let normalized = prefix.replace('\\', "/").to_ascii_lowercase();
+            // Verbatim paths are common from Windows canonicalize(). Treat
+            // only leading //?/ and //?/UNC/ as namespace prefixes.
+            let cwd = "lower(replace(s.cwd, '\\', '/'))";
+            let column = format!(
+                "(CASE WHEN substr({cwd},1,8)='//?/unc/' THEN '//' || substr({cwd},9)
+                WHEN substr({cwd},1,4)='//?/' THEN substr({cwd},5) ELSE {cwd} END)"
+            );
+            let prefix = if let Some(unc) = normalized.strip_prefix("//?/unc/") {
+                format!("//{unc}")
+            } else {
+                normalized
+                    .strip_prefix("//?/")
+                    .unwrap_or(&normalized)
+                    .to_owned()
+            };
+            (column, prefix)
+        } else {
+            ("s.cwd".to_owned(), prefix.to_owned())
+        };
+        let base = prefix.trim_end_matches('/');
+        sql.push_str(&format!(" AND ({column} = ? OR instr({column}, ?) = 1)"));
+        params.push(Box::new(
+            if base.is_empty() { "/" } else { base }.to_owned(),
+        ));
+        params.push(Box::new(format!("{base}/")));
     }
     if let Some(query) = query.filter(|q| !q.trim().is_empty()) {
-        sql.push_str(" AND (s.title LIKE ? OR s.session_id LIKE ? OR s.cwd LIKE ?)");
-        let like = format!("%{}%", query.trim());
+        sql.push_str(" AND (s.title LIKE ? ESCAPE '!' OR s.session_id LIKE ? ESCAPE '!' OR s.cwd LIKE ? ESCAPE '!')");
+        let literal = query
+            .trim()
+            .replace('!', "!!")
+            .replace('%', "!%")
+            .replace('_', "!_");
+        let like = format!("%{literal}%");
         params.push(Box::new(like.clone()));
         params.push(Box::new(like.clone()));
         params.push(Box::new(like));
@@ -466,9 +651,11 @@ pub fn list(
     cwd_prefix: Option<&str>,
     query: Option<&str>,
     limit: usize,
+    offset: i64,
+    oldest_first: bool,
 ) -> Result<Vec<SessionRow>> {
     let mut sql = String::from(
-        "SELECT s.agent, s.session_id, s.title, s.cwd, s.updated_at, s.message_count,
+        "SELECT s.agent, s.session_id, substr(s.title, 1, 240), s.cwd, s.updated_at, s.message_count,
                 s.resume_command, s.file_path, s.model,
                 COALESCE((SELECT substr(f.user_text, 1, 220) FROM messages m
                           JOIN messages_fts f ON f.rowid = m.id
@@ -478,8 +665,13 @@ pub fn list(
     );
     let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
     push_filters(&mut sql, &mut params, agent, cwd_prefix, query);
-    sql.push_str(" ORDER BY s.updated_at DESC, s.id DESC LIMIT ?");
+    sql.push_str(if oldest_first {
+        " ORDER BY s.updated_at ASC, s.id ASC LIMIT ? OFFSET ?"
+    } else {
+        " ORDER BY s.updated_at DESC, s.id DESC LIMIT ? OFFSET ?"
+    });
     params.push(Box::new(limit.clamp(1, 500) as i64));
+    params.push(Box::new(offset.max(0)));
 
     let mut stmt = conn.prepare(&sql)?;
     let refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
@@ -501,7 +693,7 @@ pub fn list(
                 .join(" "),
         })
     })?;
-    Ok(rows.filter_map(Result::ok).collect())
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// Total sessions matching the panel filters, so the summary reflects the
@@ -515,6 +707,10 @@ pub fn count(
     let mut sql = String::from("SELECT COUNT(*) FROM sessions s WHERE 1=1");
     let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
     push_filters(&mut sql, &mut params, agent, cwd_prefix, query);
+    if params.is_empty() {
+        // Bare count can use SQLite's B-tree count instead of scanning each row.
+        return Ok(conn.query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))?);
+    }
     let mut stmt = conn.prepare(&sql)?;
     let refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
     Ok(stmt.query_row(refs.as_slice(), |row| row.get(0))?)
@@ -550,14 +746,13 @@ pub fn remove_session(conn: &Connection, agent: &str, session_id: &str) -> Resul
 /// Drop indexed sessions that the source database no longer has, including
 /// child sessions and rows removed from OpenCode itself.
 pub fn prune_opencode(conn: &Connection, agent: &str, keep: &HashSet<String>) -> Result<usize> {
-    let keep: Vec<&str> = keep.iter().map(String::as_str).collect();
     let mut stale = Vec::new();
     {
         let mut stmt = conn.prepare("SELECT session_id FROM sessions WHERE agent = ?1")?;
         let rows = stmt.query_map([agent], |row| row.get::<_, String>(0))?;
         for row in rows {
             let session_id = row?;
-            if !keep.contains(&session_id.as_str()) {
+            if !keep.contains(&session_id) {
                 stale.push(session_id);
             }
         }
@@ -619,6 +814,42 @@ pub fn agent_counts(conn: &Connection) -> Result<Vec<AgentCount>> {
     Ok(rows.filter_map(Result::ok).collect())
 }
 
+/// Group whole indexed sessions by UTC day of last update and last known model.
+/// These are not per-turn dates/models. Cost is the sum of complete recorded USD
+/// estimates only; `pricedSessions` distinguishes partial coverage from zero cost.
+pub fn usage_analytics(conn: &Connection, days: u64) -> Result<serde_json::Value> {
+    let now = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_secs();
+    usage_analytics_at(conn, days, i64::try_from(now)?)
+}
+
+fn usage_analytics_at(conn: &Connection, days: u64, as_of: i64) -> Result<serde_json::Value> {
+    anyhow::ensure!(
+        matches!(days, 1 | 7 | 30 | 90),
+        "expected 1, 7, 30 or 90 days"
+    );
+    let mut stmt = conn.prepare(
+        "SELECT date(updated_at, 'unixepoch'), agent, coalesce(nullif(trim(model), ''), 'unknown'),
+                count(*), sum(input_tokens), sum(cache_read_tokens), sum(cache_write_tokens),
+                sum(output_tokens), sum(cost_usd), count(cost_usd)
+         FROM sessions WHERE updated_at BETWEEN ?1 AND ?2
+         GROUP BY 1, 2, 3 ORDER BY 1, 2, 3",
+    )?;
+    let rows = stmt
+        .query_map(params![as_of - days as i64 * 86_400, as_of], |r| {
+            Ok(serde_json::json!({
+                "day": r.get::<_, String>(0)?, "agent": r.get::<_, String>(1)?,
+                "model": r.get::<_, String>(2)?, "sessions": r.get::<_, i64>(3)?,
+                "input": r.get::<_, i64>(4)?, "cacheRead": r.get::<_, i64>(5)?,
+                "cacheWrite": r.get::<_, i64>(6)?, "output": r.get::<_, i64>(7)?,
+                "cost": r.get::<_, Option<f64>>(8)?, "pricedSessions": r.get::<_, i64>(9)?,
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(serde_json::json!({"rows": rows, "asOf": as_of}))
+}
+
 /// Token counters reported by an agent transcript. `input` is uncached prompt
 /// text, so prompt tokens = input + cache_read + cache_write.
 #[derive(Debug, Default, Clone)]
@@ -628,6 +859,7 @@ pub struct Usage {
     pub cache_write: i64,
     pub output: i64,
     pub model: Option<String>,
+    pub cost_usd: Option<f64>,
 }
 
 pub struct Entry<'a> {
@@ -647,7 +879,7 @@ pub fn session_title(lines: &[TranscriptLine], fallback: &str) -> String {
     lines
         .iter()
         .find(|l| l.role == "user")
-        .map(|l| collapse(&l.text, 80))
+        .map(|l| collapse(&redact(&l.text), 80))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| fallback.to_string())
 }
@@ -684,8 +916,8 @@ pub fn upsert(conn: &mut Connection, entry: &Entry) -> Result<usize> {
         )?;
     }
     tx.execute(
-        r#"INSERT INTO sessions(agent,session_id,file_path,title,cwd,updated_at,message_count,resume_command,content_hash,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,model)
-           VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+        r#"INSERT INTO sessions(agent,session_id,file_path,title,cwd,updated_at,message_count,resume_command,content_hash,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,model,cost_usd,usage_version)
+           VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
            ON CONFLICT(file_path) DO UPDATE SET
              agent=excluded.agent, session_id=excluded.session_id, title=excluded.title,
              cwd=excluded.cwd, updated_at=excluded.updated_at,
@@ -693,12 +925,13 @@ pub fn upsert(conn: &mut Connection, entry: &Entry) -> Result<usize> {
              content_hash=excluded.content_hash, input_tokens=excluded.input_tokens,
              cache_read_tokens=excluded.cache_read_tokens,
              cache_write_tokens=excluded.cache_write_tokens,
-             output_tokens=excluded.output_tokens, model=excluded.model"#,
+             output_tokens=excluded.output_tokens, model=excluded.model,
+             cost_usd=excluded.cost_usd, usage_version=excluded.usage_version"#,
         params![
             entry.agent,
             entry.session_id,
             entry.key,
-            entry.title,
+            redact(entry.title),
             entry.cwd,
             entry.updated_at,
             entry.lines.len() as i64,
@@ -708,7 +941,9 @@ pub fn upsert(conn: &mut Connection, entry: &Entry) -> Result<usize> {
             entry.usage.cache_read,
             entry.usage.cache_write,
             entry.usage.output,
-            entry.usage.model
+            entry.usage.model,
+            entry.usage.cost_usd,
+            USAGE_VERSION
         ],
     )?;
     let session_row: i64 = tx.query_row(
@@ -740,7 +975,12 @@ pub fn upsert(conn: &mut Connection, entry: &Entry) -> Result<usize> {
             "tool" => ("", "", text.as_str()),
             _ => ("", "", ""),
         };
-        insert_fts.execute(params![id, user, assistant, tool, identifiers(&text)])?;
+        let terms = if user.is_empty() && assistant.is_empty() && tool.is_empty() {
+            String::new()
+        } else {
+            identifiers(&text)
+        };
+        insert_fts.execute(params![id, user, assistant, tool, terms])?;
         stored += 1;
     }
     drop(insert_msg);
@@ -818,7 +1058,7 @@ pub fn search(
                FROM messages_fts f
                JOIN messages m ON m.id = f.rowid
                JOIN sessions s ON s.id = m.session_row_id
-               WHERE messages_fts MATCH ?1 AND m.role != 'tool'
+               WHERE messages_fts MATCH ?1 AND m.role IN ('user','assistant')
                  AND (?2 IS NULL OR s.agent = ?2)
                ORDER BY {}
                LIMIT ?3"#,
@@ -853,7 +1093,7 @@ pub fn search(
             Ok(rows) => {
                 for hit in rows {
                     let hit = hit?;
-                    if seen.insert(hit.session_id.clone()) {
+                    if seen.insert((hit.agent.clone(), hit.session_id.clone())) {
                         hits.push(hit);
                         if hits.len() >= limit {
                             break;
@@ -1032,6 +1272,77 @@ mod tests {
     }
 
     #[test]
+    fn reader_sees_committed_history_while_writer_holds_lock() {
+        let dir = temp_dir("history-reader");
+        let db = dir.join("history.sqlite");
+        // First panel read also works before any scan.
+        assert_eq!(
+            count(&open_reader(&db).unwrap(), None, None, None).unwrap(),
+            0
+        );
+        let writer = open(&db).unwrap();
+        writer
+            .execute_batch(
+                "INSERT INTO sessions(agent,session_id,file_path,title,cwd,updated_at,resume_command)
+                 VALUES('codex','s1','/log','committed','/repo',1,'resume');
+                 BEGIN IMMEDIATE; UPDATE sessions SET title='pending';",
+            )
+            .unwrap();
+        let start = std::time::Instant::now();
+        let reader = open_reader(&db).unwrap();
+        let rows = list(&reader, None, None, None, 10, 0, false).unwrap();
+        let elapsed = start.elapsed();
+        eprintln!("read committed history under write lock: {elapsed:?}");
+        assert_eq!(rows[0].title, "committed");
+        assert!(elapsed < std::time::Duration::from_secs(2));
+        writer.execute_batch("COMMIT").unwrap();
+        assert_eq!(
+            list(&reader, None, None, None, 10, 0, false).unwrap()[0].title,
+            "pending"
+        );
+        assert!(reader.execute("DELETE FROM sessions", []).is_err());
+    }
+
+    #[test]
+    fn usage_analytics_groups_utc_updates_within_rolling_window() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        // Jan 3 12:00 UTC; the 24-hour window spans two UTC dates.
+        let now = 216_000;
+        for (id, updated, agent, model, cost) in [
+            (1, now - 86_401, "codex", None, None),
+            (2, now - 86_400, "codex", None, None),
+            (3, now, "omp", Some("m"), Some(0.25)),
+            (4, now - 1, "omp", Some("m"), None),
+            (5, now, "omp:work", Some("m"), Some(0.0)),
+            (6, now + 1, "future", None, None),
+        ] {
+            conn.execute("INSERT INTO sessions(session_id,file_path,title,resume_command,agent,model,
+                          updated_at,cost_usd,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens)
+                          VALUES('private id',?1,'private title','private command',?2,?3,?4,?5,1,2,3,4)",
+                         params![format!("/private/{id}"), agent, model, updated, cost]).unwrap();
+        }
+        let value = usage_analytics_at(&conn, 1, now).unwrap();
+        let rows = value["rows"].as_array().unwrap();
+        assert_eq!(value["asOf"], now);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["day"], "1970-01-02");
+        assert_eq!(rows[0]["sessions"], 1);
+        assert_eq!(rows[0]["model"], "unknown");
+        assert!(rows[0]["cost"].is_null());
+        assert_eq!(
+            rows[1],
+            serde_json::json!({"day":"1970-01-03", "agent":"omp", "model":"m",
+            "sessions":2, "input":2, "cacheRead":4, "cacheWrite":6, "output":8,
+            "cost":0.25, "pricedSessions":1})
+        );
+        assert_eq!(rows[2]["cost"], 0.0);
+        assert_eq!(rows[2]["pricedSessions"], 1);
+        assert!(!value.to_string().contains("private"));
+        assert!(usage_analytics_at(&conn, u64::MAX, now).is_err());
+    }
+
+    #[test]
     fn migrates_full_fts_to_column_and_keeps_search() {
         let dir = temp_dir("fts-migrate");
         let db = dir.join("history.db");
@@ -1039,6 +1350,11 @@ mod tests {
             let conn = Connection::open(&db).unwrap();
             let old_schema = SCHEMA.replace("detail=column", "detail=full");
             conn.execute_batch(&old_schema).unwrap();
+            conn.execute_batch(
+                "ALTER TABLE sessions DROP COLUMN cost_usd;
+                                ALTER TABLE sessions DROP COLUMN usage_version;",
+            )
+            .unwrap();
             conn.execute(
                 "INSERT INTO meta(key,value) VALUES('schema_version','1')",
                 [],
@@ -1046,7 +1362,7 @@ mod tests {
             .unwrap();
             conn.execute(
                 "INSERT INTO sessions(id,agent,session_id,file_path,title,resume_command)
-                 VALUES(1,'codex','s1','/tmp/transcript.jsonl','t','codex resume s1')",
+                 VALUES(1,'codex','s1','/tmp/transcript.jsonl','key sk-abcdefghijklmnop','codex resume s1')",
                 [],
             )
             .unwrap();
@@ -1058,7 +1374,7 @@ mod tests {
             .unwrap();
             conn.execute(
                 "INSERT INTO messages_fts(rowid,user_text,assistant_text,tool_text,identifiers)
-                 VALUES(1,'','blank restore needle','','needle')",
+                 VALUES(1,'','blank restore needle. Authorization: Bearer legacyCredential','','needle legacyCredential')",
                 [],
             )
             .unwrap();
@@ -1074,7 +1390,22 @@ mod tests {
         assert!(sql.contains("detail=column"));
         let hits = search(&conn, "blank", None, false, false, 5).unwrap();
         assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits[0].title, "key [redacted]",
+            "legacy titles repaired on open"
+        );
         assert!(hits[0].snippet.contains("blank"));
+        assert!(
+            search(&conn, "legacyCredential", None, false, false, 5)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !transcript(&conn, "codex", "s1", true)
+                .unwrap()
+                .text
+                .contains("legacyCredential")
+        );
         let version: String = conn
             .query_row(
                 "SELECT value FROM meta WHERE key='schema_version'",
@@ -1106,12 +1437,13 @@ mod tests {
             r#"{{"role":"tool","text":"secret tool output","ts":"2026-01-01T00:00:02Z"}}"#
         )
         .unwrap();
+        writeln!(f, r#"{{"role":"system","text":"internalIdentifier"}}"#).unwrap();
 
         let db = dir.join("history.sqlite");
         let mut conn = open(&db).unwrap();
         let report = index_dir(&mut conn, &dir.join("transcripts"), None, "/repo").unwrap();
         assert_eq!(report.files, 1);
-        assert_eq!(report.messages, 3);
+        assert_eq!(report.messages, 4);
 
         assert_eq!(count(&conn, None, None, None).unwrap(), 1);
         assert_eq!(count(&conn, Some("codex"), None, None).unwrap(), 1);
@@ -1119,6 +1451,20 @@ mod tests {
         assert_eq!(count(&conn, None, Some("/repo"), None).unwrap(), 1);
         assert_eq!(count(&conn, None, None, Some("resolve")).unwrap(), 1);
         assert_eq!(count(&conn, None, None, Some("nothing")).unwrap(), 0);
+        assert!(
+            search(&conn, "internalIdentifier", None, false, false, 5)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'internalIdentifier'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
 
         let hits = search(&conn, "resolveTerminalPath", None, false, false, 10).unwrap();
         assert_eq!(hits.len(), 1);
@@ -1208,7 +1554,7 @@ mod tests {
         let dir = temp_dir("cwd-prefix");
         let db = dir.join("history.sqlite");
         let conn = open(&db).unwrap();
-        for (id, cwd) in [(1, "C:\\repo"), (2, "C:\\repo\\sub")] {
+        for (id, cwd) in [(1, r"\\?\C:\repo"), (2, "c:/REPO/sub")] {
             conn.execute(
                 "INSERT INTO sessions(id,agent,session_id,file_path,title,cwd,resume_command)
                  VALUES(?1,'codex',?2,?3,'t',?4,'codex resume x')",
@@ -1220,6 +1566,45 @@ mod tests {
         assert_eq!(count(&conn, None, Some("C:\\other"), None).unwrap(), 0);
         drop(conn);
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn bounded_pages_reach_tied_and_undated_sessions_in_both_orders() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<505)
+            INSERT INTO sessions(agent,session_id,file_path,title,cwd,updated_at,resume_command)
+            SELECT 'codex', CAST(i AS TEXT), CAST(i AS TEXT), 'literal %_!', '/a_%/child',
+                   CASE WHEN i>1 THEN 42 END, '' FROM n;
+            INSERT INTO sessions(agent,session_id,file_path,title,cwd,resume_command)
+            VALUES ('codex','other','other','unrelated','/abc/child','');",
+        )
+        .unwrap();
+        let scope = Some("/a_%/");
+        let query = Some("%_!");
+        assert_eq!(count(&conn, None, scope, None).unwrap(), 505);
+        assert_eq!(count(&conn, None, None, query).unwrap(), 505);
+        #[cfg(not(windows))]
+        {
+            assert_eq!(count(&conn, None, Some("/A_%"), None).unwrap(), 0);
+            assert_eq!(count(&conn, None, Some("/"), None).unwrap(), 506);
+        }
+        for asc in [false, true] {
+            let page = |offset| list(&conn, None, scope, query, usize::MAX, offset, asc).unwrap();
+            let first = page(0);
+            assert_eq!(first.len(), 500);
+            let ids: Vec<_> = first
+                .into_iter()
+                .chain(page(500))
+                .map(|r| r.session_id.parse::<usize>().unwrap())
+                .collect();
+            let mut expected: Vec<_> = (1..=505).collect();
+            if !asc {
+                expected.reverse();
+            }
+            assert_eq!(ids, expected);
+        }
     }
 
     #[test]
@@ -1255,6 +1640,15 @@ mod tests {
         let db = dir.join("history.db");
         let mut conn = open(&db).unwrap();
         index_dir(&mut conn, &dir.join("transcripts"), None, "/tmp").unwrap();
+        let row = list(&conn, None, None, None, 1, 0, false)
+            .unwrap()
+            .remove(0);
+        assert_eq!(row.title, "key [redacted] and [redacted]");
+        assert_eq!(row.preview, row.title);
+        assert_eq!(
+            count(&conn, None, None, Some("verysecretvalue")).unwrap(),
+            0
+        );
         assert!(
             search(&conn, "abcdefghijklmnop", None, false, false, 5)
                 .unwrap()
@@ -1274,7 +1668,12 @@ mod tests {
         );
         assert_eq!(
             redact("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.abcdefghij"),
-            "Authorization: Bearer [redacted]"
+            "Authorization: [redacted]"
+        );
+        assert!(!redact(r#"{"api_key": "opaque credential value"}"#).contains("credential"));
+        assert_eq!(
+            redact("Authorization: Bearer opaque+sample=="),
+            "Authorization: [redacted]"
         );
         fs::remove_dir_all(&dir).ok();
     }

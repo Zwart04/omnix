@@ -938,18 +938,33 @@ pub fn extra_args(agent: &str, options: &LaunchOptions) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// argv for a non-interactive run. Only the four CLIs with a verified
-/// headless mode are accepted; the rest fall back to opening a pane. The
-/// caller redirects stdout/stderr to the handoff log.
+/// Build argv only for CLIs with a verified non-interactive mode.
 pub fn headless_args(agent: &str, options: &LaunchOptions, brief: &str) -> Result<Vec<String>> {
-    if brief.trim().is_empty() {
+    headless_args_at(&crate::root(), agent, options, brief, false)
+}
+
+pub fn headless_args_at(
+    root: &Path,
+    agent: &str,
+    options: &LaunchOptions,
+    task: &str,
+    include_rules: bool,
+) -> Result<Vec<String>> {
+    if task.trim().is_empty() {
         bail!("headless brief must not be empty");
     }
-    if brief.chars().count() > 200_000 {
+    if task.chars().count() > 200_000 {
         bail!("headless brief must be at most 200000 characters");
     }
+    let prompt;
+    let brief = if include_rules {
+        prompt = format!("{}\n\n---\n\n{task}", crate::harness::GUIDE);
+        prompt.as_str()
+    } else {
+        task
+    };
     let extra = extra_args(agent, options)?;
-    let mut out = profile_isolation_args(&crate::root(), agent);
+    let mut out = profile_isolation_args(root, agent);
     out.extend(match base_agent(agent) {
         "codex" => vec![
             "exec".to_string(),
@@ -973,6 +988,7 @@ pub fn headless_args(agent: &str, options: &LaunchOptions, brief: &str) -> Resul
             "--output-format".to_string(),
             "text".to_string(),
         ],
+        "omp" => vec!["-p".into(), brief.to_string()],
         "opencode" | "opencode2" => {
             let mut args = isolation_args(agent)
                 .iter()
@@ -1027,19 +1043,7 @@ pub fn version(agent: &str) -> Option<String> {
 
 /// Spawn without touching a shell, so session ids cannot inject commands.
 pub fn spawn(agent: &str, session_id: Option<&str>, cwd: &str) -> Result<Child> {
-    let base = launch_cmd(agent).ok_or_else(|| anyhow::anyhow!("unknown agent '{agent}'"))?;
-    let mut cmd = crate::syscmd::command(base);
-    for (key, value) in config_for(&crate::root(), agent).env_list() {
-        cmd.env(key, value);
-    }
-    for (key, value) in prepare_profile(&crate::root(), agent)? {
-        cmd.env(key, value);
-    }
-    cmd.args(isolation_args(agent));
-    cmd.args(profile_isolation_args(&crate::root(), agent));
-    if let Some(id) = session_id {
-        cmd.args(resume_args(agent, id)?);
-    }
+    let mut cmd = resume_launch(&crate::root(), agent, session_id)?;
     Ok(cmd
         .current_dir(cwd)
         .stdin(Stdio::inherit())
@@ -1048,9 +1052,70 @@ pub fn spawn(agent: &str, session_id: Option<&str>, cwd: &str) -> Result<Child> 
         .spawn()?)
 }
 
+fn resume_launch(
+    root: &Path,
+    agent: &str,
+    session_id: Option<&str>,
+) -> Result<std::process::Command> {
+    let base = launch_cmd(agent).ok_or_else(|| anyhow::anyhow!("unknown agent '{agent}'"))?;
+    let mut cmd = crate::syscmd::command(resolve(agent).unwrap_or_else(|| base.into()));
+    let cfg = config_for(root, agent);
+    for (key, value) in cfg.env_list() {
+        cmd.env(key, value);
+    }
+    for (key, value) in prepare_profile(root, agent)? {
+        cmd.env(key, value);
+    }
+    let argv = cfg.arg_list();
+    cmd.args(&argv);
+    cmd.args(crate::harness::args(root, agent, &argv)?);
+    cmd.env(crate::harness::ENV, crate::harness::guide_path(root)?);
+    cmd.args(isolation_args(agent));
+    cmd.args(profile_isolation_args(root, agent));
+    if let Some(id) = session_id {
+        cmd.args(resume_args(agent, id)?);
+    }
+    Ok(cmd)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn omp_profile_resume_gets_context_without_touching_project_rules() {
+        let root = std::env::temp_dir().join(format!("omnix rules {}", new_session_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("AGENTS.md"), "project rules").unwrap();
+        let cmd = resume_launch(&root, "omp:worker", Some("abc-123")).unwrap();
+        let argv: Vec<_> = cmd.get_args().collect();
+        let i = argv.iter().position(|a| *a == "--add-dir").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(Path::new(argv[i + 1]).join("AGENTS.md")).unwrap(),
+            crate::harness::GUIDE
+        );
+        assert!(argv.ends_with(&[
+            std::ffi::OsStr::new("--resume"),
+            std::ffi::OsStr::new("abc-123")
+        ]));
+        assert!(
+            argv.windows(2)
+                .any(|a| a[0] == "--profile" && a[1] == "worker")
+        );
+        let (_, guide) = cmd
+            .get_envs()
+            .find(|(k, _)| *k == crate::harness::ENV)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(guide.unwrap()).unwrap(),
+            crate::harness::GUIDE
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("AGENTS.md")).unwrap(),
+            "project rules"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn a_claude_id_without_a_transcript_is_not_resumable() {
@@ -1511,7 +1576,10 @@ mod tests {
             login_parts("omp:akun2").unwrap(),
             (vec!["login".to_string()], false)
         );
-        assert!(headless_args("omp", &opts, "do it").is_err());
+        assert_eq!(
+            headless_args("omp:akun2", &opts, "do it").unwrap(),
+            ["--profile", "akun2", "-p", "do it"]
+        );
         assert!(headless_args("codex", &opts, " ").is_err());
     }
 

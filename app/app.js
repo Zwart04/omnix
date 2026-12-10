@@ -4,7 +4,7 @@
 
   var RPC_TIMEOUT_MS = 20000;
   var SCAN_TIMEOUT_MS = 180000;
-  var HISTORY_LIMIT = 500;
+  var HISTORY_LIMIT = 50;
   var SEARCH_DEBOUNCE_MS = 200;
   var SUPPORT_URL = 'https://tako.id/Zwart04/gift';
   var REPO_URL = 'https://github.com/Zwart04/omnix';
@@ -251,6 +251,13 @@
     "Preview ended. If silent, check your system output and volume.": "Contoh selesai. Jika tidak terdengar, cek perangkat keluaran dan volume sistem.",
     "Could not play notification sound": "Nada notifikasi tidak bisa diputar",
     "Saved sessions": "Sesi tersimpan",
+    "Attach Existing Git Checkout": "Tautkan checkout Git yang sudah ada",
+    "Add as Folder Workspace": "Tambahkan sebagai workspace folder",
+    "Detach checkout (keep files on disk)": "Lepaskan checkout (file tetap tersimpan)",
+    "Detach Checkout": "Lepaskan checkout",
+    "attached": "tertaut",
+    "Checkout detached; files kept on disk": "Checkout dilepas; file tetap tersimpan",
+    "Checkout attached": "Checkout ditautkan",
     "Resume saved session": "Lanjutkan sesi tersimpan",
     "Running in this window": "Berjalan di jendela ini",
     "Members": "Anggota",
@@ -941,7 +948,8 @@
         return;
       }
       var id = ++nextId;
-      var timer = setTimeout(function () {
+      // The native chooser replies on select or cancel, not on a machine deadline.
+      var timer = cmd === 'pickFolder' ? null : setTimeout(function () {
         pending.delete(id);
         reject(new Error(cmd + ': no reply from host (timeout)'));
       }, timeoutMs || RPC_TIMEOUT_MS);
@@ -1256,9 +1264,10 @@
     var scopeChanged = !!(tab.scope && tab.scope !== activeScope);
     if (scopeChanged) {
       activeScope = tab.scope;
-      fxScopeSoon();
     }
     activeTab = tab;
+    syncHistoryProject();
+    if (scopeChanged || (filesVisible() && fxRoot() !== fx.root)) fxScopeSoon();
     var activeGroup = tab.kind === 'terminal' ? tab.group : null;
     for (var i = 0; i < tabs.length; i++) {
       var t = tabs[i];
@@ -1342,7 +1351,7 @@
       var timer = setTimeout(function () { resolve(true); }, 4000);
       call('paneBusy', { paneKey: tab.paneKey }, { quiet: true }).then(function (res) {
         clearTimeout(timer);
-        resolve(!!(res && res.busy));
+        resolve(!res || !!res.busy);
       }, function () {
         clearTimeout(timer);
         resolve(true);
@@ -1699,6 +1708,7 @@
     } else {
       renderTabs();
     }
+    syncHistoryProject();
     updateWorkingMarks();
   }
 
@@ -2068,7 +2078,7 @@
          .omnix/worktrees/<name> shows up in its project's tab strip. */
       scope: opts.scope ? normScope(opts.scope)
         : anchor && anchor.scope ? anchor.scope
-          : opts.cwd ? normScope(projectForPath(opts.cwd))
+          : opts.cwd ? normScope(projectForPath(opts.cwd, opts.attach ? null : activeScope))
             : normScope(activeScope),
       lastOutput: 0,
       status: opts.agent && (!isOpenCode(opts.agent) || opts.prompt) ? 'working' : 'idle',
@@ -2326,7 +2336,7 @@
       if (savedProjects[i] && normPath(savedProjects[i].path) === owner) p = savedProjects[i];
     }
     var trees = p && Array.isArray(p.worktrees) ? p.worktrees : [];
-    if (!trees.length) return;
+    if (!trees.length || p.kind === 'folder') return;
     var tree = worktreeFor(trees, cwd);
     if (tree && (!tree.primary || normPath(cwd) === normPath(tree.path))) return;
     if (checkoutTimer) clearTimeout(checkoutTimer);
@@ -2686,17 +2696,11 @@
   function setupProjectPending(path) {
     if (!path) return Promise.resolve(null);
     for (var i = 0; i < savedProjects.length; i++) {
-      if (normPath(savedProjects[i].path) === normPath(path)) {
+      if (pathKey(savedProjects[i].path) === pathKey(path)) {
         return Promise.resolve(savedProjects[i]);
       }
     }
-    return rpc('projectAdd', { path: path }).then(function (res) {
-      savedProjects = res && Array.isArray(res.projects) ? res.projects : savedProjects;
-      for (var j = 0; j < savedProjects.length; j++) {
-        if (normPath(savedProjects[j].path) === normPath(path)) return savedProjects[j];
-      }
-      return { path: path, name: baseName(path) };
-    });
+    return saveProject(path);
   }
 
   async function setupAgentsSave() {
@@ -2732,9 +2736,7 @@
       hideModal($('setup-modal'));
       setLast('Setup complete');
       toast('ok', translateUi('Omnix is ready'));
-      return refreshProjects().then(function () {
-        if (picked) openProject(picked);
-      });
+      if (picked) revealProject(picked);
     } catch (failure) {
       if (error) {
         error.textContent = message(failure);
@@ -2943,6 +2945,7 @@
         path.title = res.path || '';
       }
       renderAgentSettings(res);
+      if (!$('usage-modal').hidden) renderUsage();
       return res;
     }).catch(function (err) {
       toast('error', 'Agent settings: ' + message(err));
@@ -3114,6 +3117,7 @@
       add.disabled = true;
       rpc('agentSettingsSave', {
         agent: base + ':' + id,
+        createOnly: true,
         label: id,
         args: '',
         env: '',
@@ -4110,6 +4114,7 @@
     return item;
   }
 
+  var searchSeq = 0;
   function runSearch(ev) {
     if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
     var query = $('search-query').value.trim();
@@ -4122,15 +4127,15 @@
     if (agent) args.agent = agent;
     if ($('search-conversation').checked) args.conversation = true;
 
+    var seq = ++searchSeq;
+    $('search-results').textContent = '';
+    $('search-meta').textContent = 'Searching\u2026';
     setLast('Search: ' + query);
-    return call('historySearch', args).then(function (res) {
+    return rpc('historySearch', args).then(function (res) {
+      if (seq !== searchSeq) return null;
+      setLast('Search complete');
       var list = $('search-results');
       var meta = $('search-meta');
-      list.textContent = '';
-      if (!res) {
-        meta.textContent = 'Search failed';
-        return null;
-      }
       var hits = Array.isArray(res.hits) ? res.hits : [];
       meta.textContent = hits.length + ' hit' + (hits.length === 1 ? '' : 's') + ' for "' + query + '"';
       if (!hits.length) {
@@ -4139,6 +4144,12 @@
       }
       for (var i = 0; i < hits.length; i++) list.appendChild(renderHit(hits[i]));
       return res;
+    }, function (err) {
+      if (seq !== searchSeq) return null;
+      $('search-meta').textContent = 'Search failed';
+      toast('error', 'Search failed: ' + message(err));
+      setLast('Search failed');
+      return null;
     });
   }
 
@@ -4306,6 +4317,9 @@
      working without a bracketed-paste race. Other CLIs still get the paste. */
   function launchPrompt(agent, prompt) {
     var text = String(prompt || '');
+    if (text && text.indexOf('OMNIX_HARNESS_GUIDE') < 0) {
+      text = 'Read and follow the file named by OMNIX_HARNESS_GUIDE before working.\n\n' + text;
+    }
     var base = String(agent || '').split(':')[0];
     var takesArgv = base === 'opencode' || base === 'opencode2';
     if (takesArgv && text && text.length <= 20000) {
@@ -4668,6 +4682,7 @@
         }
       }
       applyWorkspaceTitle();
+      syncHistoryProject();
       fxScopeSoon();
       TRACE_KEYS = !!info.traceKeys;
       pluginCommands = Array.isArray(info.pluginCommands) ? info.pluginCommands : [];
@@ -4721,7 +4736,18 @@
     var install = $('update-install');
     if (title) title.textContent = 'Omnix ' + info.version + ' is available';
     if (text) {
-      text.textContent = 'Update now, or support Omnix on Tako so the updates keep coming.';
+      text.textContent = 'What’s new · ' + (info.current || '') + ' → ' + info.version;
+    }
+    var notes = $('update-notes'), preview = $('update-preview');
+    if (notes) notes.textContent = String(info.notes || '').trim() || 'No release notes were published for this version.';
+    if (preview) {
+      preview.hidden = true;
+      preview.removeAttribute('src');
+      if (/^\d+\.\d+\.\d+$/.test(info.version) && info.preview === 'https://github.com/Zwart04/omnix/releases/download/v' + info.version + '/release-preview.png') {
+        preview.onload = function () { preview.hidden = false; };
+        preview.onerror = function () { preview.hidden = true; };
+        preview.src = info.preview;
+      }
     }
     if (install) {
       install.disabled = false;
@@ -4936,12 +4962,15 @@
   /* ---------- usage and memory ---------- */
 
   var usageData = { ram: null, agents: [] };
+  var usageSeq = 0;
 
   function refreshUsage(opts) {
+    var seq = ++usageSeq;
     var args = opts && opts.local ? { local: true } : {};
     return call('usage', args, { quiet: true }).then(function (res) {
-      if (!res) return null;
+      if (!res || seq !== usageSeq) return null;
       usageData = res;
+      usageReadAt = Date.now();
       renderUsage();
       return res;
     });
@@ -5122,12 +5151,12 @@
   }
 
   function windowLabel(win) {
+    if (win.label && win.label !== win.kind) return String(win.label);
     var minutes = Number(win.windowMinutes) || 0;
     if (minutes >= 1440) return Math.round(minutes / 1440) + 'd window';
     if (minutes >= 60) return Math.round(minutes / 60) + 'h window';
     if (minutes > 0) return minutes + 'm window';
     var label = String(win.label || '');
-    if (label && label !== win.kind) return label;
     var kind = String(win.kind || '').toLowerCase();
     if (kind === 'five_hour' || kind === 'session') return '5h window';
     if (kind === 'seven_day') return 'Weekly window';
@@ -5144,7 +5173,8 @@
     var best = null;
     for (var i = 0; i < rows.length; i++) {
       var win = rows[i] || {};
-      var used = Math.max(0, Math.min(100, Number(win.usedPercent) || 0));
+      var used = win.usedPercent;
+      if (!Number.isFinite(used) || used < 0 || used > 100) continue;
       var minutes = Number(win.windowMinutes) || 0;
       if (!best || used > best.used || (used === best.used && minutes > best.minutes)) {
         best = { win: win, used: used, minutes: minutes };
@@ -5177,8 +5207,8 @@
       item.appendChild(el('span', 'usage-pct', Math.round(best.used) + '%'));
       item.title = agentLabel(name) +
         (best.win.label ? ' \u00b7 ' + String(best.win.label) : '') +
-        ' \u00b7 ' + Math.round(best.used) + '% used \u00b7 resets in ' +
-        fmtReset(best.win.resetsInSeconds);
+        ' · ' + Math.round(best.used) + '% used' +
+        (usageReset(best.win) ? ' · resets in ' + usageReset(best.win) : '');
       strip.appendChild(item);
       shown++;
     }
@@ -5194,96 +5224,168 @@
 
   var usageMode = 'compact';
   var usageSortDesc = true;
+  var usageSelected = '', usageReadAt = 0;
+
+  function usageReset(win) {
+    if (!(win.resetsInSeconds > 0)) return '';
+    return fmtReset(win.resetsInSeconds - (Date.now() - usageReadAt) / 1000);
+  }
+
+  function usageBar(used) {
+    var bar = el('span', 'usage-bar');
+    bar.setAttribute('aria-hidden', 'true');
+    var fill = el('span', used >= 90 ? 'high' : '');
+    fill.style.width = used + '%';
+    bar.appendChild(fill);
+    return bar;
+  }
 
   function usageRows(agents) {
-    var rows = [];
-    for (var i = 0; i < agents.length; i++) {
-      var agent = agents[i] || {};
+    var rows = [], known = new Set();
+    function add(agent) {
+      if (!agent || !agent.agent || known.has(agent.agent)) return;
+      known.add(agent.agent);
       var windows = Array.isArray(agent.windows) ? agent.windows : [];
       var best = peakWindow(windows);
-      if (!best) continue;
-      if (usageMode === 'compact') {
-        rows.push({ agent: agent, win: best.win, used: best.used, minutes: best.minutes });
+      if (usageMode === 'compact' || !best) {
+        rows.push({ agent: agent, win: best && best.win, used: best && best.used });
       } else {
-        for (var j = 0; j < windows.length; j++) {
-          var win = windows[j] || {};
-          rows.push({
-            agent: agent,
-            win: win,
-            used: Math.max(0, Math.min(100, Number(win.usedPercent) || 0)),
-            minutes: Number(win.windowMinutes) || 0
-          });
-        }
+        windows.forEach(function (win) {
+          if (!win) return;
+          var used = win.usedPercent;
+          rows.push({ agent: agent, win: win, used: Number.isFinite(used) && used >= 0 && used <= 100 ? used : null });
+        });
       }
     }
+    agents.forEach(add);
+    (usageData.unknown || []).forEach(function (name) { add({ agent: name }); });
+    // Configured account profiles may exist before their first quota read.
+    var profiles = agentSettingsData && Array.isArray(agentSettingsData.profiles) ? agentSettingsData.profiles : agentsInfo;
+    profiles.forEach(function (account) {
+      if (account.enabled !== false && account.available !== false && agentParts(account.name)) add({ agent: account.name });
+    });
     rows.sort(function (a, b) {
+      if (Number.isFinite(a.used) !== Number.isFinite(b.used)) return Number.isFinite(a.used) ? -1 : 1;
       return usageSortDesc ? b.used - a.used : a.used - b.used;
     });
     return rows;
   }
 
   function usageRow(row) {
-    var agent = row.agent || {};
-    var win = row.win || {};
-    var key = iconKey(String(agent.agent || ''));
-    var node = el('button', 'usage-row is-' + key);
+    var agent = row.agent, name = agent.agent;
+    var node = el('button', 'usage-row is-' + iconKey(name));
     node.type = 'button';
-
+    node.dataset.agent = name;
+    node.setAttribute('aria-controls', 'usage-inspector');
     var provider = el('span', 'usage-provider');
-    provider.appendChild(iconNode(String(agent.agent || ''), 'usage-mark'));
+    provider.appendChild(iconNode(name, 'usage-mark'));
     var text = el('span', 'usage-provider-text');
     var line = el('span', 'usage-name-row');
-    line.appendChild(el('span', 'usage-name', agentLabel(String(agent.agent || 'agent'))));
-    var plan = planLabel(agent);
-    if (plan) line.appendChild(el('span', 'usage-plan', plan));
+    line.appendChild(el('span', 'usage-name', agentLabel(name)));
+    if (agent.plan) line.appendChild(el('span', 'usage-plan', planLabel(agent)));
     text.appendChild(line);
-    var when = windowLabel(win);
-    text.appendChild(el('span', 'usage-window',
-      when + ' \u00b7 resets in ' + fmtReset(win.resetsInSeconds)));
+    if (row.win && usageMode === 'detailed') text.appendChild(el('span', 'usage-window', windowLabel(row.win)));
     provider.appendChild(text);
     node.appendChild(provider);
-
     var meter = el('span', 'usage-meter');
-    var bar = el('span', 'usage-bar');
-    var fill = el('span', row.used >= 90 ? 'high' : '');
-    fill.style.width = row.used + '%';
-    bar.appendChild(fill);
-    meter.appendChild(bar);
-    meter.appendChild(el('span', 'usage-window-pct', Math.round(row.used) + '% used'));
-    node.appendChild(meter);
-
-    if (row.used >= 99.5) {
-      var swap = el('span', 'usage-fallback', 'Fallback');
-      swap.setAttribute('role', 'button');
-      swap.setAttribute('tabindex', '0');
-      swap.setAttribute('aria-label', 'Set fallback for ' + agentLabel(String(agent.agent || 'agent')));
-      var openFallback = guard(function (ev) {
-        if (ev) {
-          ev.preventDefault();
-          ev.stopPropagation();
-        }
-        openFallbackModal(String(agent.agent || ''));
-      });
-      swap.addEventListener('click', openFallback);
-      swap.addEventListener('keydown', guard(function (ev) {
-        if (ev.key === 'Enter' || ev.key === ' ') openFallback(ev);
-      }));
-      node.appendChild(swap);
+    if (Number.isFinite(row.used)) {
+      var reset = usageReset(row.win);
+      if (reset) meter.appendChild(el('span', 'usage-row-reset', reset));
+      meter.appendChild(usageBar(row.used));
+      meter.appendChild(el('span', 'usage-window-pct', Math.round(row.used) + '%'));
+      node.title = windowLabel(row.win) + ' · ' + Math.round(row.used) + '% used' + (reset ? ' · resets in ' + reset : '');
+    } else {
+      meter.appendChild(el('span', 'usage-window', agent.exhausted ? 'Exhausted' : 'Not shown'));
     }
-
-    var chev = el('span', 'usage-chev');
-    chev.innerHTML = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 2 4 4-4 4"/></svg>';
+    node.appendChild(meter);
+    var chev = el('span', 'usage-chev', Number.isFinite(row.used) ? '›' : 'ⓘ');
+    chev.setAttribute('aria-hidden', 'true');
     node.appendChild(chev);
-
-    node.setAttribute('aria-label',
-      agentLabel(String(agent.agent || 'agent')) + ' ' +
-      String(win.label || windowLabel(win)) + ': ' + Math.round(row.used) + '% used');
-    node.addEventListener('click', guard(function () {
-      usageMode = 'detailed';
-      syncUsageTabs();
-      renderUsage();
+    function select() {
+      if (usageSelected === name) return;
+      usageSelected = name;
+      var siblings = node.parentNode.children;
+      for (var i = 0; i < siblings.length; i++) siblings[i].setAttribute('aria-expanded', String(siblings[i].dataset.agent === name));
+      renderUsageInspect(agent);
+    }
+    node.addEventListener('mouseenter', guard(select));
+    node.addEventListener('focus', guard(select));
+    node.addEventListener('click', guard(function (ev) {
+      select();
+      // Enter/Space takes keyboard users straight to this account's controls.
+      if (ev && ev.detail === 0) $('usage-inspector').focus();
     }));
     return node;
+  }
+
+  function usageCredits(card, credits) {
+    card.appendChild(el('strong', 'usage-credit-title', 'Usage credits'));
+    var c = credits || {}, caption = [];
+    if (c.enabled === false) caption.push('Not enabled');
+    else if (c.unlimited) caption.push('Unlimited');
+    else {
+      if (Number.isFinite(c.usedUsd)) caption.push('US$' + c.usedUsd.toFixed(2) + ' used');
+      if (Number.isFinite(c.limitUsd)) caption.push('US$' + c.limitUsd.toFixed(2) + ' limit');
+      if (Number.isFinite(c.balance)) caption.push(c.balance.toLocaleString() + ' credits remaining');
+      if (Number.isFinite(c.usedPercent)) {
+        card.appendChild(usageBar(Math.max(0, Math.min(100, c.usedPercent))));
+        caption.push(Math.round(c.usedPercent) + '% used');
+      }
+      if (!caption.length && typeof c.available === 'boolean') caption.push(c.available ? 'Available' : 'No credits available');
+    }
+    card.appendChild(el('div', 'usage-caption', caption.join(' · ') || 'Not reported'));
+  }
+
+  function renderUsageInspect(agent) {
+    var host = $('usage-inspect'), add = $('usage-add'), form = $('usage-profile-form');
+    host.textContent = '';
+    $('usage-inspector').hidden = !agent;
+    if (!agent) {
+      add.open = false;
+      form.textContent = '';
+      delete form.dataset.base;
+      return;
+    }
+    var name = agent.agent, parts = agentParts(name), base = parts ? parts.base : name;
+    var head = el('div', 'usage-inspect-head is-' + iconKey(base));
+    head.appendChild(iconNode(base, 'usage-mark'));
+    head.appendChild(el('strong', '', agentLabel(base)));
+    if (usageReadAt) head.appendChild(el('span', 'usage-caption', 'Checked ' + new Date(usageReadAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })));
+    host.appendChild(head);
+    var card = el('div', 'usage-account-card');
+    var title = el('div', 'usage-card-title');
+    title.appendChild(el('strong', '', parts ? parts.profile : 'System default'));
+    title.appendChild(el('span', 'usage-caption', 'Used'));
+    card.appendChild(title);
+    var windows = Array.isArray(agent.windows) ? agent.windows : [];
+    var best = peakWindow(windows);
+    if (!windows.length) card.appendChild(el('p', 'usage-caption', agent.exhausted ? 'Quota exhausted. No window reported.' : 'Quota windows not reported.'));
+    windows.forEach(function (win) {
+      if (!win) return;
+      var line = el('div', 'usage-window-line');
+      line.appendChild(el('strong', '', windowLabel(win)));
+      var reset = usageReset(win);
+      if (reset) line.appendChild(el('span', 'usage-caption', '· resets in ' + reset));
+      var used = win.usedPercent;
+      var measured = Number.isFinite(used) && used >= 0 && used <= 100;
+      line.appendChild(el('b', '', measured ? Math.round(used) + '%' : 'Not reported'));
+      card.appendChild(line);
+      if (measured) card.appendChild(usageBar(used));
+    });
+    usageCredits(card, agent.credits);
+    if (agent.exhausted || (best && best.used >= 99.5)) {
+      card.appendChild(button('Set fallback…', 'usage-fallback', function () {
+        hideModal($('usage-modal'));
+        return openFallbackModal(name);
+      }));
+    }
+    host.appendChild(card);
+    if (form.dataset.base !== base) {
+      add.open = false;
+      form.textContent = '';
+      form.appendChild(agentProfileAdder(base));
+      form.dataset.base = base;
+    }
   }
 
   function syncUsageTabs() {
@@ -5291,10 +5393,10 @@
     for (var i = 0; i < tabs.length; i++) {
       var active = tabs[i].getAttribute('data-usage-mode') === usageMode;
       tabs[i].classList.toggle('is-active', active);
-      tabs[i].setAttribute('aria-selected', active ? 'true' : 'false');
+      tabs[i].setAttribute('aria-pressed', active ? 'true' : 'false');
     }
-    var sort = $('usage-sort-label');
-    if (sort) sort.textContent = 'Used';
+    var sort = $('usage-sort');
+    if (sort) sort.setAttribute('aria-label', 'Sort by usage, ' + (usageSortDesc ? 'highest first' : 'lowest first'));
     var arrow = $('usage-sort-arrow');
     if (arrow) arrow.style.transform = usageSortDesc ? '' : 'rotate(180deg)';
   }
@@ -5303,18 +5405,26 @@
     var agents = Array.isArray(usageData.agents) ? usageData.agents : [];
 
     renderUsageStrip(agents);
+    if ($('usage-modal').hidden) return;
     syncUsageTabs();
 
     var list = $('usage-list');
     if (!list) return;
+    var focus = list.contains(document.activeElement) ? document.activeElement.dataset.agent : '';
     list.textContent = '';
     var rows = usageRows(agents);
+    var current = usageSelected && rows.find(function (r) { return r.agent.agent === usageSelected; });
+    usageSelected = current ? current.agent.agent : '';
+    renderUsageInspect(current && current.agent);
     if (!rows.length) {
       list.appendChild(el('div', 'usage-empty', 'No provider keeps local quota data yet.'));
       return;
     }
     for (var i = 0; i < rows.length; i++) {
-      list.appendChild(usageRow(rows[i]));
+      var node = usageRow(rows[i]);
+      node.setAttribute('aria-expanded', String(node.dataset.agent === usageSelected));
+      list.appendChild(node);
+      if (focus === node.dataset.agent) { node.focus(); focus = ''; }
     }
   }
 
@@ -5344,12 +5454,18 @@
     }, delay);
   }
 
+  function closeUsage() {
+    hideModal($('usage-modal'));
+    $('usage-open').focus();
+  }
+
   function openUsage() {
     usageMode = 'compact';
+    usageSelected = '';
+    $('usage-add').open = false;
     usageRetries = 0;
-    syncUsageTabs();
-    renderUsage();
     showModal($('usage-modal'));
+    renderUsage();
     scheduleUsageRetry();
     return refreshUsage().then(function (res) {
       scheduleUsageRetry();
@@ -5366,6 +5482,385 @@
       if (modal.hidden || (res && Array.isArray(res.panes))) return res;
     }
     return refreshMemory();
+  }
+
+  /* History is a separate, on-demand read. Never infer a USD amount from a
+     token count: a partial sum and an unpriced session are different states. */
+  var analytics = { days: 7, view: 'cost', provider: '', page: 0, seq: 0, data: null, back: null };
+  var tokenKinds = [['input', 'Input'], ['cacheRead', 'Cache read'], ['cacheWrite', 'Cache write'], ['output', 'Output']];
+  var pageSize = 25;
+
+  function blankUsage() {
+    return { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, cost: 0, sessions: 0, pricedSessions: 0 };
+  }
+
+  function addUsage(sum, row) {
+    tokenKinds.forEach(function (kind) { sum[kind[0]] += row[kind[0]]; });
+    sum.sessions += row.sessions;
+    sum.pricedSessions += row.pricedSessions;
+    sum.cost += row.cost || 0;
+  }
+
+  function tokens(row) { return row.input + row.cacheRead + row.cacheWrite + row.output; }
+
+  function dollars(value) {
+    if (value > 0 && value < .0001) return '$' + value.toLocaleString('en-US', { maximumSignificantDigits: 2, notation: value < .000001 ? 'scientific' : 'standard' });
+    return '$' + value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: value < 1 ? 4 : 2 });
+  }
+
+  function estimate(row) {
+    return row.pricedSessions ? dollars(row.cost) + (row.pricedSessions < row.sessions ? ' (partial)' : '') : 'Unpriced';
+  }
+
+  // Match the recorded model, never the CLI which happened to launch it.
+  var modelFamilies = [
+    [/\bdeepseek(?:\d|\b)/i, 'DeepSeek', 'deepseek', '#65bcea'],
+    [/\b(?:claude|sonnet|opus|haiku)\b/i, 'Anthropic', 'claude', '#f5a883'],
+    [/\b(?:gpt|chatgpt|o[134]|codex)\b/i, 'OpenAI', 'codex', '#7ad6b5'],
+    [/\b(?:gemini|gemma)\b/i, 'Google', 'gemini', '#80abff'],
+    [/\bqwen(?:\d|\b)/i, 'Alibaba', 'qwen', '#b898ff'],
+    [/\bgrok\b/i, 'xAI', 'grok', '#e5dca4'],
+    [/\bkimi\b/i, 'Moonshot', 'kimi', '#e78cba']
+  ];
+  var unknownFamily = [null, 'Unknown provider', '?', '#a2abb9'];
+  function modelFamily(model) {
+    var name = model.slice(model.lastIndexOf('/') + 1);
+    return modelFamilies.find(function (family) { return family[0].test(name); }) || unknownFamily;
+  }
+
+  function familyBadge(family) {
+    var badge = el('span', 'analytics-badge');
+    var mark = iconNode(family[2]);
+    mark.style.color = family[3];
+    mark.setAttribute('aria-hidden', 'true');
+    badge.appendChild(mark);
+    badge.appendChild(el('span', '', family[1]));
+    return badge;
+  }
+
+  function metricText(row) {
+    return analytics.view === 'cost' ? estimate(row) : tokens(row).toLocaleString();
+  }
+
+  function renderTrend(series) {
+    var host = $('analytics-chart'), cost = analytics.view === 'cost';
+    host.textContent = '';
+    var title = cost ? 'Daily estimated cost (USD)' : 'Daily processed tokens';
+    $('analytics-chart-title').textContent = title;
+    var last = Math.floor(analytics.data.asOf / 86400), dates = [];
+    for (var d = last - analytics.days; d <= last; d++) dates.push(new Date(d * 86400000).toISOString().slice(0, 10));
+    var peak = 0, measured = false;
+    var daily = dates.map(function (date) {
+      var total = blankUsage();
+      series.forEach(function (s) { var row = s.days.get(date); if (row) addUsage(total, row); });
+      if (cost ? total.pricedSessions : total.sessions) {
+        measured = true;
+        peak = Math.max(peak, cost ? total.cost : tokens(total));
+      }
+      return total;
+    });
+    if (!measured) host.appendChild(el('p', 'analytics-note', 'No cost estimates recorded. Choose Tokens to see measured usage.'));
+
+    var frame = el('div', 'analytics-frame'), ticks = el('div', 'analytics-ticks');
+    var top = peak || 1;
+    [top, top / 2, 0].forEach(function (n) {
+      var text = cost ? dollars(n) : n.toLocaleString('en-US', { notation: 'compact', maximumSignificantDigits: 3 });
+      ticks.appendChild(el('span', '', !measured || (!peak && n) ? '—' : text));
+    });
+    frame.appendChild(ticks);
+    var inspect = el('div', 'analytics-inspector');
+    inspect.tabIndex = 0;
+    inspect.setAttribute('role', 'slider');
+    inspect.setAttribute('aria-label', title + ' by UTC day. Use left or right arrow to inspect.');
+    inspect.setAttribute('aria-valuemin', '0');
+    inspect.setAttribute('aria-valuemax', dates.length - 1);
+    frame.appendChild(inspect);
+    host.appendChild(frame);
+    function svg(tag, attrs) {
+      var node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      Object.keys(attrs).forEach(function (key) { node.setAttribute(key, attrs[key]); });
+      return node;
+    }
+    var plot = svg('svg', { 'class': 'analytics-plot', viewBox: '0 0 720 150', preserveAspectRatio: 'none', 'aria-hidden': 'true' });
+    inspect.appendChild(plot);
+    [3, 75, 147].forEach(function (y) { plot.appendChild(svg('line', { 'class': 'analytics-gridline', x1: 0, y1: y, x2: 720, y2: y })); });
+    var slot = 720 / dates.length;
+    function x(i) { return (i + .5) * slot; }
+    daily.forEach(function (row, i) {
+      if (!(cost ? row.pricedSessions : row.sessions)) return;
+      var n = cost ? row.cost : tokens(row), height = n / top * 144;
+      var width = Math.min(slot * .8, 28);
+      // Positive bars keep their linear height; the outline keeps sub-pixel values visible.
+      plot.appendChild(svg('rect', { 'class': n ? 'analytics-bar' : 'analytics-zero',
+        x: x(i) - width / 2, y: n ? 147 - height : 146, width: width, height: n ? height : 2 }));
+    });
+    var axis = el('div', 'analytics-axis');
+    var intervals = analytics.days >= 30 ? 4 : 1;
+    for (var t = 0; t <= intervals; t++) {
+      var day = dates[Math.round(t / intervals * (dates.length - 1))];
+      axis.appendChild(el('span', '', day.slice(5)));
+    }
+    frame.appendChild(axis);
+    var cursor = el('div', 'analytics-cursor'), tip = el('div', 'analytics-tooltip');
+    tip.setAttribute('role', 'tooltip');
+    inspect.appendChild(cursor);
+    inspect.appendChild(tip);
+    var heading = el('strong');
+    tip.appendChild(heading);
+    var fields = series.map(function (s) {
+      var line = el('div', 'analytics-tip-row');
+      var label = el('span', '', s.family[1]);
+      label.style.color = s.family[3];
+      line.appendChild(label);
+      tip.appendChild(line);
+      return line.appendChild(el('b'));
+    });
+    var index = -1;
+    function select(i) {
+      if (tip.hidden) tip.hidden = cursor.hidden = false;
+      if (index === i) return;
+      index = i;
+      var date = dates[i], spoken = [date + ' UTC'];
+      heading.textContent = spoken[0];
+      tip.dataset.day = date;
+      var total = daily[i];
+      var totalText = total.sessions ? metricText(total) : 'No sessions';
+      heading.textContent += ' · ' + totalText;
+      spoken.push('Total: ' + totalText);
+      series.forEach(function (s, k) {
+        var row = s.days.get(date), text = row ? metricText(row) : 'No sessions';
+        fields[k].textContent = text;
+        spoken.push(s.family[1] + ': ' + text);
+      });
+      inspect.setAttribute('aria-valuenow', i);
+      inspect.setAttribute('aria-valuetext', spoken.join('; '));
+      cursor.style.left = x(i) / 7.2 + '%';
+      tip.dataset.side = i < dates.length / 2 ? 'right' : 'left';
+    }
+    function hide() { tip.hidden = cursor.hidden = true; }
+    function point(ev) {
+      var rect = inspect.getBoundingClientRect();
+      var i = Math.floor((ev.clientX - rect.left) / rect.width * dates.length);
+      select(Math.max(0, Math.min(dates.length - 1, i)));
+    }
+    inspect.addEventListener('pointermove', point);
+    inspect.addEventListener('pointerdown', function (ev) { inspect.focus(); point(ev); });
+    inspect.addEventListener('pointerleave', function () { if (document.activeElement !== inspect) hide(); });
+    inspect.addEventListener('focus', function () { select(index); });
+    inspect.addEventListener('blur', hide);
+    inspect.addEventListener('keydown', function (ev) {
+      var i = index;
+      if (ev.key === 'Home') i = 0;
+      else if (ev.key === 'End') i = dates.length - 1;
+      else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowDown') i--;
+      else if (ev.key === 'ArrowRight' || ev.key === 'ArrowUp') i++;
+      else if (ev.key === 'Escape' && !tip.hidden) { ev.stopPropagation(); hide(); return; }
+      else return;
+      ev.preventDefault();
+      select(Math.max(0, Math.min(dates.length - 1, i)));
+    });
+    select(dates.length - 1);
+    hide();
+  }
+
+  function renderTotals(sum) {
+    var list = $('analytics-totals');
+    list.textContent = '';
+    var count = tokens(sum);
+    var metrics = [['Estimated cost', estimate(sum)], ['Processed tokens', count.toLocaleString()]];
+    if (analytics.view === 'tokens') metrics.reverse();
+    metrics.push(['Sessions', sum.sessions.toLocaleString()], ['Cost coverage', sum.pricedSessions + ' / ' + sum.sessions + ' sessions']);
+    metrics.forEach(function (pair) {
+      list.appendChild(el('dt', '', pair[0]));
+      list.appendChild(el('dd', '', pair[1]));
+    });
+    var mix = $('analytics-mix');
+    mix.textContent = '';
+    var bar = el('div', 'analytics-mix-bar');
+    bar.setAttribute('aria-hidden', 'true');
+    var legend = el('div', 'analytics-legend');
+    tokenKinds.forEach(function (pair) {
+      var amount = sum[pair[0]], cls = 'analytics-' + pair[0];
+      var part = el('span', cls);
+      part.style.width = (count ? amount / count * 100 : 0) + '%';
+      bar.appendChild(part);
+      var item = el('div', 'analytics-mix-item');
+      item.appendChild(el('i', 'analytics-dot ' + cls));
+      item.appendChild(el('span', '', pair[1]));
+      var track = el('span', 'analytics-mix-track');
+      track.setAttribute('aria-hidden', 'true');
+      track.appendChild(el('i', cls)).style.width = part.style.width;
+      item.appendChild(track);
+      item.appendChild(el('strong', '', amount.toLocaleString()));
+      legend.appendChild(item);
+    });
+    mix.appendChild(bar);
+    mix.appendChild(legend);
+  }
+
+  function renderBreakdown(rows) {
+    var body = $('analytics-breakdown');
+    body.textContent = '';
+    var start = analytics.page * pageSize, end = Math.min(start + pageSize, rows.length);
+    for (var i = start; i < end; i++) {
+      var r = rows[i], tr = el('tr');
+      tr.appendChild(el('td', '', r.day));
+      tr.appendChild(el('td')).appendChild(familyBadge(r.family));
+      [r.model || 'Unknown model', r.sessions.toLocaleString(), tokens(r).toLocaleString(), estimate(r)].forEach(function (value) {
+        tr.appendChild(el('td', '', value));
+      });
+      body.appendChild(tr);
+    }
+    $('analytics-pager').hidden = rows.length <= pageSize;
+    $('analytics-page-label').textContent = (start + 1) + '–' + end + ' of ' + rows.length;
+    $('analytics-prev').disabled = start === 0;
+    $('analytics-next').disabled = end >= rows.length;
+  }
+
+  function renderAnalytics() {
+    var data = analytics.data, filters = $('analytics-providers');
+    $('analytics-cost').setAttribute('aria-pressed', String(analytics.view === 'cost'));
+    $('analytics-tokens').setAttribute('aria-pressed', String(analytics.view === 'tokens'));
+    var list = $('analytics-provider-list');
+    list.textContent = '';
+    filters.textContent = '';
+    var all = el('option', '', 'Local · All providers');
+    all.value = '';
+    filters.appendChild(all);
+    var hasRows = data && data.rows.length > 0;
+    filters.disabled = !hasRows;
+    $('analytics-overview').hidden = !hasRows;
+    if (!hasRows) return;
+    var providers = new Map(), selected = blankUsage();
+    data.rows.forEach(function (row) {
+      var family = row.family, s = providers.get(family);
+      if (!s) { s = { family: family, sum: blankUsage(), days: new Map() }; providers.set(family, s); }
+      addUsage(s.sum, row);
+      if (!s.days.has(row.day)) s.days.set(row.day, blankUsage());
+      addUsage(s.days.get(row.day), row);
+    });
+    var series = Array.from(providers.values()).sort(function (a, b) { return a.family[1].localeCompare(b.family[1]); });
+    series.forEach(function (s) {
+      var opt = el('option', '', 'Local · ' + s.family[1]);
+      opt.value = s.family[1];
+      filters.appendChild(opt);
+    });
+    if (!series.some(function (s) { return s.family[1] === analytics.provider; })) analytics.provider = '';
+    filters.value = analytics.provider;
+    var rows = data.rows;
+    if (analytics.provider) {
+      series = series.filter(function (s) { return s.family[1] === analytics.provider; });
+      rows = rows.filter(function (r) { return r.family[1] === analytics.provider; });
+    }
+    function rank(sum) { return analytics.view === 'tokens' ? tokens(sum) : sum.pricedSessions ? sum.cost : -1; }
+    // Stable sort retains alphabetical provider order on exact metric ties.
+    series.sort(function (a, b) { return rank(b.sum) - rank(a.sum); });
+    series.forEach(function (s) {
+      addUsage(selected, s.sum);
+      var item = el('div', 'analytics-provider-row');
+      item.appendChild(familyBadge(s.family));
+      item.appendChild(el('strong', '', metricText(s.sum)));
+      list.appendChild(item);
+    });
+    $('analytics-summary-label').textContent = analytics.view === 'cost' ? 'Estimated cost' : 'Processed tokens';
+    $('analytics-total').textContent = metricText(selected);
+    $('analytics-status').textContent = 'As of ' + new Date(data.asOf * 1000).toLocaleString();
+    renderTrend(series);
+    renderTotals(selected);
+    analytics.filtered = rows;
+    renderBreakdown(rows);
+  }
+
+  function validAnalyticsRow(row) {
+    return row && typeof row.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(row.day) &&
+      typeof row.agent === 'string' && row.agent.length && typeof row.model === 'string' &&
+      Number.isSafeInteger(row.sessions) && row.sessions > 0 &&
+      Number.isSafeInteger(row.pricedSessions) && row.pricedSessions >= 0 && row.pricedSessions <= row.sessions &&
+      (row.pricedSessions ? Number.isFinite(row.cost) && row.cost >= 0 : row.cost === null) &&
+      tokenKinds.every(function (kind) { var n = row[kind[0]]; return Number.isSafeInteger(n) && n >= 0; });
+  }
+
+  function loadAnalytics() {
+    var seq = ++analytics.seq;
+    analytics.data = analytics.filtered = null;
+    analytics.page = 0;
+    renderAnalytics();
+    $('analytics-status').textContent = 'Reading local history…';
+    return call('usageAnalytics', { days: analytics.days }, { quiet: true }).then(function (data) {
+      if (seq !== analytics.seq) return;
+      if (!data || !Array.isArray(data.rows) || !Number.isFinite(data.asOf) || !Number.isFinite(new Date(data.asOf * 1000).getTime()) || !data.rows.every(validAnalyticsRow)) {
+        $('analytics-status').textContent = 'Could not read local usage history. Select Refresh to retry.';
+        return;
+      }
+      // DB rows are split by launcher. Combine the same day/model across launchers once.
+      var models = new Map();
+      data.rows.forEach(function (row) {
+        var key = row.day + ':' + row.model, group = models.get(key);
+        if (!group) {
+          group = Object.assign(blankUsage(), { day: row.day, model: row.model, family: modelFamily(row.model) });
+          models.set(key, group);
+        }
+        addUsage(group, row);
+      });
+      data.rows = Array.from(models.values()).sort(function (a, b) { return b.day.localeCompare(a.day) || a.family[1].localeCompare(b.family[1]) || a.model.localeCompare(b.model); });
+      analytics.data = data;
+      if (!data.rows.length) $('analytics-status').textContent = 'No indexed sessions in this period. Try a longer range or rescan history.';
+      renderAnalytics();
+    });
+  }
+
+  function openAnalytics() {
+    var limits = $('usage-modal');
+    analytics.back = limits.hidden ? document.activeElement : $('usage-open');
+    hideModal(limits);
+    analytics.provider = '';
+    showModal($('analytics-modal'));
+    $('analytics-close').focus();
+    return loadAnalytics();
+  }
+
+  function closeAnalytics() {
+    ++analytics.seq;
+    analytics.data = analytics.filtered = null;
+    hideModal($('analytics-modal'));
+    if (analytics.back && analytics.back.focus) analytics.back.focus();
+    analytics.back = null;
+  }
+
+  function bindAnalytics() {
+    var modal = $('analytics-modal');
+    $('analytics-close').addEventListener('click', closeAnalytics);
+    modal.addEventListener('click', function (ev) { if (ev.target === modal) closeAnalytics(); });
+    $('analytics-refresh').addEventListener('click', guard(loadAnalytics));
+    var periods = $('analytics-days');
+    periods.addEventListener('click', guard(function (ev) {
+      var days = Number(ev.target.dataset.days);
+      if (!days || days === analytics.days) return;
+      analytics.days = days;
+      Array.from(periods.children).forEach(function (b) { b.setAttribute('aria-pressed', String(b === ev.target)); });
+      return loadAnalytics();
+    }));
+    $('analytics-providers').addEventListener('change', guard(function () {
+      analytics.provider = $('analytics-providers').value;
+      analytics.page = 0;
+      renderAnalytics();
+    }));
+    ['cost', 'tokens'].forEach(function (view) {
+      $('analytics-' + view).addEventListener('click', guard(function () { analytics.view = view; renderAnalytics(); }));
+    });
+    $('analytics-limits').addEventListener('click', guard(function () {
+      closeAnalytics();
+      var read = openUsage();
+      $('usage-details').focus();
+      return read;
+    }));
+    ['prev', 'next'].forEach(function (dir) {
+      $('analytics-' + dir).addEventListener('click', guard(function () {
+        analytics.page += dir === 'prev' ? -1 : 1;
+        renderBreakdown(analytics.filtered);
+        if ($('analytics-' + dir).disabled) $('analytics-' + (dir === 'prev' ? 'next' : 'prev')).focus();
+      }));
+    });
   }
 
   /* A live read (which may start `agy`) happens only when the owner opens
@@ -5395,20 +5890,21 @@
 
   /* The sidebar lists the projects the user added, like Orca. Indexed history
      only fills in the session count and agent marks for those paths. */
+  var projectsSeq = 0;
   function refreshProjects() {
+    var seq = ++projectsSeq;
     return Promise.all([
       call('projects', {}),
       call('historyProjects', { limit: 200 }).catch(function () { return null; })
     ]).then(function (both) {
       var res = both[0];
       var hist = both[1];
-      savedProjects = res && Array.isArray(res.projects) ? res.projects.slice() : [];
-      var list = hist && Array.isArray(hist.projects) ? hist.projects : [];
-      projectStats = {};
-      for (var i = 0; i < list.length; i++) {
-        if (list[i] && list[i].path) projectStats[list[i].path] = list[i];
+      if (seq !== projectsSeq || !res || !Array.isArray(res.projects)) return null;
+      if (hist && Array.isArray(hist.projects)) {
+        projectStats = Object.create(null);
+        hist.projects.forEach(function (row) { if (row.path) projectStats[pathKey(row.path)] = row; });
       }
-      renderProjects(savedProjects);
+      applyProjects(res.projects);
       return hist;
     }).catch(function (err) {
       toast('error', 'Projects: ' + message(err));
@@ -5427,13 +5923,56 @@
     if (input && input.focus) input.focus();
   }
 
-  function addProjectPath(path) {
-    return rpc('projectAdd', { path: path }).then(function (res) {
-      savedProjects = res && Array.isArray(res.projects) ? res.projects : savedProjects;
-      toast('ok', 'Project added');
-      return refreshProjects().then(function () {
-        openProject({ path: path, name: baseName(path) });
+  function applyProjects(rows) {
+    savedProjects = rows;
+    // A detached or newly pinned checkout can change owner. Keep splits
+    // together and retain the originating scope when two rows share a path.
+    tabs.forEach(function (tab) {
+      if (tab.kind !== 'terminal' || !tab.cwd || (tab.group && tab.group.panes[0] !== tab)) return;
+      var owner = projectForPath(tab.cwd, tab.scope);
+      if (owner === tab.scope) return;
+      (tab.group ? tab.group.panes : [tab]).forEach(function (pane) {
+        if (lastActiveByScope[pane.scope] === pane) delete lastActiveByScope[pane.scope];
+        pane.scope = owner;
       });
+    });
+    if (activeTab && activeTab.scope && activeTab.scope !== activeScope) {
+      activate(activeTab);
+      if (!rows.length) renderProjects(rows);
+    } else {
+      renderTabs();
+      syncHistoryProject();
+      if (filesVisible() && fxRoot() !== fx.root) fxScopeSoon();
+      renderProjects(rows);
+    }
+  }
+
+  function saveProject(path, kind) {
+    return rpc('projectAdd', { path: path, kind: kind }).then(function (res) {
+      projectsSeq++;
+      applyProjects(res.projects);
+      var canonical = res.path || path;
+      return savedProjects.find(function (p) { return pathKey(p.path) === pathKey(canonical); }) ||
+        { path: canonical, name: baseName(canonical) };
+    });
+  }
+
+  function revealProject(project) {
+    if (wsCollapsed) toggleWorkspace();
+    if ($('app').classList.contains('side-collapsed')) setSideCollapsed(false);
+    if (projFilter) {
+      $('side-search').value = '';
+      onSideSearch();
+    }
+    openProject(project);
+    var row = $('workspace-list').querySelector('.proj.is-active .proj-row');
+    if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
+  }
+
+  function addProjectPath(path, kind) {
+    return saveProject(path, kind).then(function (project) {
+      toast('ok', 'Project added');
+      revealProject(project);
     }, function (err) {
       toast('error', 'Add project: ' + message(err));
       throw err;
@@ -6221,11 +6760,11 @@
   }
 
   /* + Project asks the host for the platform's own folder chooser. */
-  function pickProject() {
+  function pickProject(kind) {
     return call('pickFolder', { path: appRoot || '' }).then(function (res) {
       var path = res && typeof res.path === 'string' ? res.path : '';
       if (!path) return null;
-      return addProjectPath(path);
+      return addProjectPath(path, kind === 'folder' ? kind : undefined);
     }).catch(function (err) {
       toast('error', 'Add project: ' + message(err));
       return null;
@@ -6234,12 +6773,31 @@
 
   function removeProject(p) {
     if (!p || !p.path) return;
-    call('projectRemove', { path: p.path }).then(function (res) {
-      savedProjects = res && Array.isArray(res.projects) ? res.projects : [];
-      renderProjects(savedProjects);
+    rpc('projectRemove', { path: p.kind === 'folder' && p.selector || p.path }).then(function (res) {
+      projectsSeq++;
+      applyProjects(res.projects);
       toast('ok', 'Removed ' + (p.name || baseName(p.path)) + ' from the sidebar');
     }).catch(function (err) {
       toast('error', 'Remove project: ' + message(err));
+    });
+  }
+
+  function changeAttachment(project, tree) {
+    var pick = tree ? Promise.resolve({ path: tree.path }) : call('pickFolder', { path: project.path });
+    return pick.then(function (choice) {
+      if (!choice || !choice.path) return;
+      return call(tree ? 'projectDetach' : 'projectAttach', {
+        path: project.selector || project.path, checkout: choice.path
+      }).then(function (res) {
+        if (!res) return;
+        projectsSeq++;
+        if (!tree) {
+          projExpanded[normPath(project.path)] = true;
+          saveProjExpanded();
+        }
+        applyProjects(res.projects);
+        toast('ok', translateUi(tree ? 'Checkout detached; files kept on disk' : 'Checkout attached'));
+      });
     });
   }
 
@@ -6264,7 +6822,7 @@
     if (target) {
       activate(target);
     } else {
-      var ws = trackedByPath()[scope] || null;
+      var ws = trackedByPath()[pathKey(scope)] || null;
       if (ws && ws.sleeping && ws.sessions.length) {
         wakeProject(p.path, ws.sessions);
       } else {
@@ -6273,7 +6831,7 @@
       }
     }
     if (scopeChanged && savedProjects.length) renderProjects(savedProjects);
-    return scopeHistoryToProject(p.path);
+    return scopeHistoryToProject();
   }
 
   /* Orca's "Sleeping — click to resume": each saved agent session comes back
@@ -6289,45 +6847,61 @@
         title: agentLabel(s.agent)
       });
     }
-    return call('workspaceWake', { path: path }, { quiet: true }).then(function () {
-      return refreshStatus();
-    }, function () { return null; });
+    return call('workspaceWake', { path: path }).then(function (res) {
+      return res ? refreshStatus() : null;
+    });
   }
 
   function normPath(path) {
-    return String(path || '').replace(/[\\/]+$/, '');
+    var text = String(path || '');
+    if (PLATFORM === 'windows') {
+      text = text.replace(/\//g, '\\');
+      if (/^(?:\\\\\?\\)?[a-z]:\\+$/i.test(text)) return text.replace(/\\+$/, '\\');
+      return text.replace(/\\+$/, '');
+    }
+    return text.replace(/\/+$/, '') || (text ? '/' : '');
+  }
+
+  // Comparison only: keep the host spelling (including verbatim Windows
+  // paths) for RPCs. A backslash is an ordinary filename byte on Unix.
+  function pathKey(path) {
+    var text = normPath(path);
+    return PLATFORM === 'windows' ? text.toLowerCase().replace(/^\\\\\?\\unc\\/, '\\\\')
+      .replace(/^\\\\\?\\/, '').replace(/\\/g, '/') : text;
   }
 
   function pathMatches(cwd, path) {
-    var a = normPath(cwd);
-    var b = normPath(path);
+    var a = pathKey(cwd);
+    var b = pathKey(path);
     if (!a || !b) return false;
-    return a === b || a.indexOf(b + '/') === 0 || a.indexOf(b + '\\') === 0;
+    return a === b || a.indexOf(b.endsWith('/') ? b : b + '/') === 0;
   }
 
   /* A live terminal belongs to the most specific project that contains its
      cwd. Without this, a terminal in a nested project also shows up under
      the parent folder. */
-  function projectForPath(path) {
+  function projectForPath(path, preferred) {
     var cwd = normPath(path);
     var best = null;
     var bestLen = -1;
+    var bestRank = -1;
     for (var i = 0; i < savedProjects.length; i++) {
       var p = savedProjects[i];
       if (!p || !p.path) continue;
       /* A linked worktree usually sits beside the main folder, so match its
          own path too and credit the project that owns it. */
-      var roots = [p.path];
       var trees = Array.isArray(p.worktrees) ? p.worktrees : [];
-      for (var w = 0; w < trees.length; w++) {
-        if (trees[w] && trees[w].path) roots.push(trees[w].path);
-      }
-      for (var r = 0; r < roots.length; r++) {
-        if (!pathMatches(cwd, roots[r])) continue;
-        var len = normPath(roots[r]).length;
-        if (len > bestLen) {
+      for (var r = -1; r < trees.length; r++) {
+        var tree = r < 0 ? null : trees[r];
+        var root = tree ? tree.path : p.path;
+        if (!pathMatches(cwd, root)) continue;
+        var len = pathKey(root).length;
+        var owner = normPath(p.path);
+        var rank = owner === preferred ? 3 : !tree ? 2 : tree.attached ? 1 : 0;
+        if (len > bestLen || (len === bestLen && rank > bestRank)) {
           bestLen = len;
-          best = normPath(p.path);
+          bestRank = rank;
+          best = owner;
         }
       }
     }
@@ -6354,29 +6928,30 @@
   function worktreeFor(trees, path) {
     var best = null;
     for (var i = 0; i < trees.length; i++) {
-      if (!pathMatches(path, trees[i].path)) continue;
-      if (!best || normPath(trees[i].path).length > normPath(best.path).length) best = trees[i];
+      if (!trees[i] || !pathMatches(path, trees[i].path)) continue;
+      if (!best || pathKey(trees[i].path).length > pathKey(best.path).length) best = trees[i];
     }
     return best;
   }
 
   function openWorktree(p, tree, name) {
-    if (!tree || tree.primary) return openProject(p);
+    if (!tree || !tree.path) return null;
     var scope = normScope(p.path);
     var scopeChanged = scope !== activeScope;
     activeScope = scope;
     if (scopeChanged) fxScopeSoon();
     for (var i = 0; i < tabs.length; i++) {
-      if (tabs[i].kind === 'terminal' && normPath(tabs[i].cwd || appRoot) === normPath(tree.path)) {
-        activate(tabs[i]);
-        if (scopeChanged) renderProjects(savedProjects);
-        return null;
-      }
+      var tab = tabs[i];
+      if (tab.kind !== 'terminal' || tab.closed || tab.exited || tab.readOnly || tab.scope !== scope ||
+          pathKey(tab.cwd || appRoot) !== pathKey(tree.path)) continue;
+      activate(tab);
+      if (scopeChanged) renderProjects(savedProjects);
+      return scopeHistoryToProject();
     }
     lastLaunchCwd = tree.path;
     createTerminal({ title: name + ' \u00b7 ' + (tree.branch || baseName(tree.path)), cwd: tree.path, scope: scope });
     if (scopeChanged) renderProjects(savedProjects);
-    return null;
+    return scopeHistoryToProject();
   }
 
   function liveTabsAt(path) {
@@ -6385,7 +6960,7 @@
     for (var i = 0; i < tabs.length; i++) {
       var t = tabs[i];
       if (t.kind !== 'terminal' || !t.spawned || t.exited || t.closed) continue;
-      if (projectForPath(t.cwd || appRoot) !== owner) continue;
+      if (t.scope !== owner) continue;
       out.push(t);
     }
     return out;
@@ -6449,7 +7024,7 @@
       var tab = tabs[i];
       if (tab.kind !== 'terminal' || tab.closed) continue;
       if (!tab.spawned && !(tab.exited && tab.status === 'failed')) continue;
-      if (projectForPath(tab.cwd || appRoot) !== owner) continue;
+      if (tab.scope !== owner) continue;
       out.push(tab);
     }
     return out;
@@ -6739,9 +7314,9 @@
   }
 
   function sessionIdentity(s) {
-    if (!s.agent || !s.sessionId) return '';
+    if (!s || !s.agent || !s.sessionId) return '';
     var agent = s.agent.replace(/^opencode2(?=:|$)/, 'opencode');
-    return agent + '\0' + s.sessionId + '\0' + normPath(s.cwd || appRoot);
+    return agent + '\0' + s.sessionId + '\0' + pathKey(s.cwd || appRoot);
   }
 
   function rememberTrackedSession(raw) {
@@ -6750,7 +7325,7 @@
     if (!lastStatus) lastStatus = {};
     if (!lastStatus.workspaces) lastStatus.workspaces = [];
     var workspaces = lastStatus.workspaces;
-    var ws = workspaces.find(function (w) { return normPath(w.path) === normPath(session.cwd); });
+    var ws = workspaces.find(function (w) { return pathKey(w.path) === pathKey(session.cwd); });
     if (!ws) {
       ws = { path: session.cwd, sessions: [] };
       workspaces.push(ws);
@@ -6808,17 +7383,20 @@
   }
 
   function trackedByPath() {
-    var map = {};
+    var map = Object.create(null);
     var list = lastStatus && Array.isArray(lastStatus.workspaces) ? lastStatus.workspaces : [];
     for (var i = 0; i < list.length; i++) {
       var ws = list[i];
       if (!ws || !ws.path) continue;
-      map[normPath(ws.path)] = {
+      map[pathKey(ws.path)] = {
         path: ws.path,
         branch: ws.branch || null,
         sleeping: !!ws.sleeping,
         sessions: (Array.isArray(ws.sessions) ? ws.sessions : []).map(trackedSession)
-          .filter(function (x) { return x && x.sessionId; })
+          .filter(function (x) { return x && x.agent && x.sessionId; }).map(function (x) {
+            if (!x.cwd) x.cwd = ws.path;
+            return x;
+          })
       };
     }
     return map;
@@ -6863,21 +7441,24 @@
     var box = $('workspace-list');
     if (!box) return;
     var rows = savedProjects.slice();
+    busyMarks = [];
     if (!rows.length) {
       box.textContent = '';
       box.appendChild(el('div', 'side-empty', translateUi('No projects yet. Add the folders you work in.')));
       return;
     }
     box.textContent = '';
-    busyMarks = [];
+    var liveSessions = new Set(tabs.filter(function (t) {
+      return t.kind === 'terminal' && !t.closed && !t.exited && !t.readOnly;
+    }).map(sessionIdentity));
     var tracked = trackedByPath();
     var archives = savedByProject(tracked);
 
     /* Most recently used first, using the indexed timestamp when the path has
        history and the stored value otherwise. */
     rows.sort(function (a, b) {
-      var sa = projectStats[(a || {}).path] || {};
-      var sb = projectStats[(b || {}).path] || {};
+      var sa = projectStats[pathKey((a || {}).path)] || {};
+      var sb = projectStats[pathKey((b || {}).path)] || {};
       return Number(sb.updatedAt || (b || {}).updatedAt || 0) -
         Number(sa.updatedAt || (a || {}).updatedAt || 0);
     });
@@ -6895,22 +7476,21 @@
       let p = rows[i] || {};
       if (!p.path) continue;
       shownRows++;
-      var stat = projectStats[p.path] || {};
-      var ws = tracked[normPath(p.path)] || null;
+      var stat = projectStats[pathKey(p.path)] || {};
+      var ws = tracked[pathKey(p.path)] || null;
       var name = disambiguatedName(p.name || stat.name || baseName(p.path), p.path, savedProjects);
       let key = normPath(p.path);
-      var trees = Array.isArray(p.worktrees) ? p.worktrees : [];
+      let trees = Array.isArray(p.worktrees) ? p.worktrees : [];
       var live = liveTabsAt(p.path);
       var marks = statusTabsAt(p.path);
       var headless = headlessAt(p.path);
-      var liveSessions = new Set(live.map(sessionIdentity));
       var archive = archives.get(key);
       var saved = archive ? Array.from(archive.values()).filter(function (s) {
         return !liveSessions.has(sessionIdentity(s));
       }) : [];
-      var hasKids = live.length > 0 || saved.length > 0 || headless.length > 0 || trees.length > 0;
+      let hasKids = live.length > 0 || saved.length > 0 || headless.length > 0 || trees.length > 0;
       /* Open by default while an agent runs there; the user's choice wins. */
-      var expanded = Object.prototype.hasOwnProperty.call(projExpanded, key)
+      let expanded = Object.prototype.hasOwnProperty.call(projExpanded, key)
         ? !!projExpanded[key]
         : (live.length > 0 || headless.length > 0);
       var busyHeadless = headless.some(function (row) {
@@ -6983,6 +7563,7 @@
       }));
       row.addEventListener('click', guard(function () { openProject(p); }));
       row.addEventListener('keydown', guard(function (ev) {
+        if (ev.target && ev.target !== ev.currentTarget) return;
         if (ev.key === 'Enter' || ev.key === ' ') {
           ev.preventDefault();
           openProject(p);
@@ -7011,7 +7592,7 @@
         /* `alive` lights the checkout's dot; a session saved for resume is
            listed under it but does not count as a running agent. */
         var place = function (cwd, node, alive) {
-          var tree = trees.length ? (worktreeFor(trees, cwd) || trees[0]) : null;
+          var tree = worktreeFor(trees, cwd);
           for (var b = 0; b < buckets.length; b++) {
             if (buckets[b].tree === tree) {
               buckets[b].rows.push(node);
@@ -7071,7 +7652,21 @@
       line.appendChild(el('span', 'proj-time', relTime(session.saved_at)));
       line.addEventListener('click', guard(function () { resumeSession(session); }));
     }
-    return line;
+    var wrap = el('div', 'sidebar-session');
+    wrap.appendChild(line);
+    var label = tab ? 'Close pane' : 'Remove saved session';
+    var action = el('button', 'icon-btn sidebar-session-action', '\u00d7');
+    action.type = 'button';
+    action.title = label;
+    action.setAttribute('aria-label', label + ': ' + (tab ? tabLabel(tab) : session.sessionId));
+    action.addEventListener('click', guard(function () {
+      if (tab) return closeTabAsk(tab);
+      return askConfirm(label + '?', 'Remove this saved session from the sidebar? Its transcript and indexed history stay on disk.', 'Remove').then(function (ok) {
+        if (ok) return call('forgetSavedSession', {agent: session.agent, sessionId: session.sessionId, cwd: session.cwd}).then(function (res) { if (res) return refreshStatus(); });
+      });
+    }));
+    wrap.appendChild(action);
+    return wrap;
   }
 
   function worktreeRow(p, name, tree, agentCount) {
@@ -7087,6 +7682,18 @@
       row.appendChild(el('span', 'wt-folder', baseName(tree.path)));
     }
     row.addEventListener('click', guard(function () { return openWorktree(p, tree, name); }));
+    if (tree.attached) {
+      row.appendChild(el('span', 'wt-tag', translateUi('attached')));
+      var line = el('div', 'wt-attached');
+      line.appendChild(row);
+      var detach = el('button', 'icon-btn wt-detach', '\u00d7');
+      detach.type = 'button';
+      detach.title = translateUi('Detach checkout (keep files on disk)');
+      detach.setAttribute('aria-label', detach.title + ': ' + tree.path);
+      detach.addEventListener('click', guard(function () { return changeAttachment(p, tree); }));
+      line.appendChild(detach);
+      return line;
+    }
     return row;
   }
 
@@ -7118,7 +7725,7 @@
 
   var hist = {
     scope: storedScope(),
-    project: storeGet('omnix.histProject') || '',
+    project: '',
     agent: '',
     query: '',
     sort: storeGet('omnix.histSort') === 'asc' ? 'asc' : 'desc',
@@ -7128,23 +7735,21 @@
     scannedAt: 0,
     sessions: [],
     total: null,
+    offset: 0,
     lastSession: null,
-    loading: false,
     scanError: null,
     listError: null
   };
 
   var historyTimer = null;
+  var historyScanPending = null;
+  var historyListPending = null;
+  var historyListKey = '';
+  var historyFilterKey = '';
+  var historyListSeq = 0;
 
   function historyCount() {
     if (hist.total !== null && hist.total !== undefined) return Number(hist.total) || 0;
-    if (hist.scan && Array.isArray(hist.scan.agents)) {
-      var total = 0;
-      for (var i = 0; i < hist.scan.agents.length; i++) {
-        total += Number(hist.scan.agents[i].sessions) || 0;
-      }
-      if (total > 0) return total;
-    }
     return hist.sessions.length;
   }
 
@@ -7152,7 +7757,8 @@
     var count = $('history-count');
     if (count) {
       var n = historyCount();
-      count.textContent = fmtNum(n) + ' session' + (n === 1 ? '' : 's');
+      count.textContent = hist.total === null && historyListPending ? '\u2014' :
+        fmtNum(n) + ' session' + (n === 1 ? '' : 's');
     }
 
     renderScopeChips();
@@ -7208,8 +7814,7 @@
       all.addEventListener('click', guard(function () {
         if (hist.agent === '') return;
         hist.agent = '';
-        renderHistory();
-        return loadSessions().then(renderHistory);
+        return loadSessions();
       }));
       box.appendChild(all);
 
@@ -7223,8 +7828,7 @@
           chip.dataset.agent = name;
           chip.addEventListener('click', guard(function () {
             hist.agent = hist.agent === name ? '' : name;
-            renderHistory();
-            return loadSessions().then(renderHistory);
+            return loadSessions();
           }));
           box.appendChild(chip);
         })(agents[i]);
@@ -7243,9 +7847,10 @@
     var node = $('history-meta');
     var time = $('history-time');
     if (!node) return;
-    if (!hist.scan) {
-      node.textContent = hist.loading ? 'Scanning history\u2026' : 'History not scanned';
-      node.title = 'The index is saved locally. A rescan only reads transcripts that are new or changed.';
+    if (hist.scanError || hist.listError || historyScanPending || historyListPending || !hist.scan) {
+      node.textContent = hist.listError ? 'History listing failed' : hist.scanError ? 'History scan failed' :
+        historyScanPending ? 'Scanning history\u2026' : historyListPending ? 'Loading sessions\u2026' : 'History not scanned';
+      node.title = hist.listError || hist.scanError || 'The index is saved locally. A rescan only reads transcripts that are new or changed.';
       if (time) time.textContent = '';
       return;
     }
@@ -7256,16 +7861,6 @@
     node.title = 'Updated ' + fmtNum(updated) + ' files \u00b7 ' + messages +
       '. The index is saved locally; a rescan only reads transcripts that are new or changed.';
     if (time) time.textContent = relTime(hist.scannedAt) || 'just now';
-  }
-
-  function sortedSessions() {
-    var out = hist.sessions.slice();
-    out.sort(function (a, b) {
-      var av = Number(a && a.updatedAt) || 0;
-      var bv = Number(b && b.updatedAt) || 0;
-      return hist.sort === 'asc' ? av - bv : bv - av;
-    });
-    return out;
   }
 
   function groupSessions(sessions) {
@@ -7340,15 +7935,15 @@
     list.textContent = '';
     hist.groupKeys = [];
 
-    if (hist.loading && !hist.sessions.length) {
-      var loading = el('div', 'loading', 'Checking for new or changed sessions\u2026');
+    if ((historyScanPending || historyListPending) && !hist.sessions.length && !hist.listError && !hist.scanError) {
+      var loading = el('div', 'loading', historyScanPending ? 'Checking for new or changed sessions\u2026' : 'Loading sessions\u2026');
       loading.setAttribute('role', 'status');
       list.appendChild(loading);
       syncHistoryCollapseAll(false, false);
       return;
     }
 
-    var failure = hist.scanError || hist.listError;
+    var failure = hist.listError || (!hist.sessions.length && hist.scanError);
     if (failure) {
       var err = el('div', 'error', failure);
       err.setAttribute('role', 'alert');
@@ -7363,8 +7958,10 @@
         /* The panel filter reads titles, ids, and folders only. Say so, and
            offer the transcript index instead of claiming nothing is indexed. */
         list.appendChild(el('div', 'empty',
-          'No session title or folder matches \u201c' + hist.query + '\u201d.'));
-        var deep = el('button', 'btn hist-deep-search', 'Search inside messages');
+          'No session title, ID or folder matches \u201c' + hist.query + '\u201d.'));
+        // Full-text Search is a separate pane, not scoped by these chips.
+        var deep = el('button', 'btn hist-deep-search', hist.scope !== 'all' || hist.agent
+          ? 'Open global message search' : 'Search inside messages');
         deep.type = 'button';
         deep.addEventListener('click', guard(function () { return searchMessages(hist.query); }));
         list.appendChild(deep);
@@ -7375,7 +7972,7 @@
       return;
     }
 
-    var groups = groupSessions(sortedSessions());
+    var groups = groupSessions(hist.sessions);
     for (var g = 0; g < groups.length; g++) {
       (function (group) {
         hist.groupKeys.push(group.key);
@@ -7410,10 +8007,22 @@
     }
 
     var total = historyCount();
-    if (total > hist.sessions.length) {
-      list.appendChild(el('div', 'hist-more mono',
-        'Showing ' + fmtNum(hist.sessions.length) + ' of ' + fmtNum(total) +
-        ' \u00b7 narrow the search to see the rest'));
+    if (hist.offset || total > hist.sessions.length) {
+      var pager = el('div', 'hist-more');
+      function pageButton(label, offset, disabled) {
+        var btn = el('button', 'btn', label);
+        btn.type = 'button';
+        btn.disabled = disabled;
+        btn.addEventListener('click', guard(function () {
+          return loadSessions(false, false, offset);
+        }));
+        pager.appendChild(btn);
+      }
+      pageButton('Previous', Math.max(0, hist.offset - HISTORY_LIMIT), !hist.offset);
+      pager.appendChild(el('span', 'mono', ' ' + fmtNum(hist.offset + 1) + '\u2013' +
+        fmtNum(hist.offset + hist.sessions.length) + ' of ' + fmtNum(total) + ' '));
+      pageButton('Next', hist.offset + HISTORY_LIMIT, hist.offset + hist.sessions.length >= total);
+      list.appendChild(pager);
     }
 
     var allClosed = true;
@@ -7592,7 +8201,7 @@
           return null;
         }
         toast('ok', 'Session removed from history');
-        return loadSessions().then(renderHistory);
+        return loadSessions(true);
       });
     });
   }
@@ -7772,75 +8381,118 @@
     return card;
   }
 
-  /* Picking a project row scopes the history panel to that folder, so the
-     panel shows exactly the project the user just chose. */
-  function scopeHistoryToProject(path) {
-    path = String(path || '');
-    if (!path) return Promise.resolve(null);
-    if (hist.scope === 'project' && normPath(hist.project) === normPath(path)) {
-      return Promise.resolve(null);
+  // Only the choice of scope is a preference. The folder comes from the
+  // live project/checkout, including tab switches that bypass a project row.
+  function syncHistoryProject() {
+    if (hist.scope === 'project' && historyListKey && pathKey(hist.project) !== pathKey(fxRoot())) {
+      var panel = $('agents-panel');
+      loadSessions(false, panel.classList.contains('collapsed') || rsPane() !== 'agents');
     }
-    hist.scope = 'project';
-    hist.project = path;
-    storeSet('omnix.histScope2', 'project');
-    storeSet('omnix.histProject', path);
-    renderScopeChips();
-    return loadSessions().then(renderHistory);
   }
 
-  function loadSessions() {
-    var args = { scope: hist.scope, limit: HISTORY_LIMIT };
+  function scopeHistoryToProject() {
+    hist.scope = 'project';
+    storeSet('omnix.histScope2', 'project');
+    return loadSessions();
+  }
+
+  function loadSessions(force, defer, offset) {
+    var args = { scope: hist.scope, limit: HISTORY_LIMIT, sort: hist.sort };
     if (hist.scope === 'project') {
-      args.cwd = hist.project || launchCwd() || appRoot;
+      hist.project = fxRoot();
+      args.cwd = hist.project;
     }
     if (hist.agent) args.agent = hist.agent;
     if (hist.query) args.query = hist.query;
 
-    return rpc('historySessions', args).then(function (res) {
-      hist.sessions = res && Array.isArray(res.sessions) ? res.sessions : [];
-      hist.total = res && Number.isFinite(Number(res.total)) ? Number(res.total) : hist.sessions.length;
-      if (hist.sessions.length) hist.lastSession = hist.sessions[0];
-      hist.listError = null;
-      setLast('History loaded');
-      return res;
-    }, function (err) {
+    var filters = JSON.stringify(args);
+    if (filters !== historyFilterKey) hist.offset = 0;
+    else if (offset !== undefined) hist.offset = offset;
+    historyFilterKey = filters;
+    args.offset = hist.offset;
+    var key = JSON.stringify(args);
+    var changed = key !== historyListKey;
+    if (!changed && !force && !hist.listError) return historyListPending || Promise.resolve(null);
+    var seq = ++historyListSeq;
+    historyListKey = key;
+    hist.listError = null;
+    if (changed) {
+      // No actionable cards or fallback handoff from the old filter while waiting.
+      closeSessionMenu();
       hist.sessions = [];
       hist.total = null;
+      hist.lastSession = null;
+    }
+    if (defer) {
+      // Invalidate old replies and handoff candidates now; read on next open.
+      historyListKey = '';
+      historyListPending = null;
+      return Promise.resolve(null);
+    }
+    historyListPending = rpc('historySessions', args).then(function (res) {
+      if (seq !== historyListSeq) return null;
+      historyListPending = null;
+      hist.sessions = res && Array.isArray(res.sessions) ? res.sessions : [];
+      hist.total = res && Number.isFinite(Number(res.total)) ? Number(res.total) : hist.sessions.length;
+      hist.lastSession = hist.sessions[0] || null;
+      if (res && Number.isSafeInteger(res.offset)) hist.offset = res.offset;
+      args.offset = hist.offset;
+      historyListKey = JSON.stringify(args);
+      if (!hist.scanError) setLast('History loaded');
+      renderHistory();
+      return res;
+    }, function (err) {
+      if (seq !== historyListSeq) return null;
+      historyListPending = null;
+      hist.sessions = [];
+      hist.total = null;
+      hist.lastSession = null;
       hist.listError = 'History listing failed: ' + message(err);
       toast('error', 'History sessions: ' + message(err));
       setLast('History could not load');
+      renderHistory();
       return null;
     });
+    if (changed || !hist.sessions.length) renderHistory();
+    else renderHistoryMeta();
+    return historyListPending;
   }
 
-  function loadHistory() {
-    hist.loading = true;
+  function loadHistory(opening) {
+    if (historyScanPending) return historyScanPending;
     hist.scanError = null;
     hist.listError = null;
-    renderHistory();
 
     var rescan = $('history-rescan');
     if (rescan) rescan.setAttribute('aria-busy', 'true');
 
     // Full index can walk hundreds of transcripts on first run.
-    return rpc('historyScan', {}, SCAN_TIMEOUT_MS).then(function (scan) {
+    historyScanPending = rpc('historyScan', {}, SCAN_TIMEOUT_MS).then(function (scan) {
       hist.scan = scan || null;
       hist.scannedAt = Date.now();
       setLast('History scan complete');
-      renderHistory();
+      renderAgentChips();
+      return scan;
     }, function (err) {
       hist.scanError = 'History scan failed: ' + message(err);
       toast('error', 'History scan: ' + message(err));
       setLast('History scan failed');
-      renderHistory();
-    }).then(function () {
-      return loadSessions();
-    }).then(function () {
-      hist.loading = false;
+    }).finally(function () {
+      historyScanPending = null;
       if (rescan) rescan.removeAttribute('aria-busy');
-      renderHistory();
+    });
+    renderHistoryMeta();
+    if (!hist.sessions.length) renderHistoryList();
+    return historyScanPending.then(function (scan) {
+      // A warm, unchanged first scan can keep the snapshot we just requested.
+      // A write (or explicit rescan) needs a new read even if an older read is pending.
+      var changed = scan && (scan.files || scan.pruned);
+      var list = loadSessions(opening !== true || !scan || !!changed);
       var tracked = lastStatus && Array.isArray(lastStatus.workspaces) ? lastStatus.workspaces : [];
-      if (!tracked.length) refreshProjects();
+      if (changed && !tracked.length) refreshProjects();
+      renderHistoryMeta();
+      if (!hist.sessions.length && !historyListPending) renderHistoryList();
+      return list;
     });
   }
 
@@ -7853,7 +8505,7 @@
       var trimmed = value.trim();
       if (trimmed === hist.query) return;
       hist.query = trimmed;
-      return loadSessions().then(renderHistory);
+      return loadSessions();
     }), SEARCH_DEBOUNCE_MS);
   }
 
@@ -7894,22 +8546,26 @@
   var fx = {
     root: '',
     mode: 'names',
-    open: {},
-    dirs: {},
-    loading: {},
-    status: {},
-    dirty: {},
+    open: Object.create(null),
+    dirs: Object.create(null),
+    loading: Object.create(null),
+    status: Object.create(null),
+    dirty: Object.create(null),
     ignored: [],
     repo: false,
     query: '',
     seq: 0,
+    statusSeq: 0,
     selected: '',
     timer: null,
     poll: null
   };
 
   function fxRoot() {
-    return normPath(activeScope || appRoot || '');
+    var project = savedProjects.find(function (p) { return normPath(p.path) === activeScope; });
+    var tab = activeTab && activeTab.kind === 'terminal' ? activeTab : lastActiveByScope[activeScope];
+    var tree = project && tab && tab.scope === activeScope && worktreeFor(project.worktrees || [], tab.cwd);
+    return normPath((tree && tree.path) || activeScope || appRoot);
   }
 
   function rsPane() {
@@ -7969,12 +8625,15 @@
     }
     if (force || root !== fx.root) {
       if (root !== fx.root) {
-        fx.open = {};
+        fx.open = Object.create(null);
+        fx.status = Object.create(null);
+        fx.dirty = Object.create(null);
+        fx.ignored = [];
         fx.selected = '';
       }
       fx.root = root;
-      fx.dirs = {};
-      fx.loading = {};
+      fx.dirs = Object.create(null);
+      fx.loading = Object.create(null);
     }
     var jobs = [fxLoadStatus()];
     var want = [''].concat(Object.keys(fx.open).filter(function (p) { return fx.open[p]; }));
@@ -8004,11 +8663,10 @@
     var root = fx.root;
     if (fx.loading[path]) return fx.loading[path];
     var job = call('fsList', { root: root, path: path }, { quiet: true }).then(function (res) {
+      if (fx.loading[path] !== job) return;
       delete fx.loading[path];
-      if (root !== fx.root) return;
-      fx.dirs[path] = res ? (res.entries || []) : [];
-      if (res && res.truncated) fx.dirs[path].truncated = true;
-      if (!res && path === '') fxNote('Could not read this folder.');
+      fx.dirs[path] = res && Array.isArray(res.entries) ? res.entries : null;
+      if (fx.dirs[path] && res.truncated) fx.dirs[path].truncated = true;
       renderFiles();
     });
     fx.loading[path] = job;
@@ -8018,13 +8676,14 @@
   function fxLoadStatus() {
     var root = fx.root;
     if (!root) return null;
+    var seq = ++fx.statusSeq;
     return call('fsStatus', { root: root }, { quiet: true }).then(function (res) {
-      if (!res || root !== fx.root) return;
+      if (!res || seq !== fx.statusSeq) return;
       fx.repo = !!res.repo;
-      fx.status = res.status || {};
+      fx.status = Object.assign(Object.create(null), res.status);
       fx.ignored = res.ignored || [];
       /* A folder shows the strongest change found under it. */
-      var dirty = {};
+      var dirty = Object.create(null);
       Object.keys(fx.status).forEach(function (path) {
         var parts = path.split('/');
         for (var i = 1; i < parts.length; i++) {
@@ -8095,7 +8754,7 @@
     if (!fx.root) return;
     var top = fx.dirs[''];
     if (!top) {
-      tree.appendChild(el('div', 'fx-empty', 'Loading files…'));
+      tree.appendChild(el('div', 'fx-empty', top === null ? 'Could not read this folder.' : 'Loading files…'));
       return;
     }
     fxNote('');
@@ -8108,7 +8767,7 @@
           var kids = fx.dirs[entry.path];
           if (kids) walk(kids, depth + 1);
           else {
-            var wait = el('div', 'fx-empty', 'Loading…');
+            var wait = el('div', 'fx-empty', kids === null ? 'Could not read this folder.' : 'Loading…');
             wait.style.paddingLeft = (30 + depth * 12) + 'px';
             tree.appendChild(wait);
           }
@@ -8142,11 +8801,14 @@
     }
   }
 
-  function fxAbs(path) {
-    return fx.root + '/' + path;
+  function fxAbs(path, root) {
+    root = root || fx.root;
+    var sep = PLATFORM === 'windows' ? '\\' : '/';
+    return root + (root.endsWith(sep) ? '' : sep) + path.split('/').join(sep);
   }
 
   function fxOpenFile(path) {
+    if (fx.root !== fxRoot()) return null;
     return call('fsOpen', { root: fx.root, path: path }).then(function (res) {
       if (res) toast('ok', 'Opened ' + path.split('/').pop());
     });
@@ -8156,17 +8818,19 @@
     return /^[\w@%+=:,./-]+$/.test(text) ? text : "'" + text.replace(/'/g, "'\\''") + "'";
   }
 
-  function fxInsertPath(path) {
+  function fxInsertPath(path, root) {
+    if (root !== fxRoot()) return null;
     var tab = activeTab;
-    if (!tab || tab.kind !== 'terminal' || !tab.paneKey) {
-      toast('warn', 'Focus a terminal first.');
+    if (!tab || tab.kind !== 'terminal' || !tab.spawned || tab.readOnly || tab.exited) {
+      toast('warn', 'Focus a running terminal first.');
       return null;
     }
-    return call('ptyWrite', { paneKey: tab.paneKey, data: fxShellQuote(fxAbs(path)) + ' ' }, { quiet: true })
-      .then(function () { if (tab.term && tab.term.focus) tab.term.focus(); });
+    return call('ptyWrite', { paneKey: tab.paneKey, data: fxShellQuote(fxAbs(path, root)) + ' ' }, { quiet: true })
+      .then(function () { if (activeTab === tab && tab.term && tab.term.focus) tab.term.focus(); });
   }
 
   function fxMenu(anchor, path, isDir) {
+    var root = fx.root;
     var items = [];
     if (isDir) items.push({ value: 'toggle', label: fx.open[path] ? 'Collapse' : 'Expand' });
     else items.push({ value: 'open', label: 'Open with Default App' });
@@ -8176,10 +8840,11 @@
     items.push({ value: 'copyRel', label: 'Copy Relative Path' });
     items.push({ value: 'reveal', label: 'Reveal in File Manager' });
     openTeamMenu(anchor, items, function (what) {
+      if (root !== fxRoot()) return;
       var dir = isDir ? path : path.split('/').slice(0, -1).join('/');
       if (what === 'toggle') fxToggle(path);
       else if (what === 'open') fxOpenFile(path);
-      else if (what === 'insert') fxInsertPath(path);
+      else if (what === 'insert') fxInsertPath(path, root);
       else if (what === 'terminal') createTerminal({ title: 'Terminal', cwd: dir ? fxAbs(dir) : fx.root });
       else if (what === 'copy') copyText(fxAbs(path), 'Path');
       else if (what === 'copyRel') copyText(path, 'Relative path');
@@ -8257,8 +8922,8 @@
     var input = $('files-query');
     fx.query = input ? String(input.value || '').trim() : '';
     clearTimeout(fx.timer);
+    fx.seq++;
     if (!fx.query) {
-      fx.seq++;
       renderFiles();
       return;
     }
@@ -8277,7 +8942,8 @@
       results.appendChild(el('div', 'fx-empty', 'Type at least 2 characters.'));
       return null;
     }
-    if (!results.firstChild) results.appendChild(el('div', 'fx-empty', 'Searching…'));
+    results.innerHTML = '';
+    results.appendChild(el('div', 'fx-empty', 'Searching…'));
     return call('fsSearch', { root: fx.root, query: query, mode: mode }, { quiet: true }).then(function (res) {
       if (seq !== fx.seq) return;
       results.innerHTML = '';
@@ -8354,7 +9020,7 @@
     on('files-mode-names', 'click', function () { setFilesMode('names'); });
     on('files-mode-contents', 'click', function () { setFilesMode('contents'); });
     on('files-refresh', 'click', function () { return ensureFiles(true); });
-    on('files-collapse', 'click', function () { fx.open = {}; renderFiles(); });
+    on('files-collapse', 'click', function () { fx.open = Object.create(null); renderFiles(); });
     on('files-query', 'input', onFilesQuery);
     on('files-query', 'keydown', function (ev) {
       if (ev.key === 'Escape' && fx.query) {
@@ -8391,8 +9057,7 @@
   var qcAction = 'terminal-command';
 
   function qcRepo() {
-    var p = projectForPath(activeScope || appRoot || '');
-    return normPath(p && p.path ? p.path : (activeScope || appRoot || ''));
+    return activeScope || normPath(appRoot);
   }
 
   function qcAll() {
@@ -8459,7 +9124,7 @@
     if (!c) return null;
     storeSet('omnix.quickCommandLast:' + qcRepo(), c.id);
     paintQuickCommands();
-    var cwd = qcRepo() || appRoot;
+    var cwd = fxRoot();
     if (c.action === 'agent-prompt') {
       var launch = launchPrompt(c.agent, c.prompt);
       return createTerminal({
@@ -8476,7 +9141,7 @@
       .filter(Boolean).join('; ');
     var data = c.appendEnter === false ? text : text + '\r';
     var tab = activeTab;
-    if (tab && tab.kind === 'terminal' && tab.paneKey && !tab.closed && !tab.exited && tabInScope(tab)) {
+    if (tab && tab.kind === 'terminal' && tab.paneKey && !tab.readOnly && !tab.closed && !tab.exited && tabInScope(tab)) {
       if (!tab.spawned) {
         tab.pendingWrites = (tab.pendingWrites || '') + data;
         return tab;
@@ -8778,9 +9443,11 @@
     { label: 'Kembangkan Omnix', hint: 'DEV', run: openDevSettings },
     { label: 'Split Terminal', hint: 'Ctrl+Shift+D', run: splitActive },
     { label: 'AI Usage', hint: 'Quota', run: openUsage },
+    { label: 'Usage Dashboard', hint: 'Cost, tokens & history', run: openAnalytics },
     { label: 'Memory', hint: 'RAM', run: openMemory },
     { label: 'Stop Agent Browser', hint: 'Lightpanda', run: stopAgentBrowser },
     { label: 'Add Project Folder', hint: '', run: pickProject },
+    { label: 'Add as Folder Workspace', hint: '', run: function () { return pickProject('folder'); } },
     { label: 'Add Project by Path', hint: '', run: openProjectModal },
     { label: 'Rescan History', hint: '', run: function () { return loadHistory(); } },
     { label: 'Resume Last Session', hint: '', run: resumeLastSession }
@@ -8808,7 +9475,7 @@
   var MODAL_IDS = [
     'agent-send-modal', 'gc-modal', 'handoff-modal', 'fallback-modal',
     'confirm-modal', 'project-modal', 'team-modal', 'cmd-modal',
-    'usage-modal', 'memory-modal', 'plugin-panel-modal', 'plugin-output-modal',
+    'usage-modal', 'analytics-modal', 'memory-modal', 'plugin-panel-modal', 'plugin-output-modal',
     'setup-modal', 'qc-modal'
   ];
 
@@ -8873,6 +9540,15 @@
 
   function dynamicPaletteItems() {
     var out = [];
+    var folder = savedProjects.find(function (p) { return p.kind === 'folder' && normPath(p.path) === activeScope; });
+    if (folder) {
+      out.push({ label: translateUi('Attach Existing Git Checkout'), hint: folder.path,
+        run: function () { return changeAttachment(folder); } });
+      (folder.worktrees || []).forEach(function (tree) {
+        if (tree.attached) out.push({ label: translateUi('Detach Checkout') + ': ' + tree.path, hint: folder.path,
+          run: function () { return changeAttachment(folder, tree); } });
+      });
+    }
     for (var c = 0; c < pluginCommands.length; c++) {
       (function (row) {
         var name = String(row[0] || '');
@@ -8988,9 +9664,9 @@
   }
 
   function scopeName(path) {
-    var p = projectForPath(path || '');
-    if (p && p.name) return p.name;
-    return baseName(path || '') || '';
+    var owner = projectForPath(path, activeScope);
+    var p = savedProjects.find(function (row) { return normPath(row.path) === owner; });
+    return p ? disambiguatedName(p.name || baseName(p.path), p.path, savedProjects) : baseName(path);
   }
 
   function paletteTabItems() {
@@ -9033,7 +9709,7 @@
       out.push({
         label: name,
         sub: p.path,
-        hint: current ? 'Current Worktree' : '',
+        hint: current ? 'Current Project' : '',
         icon: 'folder',
         fields: [name, p.path],
         run: function () { return openProject(p); }
@@ -9044,7 +9720,7 @@
         out.push({
           label: branch,
           sub: name + ' · ' + tree.path,
-          hint: '',
+          hint: tree.attached ? translateUi('attached') : '',
           icon: 'folder',
           fields: [branch, name, tree.path, name + '/' + branch],
           run: function () { return openWorktree(p, tree, name); }
@@ -9155,7 +9831,7 @@
     }
     paletteTimer = setTimeout(function () {
       call('fsSearch', { root: root, query: q, mode: 'names' }, { quiet: true }).then(function (res) {
-        if (seq !== paletteSeq || !paletteVisible()) return;
+        if (seq !== paletteSeq || root !== fxRoot() || !paletteVisible()) return;
         var rows = res && res.results ? res.results.slice(0, 50) : [];
         var items = rows.map(function (hit) {
           var parts = String(hit.path).split('/');
@@ -9167,18 +9843,9 @@
             icon: 'file',
             path: hit.path,
             run: function () {
-              fx.root = fx.root || root;
               return call('fsOpen', { root: root, path: hit.path });
             },
-            alt: function () {
-              var tab = activeTab;
-              if (!tab || tab.kind !== 'terminal' || !tab.paneKey) {
-                toast('warn', 'Focus a terminal first.');
-                return null;
-              }
-              return call('ptyWrite', { paneKey: tab.paneKey, data: fxShellQuote(root + '/' + hit.path) + ' ' },
-                { quiet: true });
-            }
+            alt: function () { return fxInsertPath(hit.path, root); }
           };
         });
         var groups = items.length ? [{ title: 'Files', items: items }] : [];
@@ -9188,7 +9855,7 @@
         paletteShow(groups, paletteTokens(q), 'No matching files.');
       });
     }, 120);
-    if (!paletteMatches.length) paletteShow([], [], 'Loading files...');
+    paletteShow([], [], 'Loading files...');
     return null;
   }
 
@@ -9393,6 +10060,19 @@
       ev.preventDefault();
       if (ev.stopPropagation) ev.stopPropagation();
     }
+    var report = $('analytics-modal');
+    var dialog = report && !report.hidden ? report : $('usage-modal');
+    if (dialog && !dialog.hidden) {
+      if (key === 'Escape') { take(); if (dialog === report) closeAnalytics(); else closeUsage(); }
+      if (key === 'Tab') {
+        var focusable = Array.from(dialog.querySelectorAll('button:not(:disabled), select, input, summary, [tabindex="0"]')).filter(function (n) { return n.getClientRects().length; });
+        var edge = ev.shiftKey ? 0 : focusable.length - 1;
+        if (focusable.length && (focusable[edge] === document.activeElement || !dialog.contains(document.activeElement))) {
+          take(); focusable[ev.shiftKey ? focusable.length - 1 : 0].focus();
+        }
+      }
+      return;
+    }
     if (mod && !ev.shiftKey && (key === 'k' || key === 'K')) {
       take();
       if (paletteVisible()) paletteClose();
@@ -9411,8 +10091,8 @@
     }
     if (mod && ev.shiftKey && (key === 'e' || key === 'E')) {
       take();
+      setRsPane('files', true);
       setHistoryCollapsed(false);
-      setRsPane('files');
       return;
     }
     if (mod && ev.shiftKey && (key === 'p' || key === 'P')) {
@@ -9439,7 +10119,6 @@
       else if (!$('team-modal').hidden) { take(); hideModal($('team-modal')); }
       else if (!$('cmd-modal').hidden) { take(); hideModal($('cmd-modal')); }
       else if ($('qc-modal') && !$('qc-modal').hidden) { take(); hideModal($('qc-modal')); }
-      else if (!$('usage-modal').hidden) { take(); hideModal($('usage-modal')); }
       else if (!$('memory-modal').hidden) { take(); hideModal($('memory-modal')); }
       else if (!($('tab-new-menu') || {}).hidden) { take(); closeTabMenu(); }
     }
@@ -9662,14 +10341,10 @@
   /* Index work starts only while the panel is open. Saved rows render first,
      so a restart shows the existing index before the incremental rescan ends. */
   function ensureHistory() {
-    if (hist.loading) return null;
-    if (!hist.scan) {
-      var ready = hist.sessions.length ? null : loadSessions().then(renderHistory);
-      var scan = loadHistory();
-      return ready ? Promise.all([ready, scan]) : scan;
-    }
-    if (!hist.sessions.length) return loadSessions().then(renderHistory);
-    return null;
+    var list = loadSessions();
+    if (historyScanPending) return historyScanPending;
+    if (!hist.scan && !hist.scanError) return loadHistory(true);
+    return list;
   }
 
   function setHistoryFilter(open) {
@@ -9687,8 +10362,7 @@
   function toggleHistorySort() {
     hist.sort = hist.sort === 'asc' ? 'desc' : 'asc';
     storeSet('omnix.histSort', hist.sort);
-    renderSortButton();
-    renderHistoryList();
+    return loadSessions();
   }
 
   /* ---------- workers / orchestrator ---------- */
@@ -10177,7 +10851,9 @@
     if (newProject) newProject.addEventListener('click', guard(pickProject));
 
     var workspaceRefresh = $('workspace-refresh');
-    if (workspaceRefresh) workspaceRefresh.addEventListener('click', guard(refreshStatus));
+    if (workspaceRefresh) workspaceRefresh.addEventListener('click', guard(function () {
+      return Promise.all([refreshProjects(), refreshStatus()]);
+    }));
 
     var projectAdd = $('project-add');
     if (projectAdd) projectAdd.addEventListener('click', guard(submitProject));
@@ -10373,7 +11049,7 @@
       checkUpdates(true);
     }));
     var updateChip = $('update-chip');
-    if (updateChip) updateChip.addEventListener('click', guard(installUpdate));
+    if (updateChip) updateChip.addEventListener('click', guard(function () { showUpdateNotice(updateInfo, true); }));
     var updateInstall = $('update-install');
     if (updateInstall) updateInstall.addEventListener('click', guard(installUpdate));
     var updateSupport = $('update-support');
@@ -10423,9 +11099,7 @@
       return refreshUsage();
     }));
     var usageClose = $('usage-close');
-    if (usageClose) usageClose.addEventListener('click', guard(function () {
-      hideModal($('usage-modal'));
-    }));
+    if (usageClose) usageClose.addEventListener('click', guard(closeUsage));
     var usageTabs = document.querySelectorAll('[data-usage-mode]');
     for (var t = 0; t < usageTabs.length; t++) {
       usageTabs[t].addEventListener('click', guard(function (ev) {
@@ -10440,18 +11114,30 @@
       renderUsage();
     }));
     var usageDetails = $('usage-details');
-    if (usageDetails) usageDetails.addEventListener('click', guard(function () {
-      usageMode = 'detailed';
-      renderUsage();
-    }));
+    if (usageDetails) usageDetails.addEventListener('click', guard(openAnalytics));
+    bindAnalytics();
     var usageAccounts = $('usage-accounts');
     if (usageAccounts) usageAccounts.addEventListener('click', guard(function () {
       hideModal($('usage-modal'));
       openSettings('agents');
     }));
     var usageModal = $('usage-modal');
+    var usageBox = $('usage-box'), inspector = $('usage-inspector');
+    function collapseInspector() {
+      if (!usageSelected) return;
+      usageSelected = '';
+      renderUsageInspect(null);
+      var rows = $('usage-list').children;
+      for (var i = 0; i < rows.length; i++) rows[i].setAttribute('aria-expanded', 'false');
+    }
+    usageBox.addEventListener('mouseleave', guard(function () {
+      if (!inspector.contains(document.activeElement)) collapseInspector();
+    }));
+    usageBox.addEventListener('focusout', guard(function (ev) {
+      if (!usageBox.contains(ev.relatedTarget)) collapseInspector();
+    }));
     if (usageModal) usageModal.addEventListener('click', guard(function (ev) {
-      if (ev && ev.target === usageModal) hideModal($('usage-modal'));
+      if (ev && ev.target === usageModal) closeUsage();
     }));
 
     bindFiles();
@@ -10839,8 +11525,7 @@
             if (hist.scope === scope) return;
             hist.scope = scope;
             storeSet('omnix.histScope2', scope);
-            renderHistory();
-            return loadSessions().then(renderHistory);
+            return loadSessions();
           }));
         })(scopeBox.children[s]);
       }

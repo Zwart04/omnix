@@ -4,6 +4,52 @@ Satu binary `omnix`: tanpa argumen membuka jendela app; subcommand tetap jalan d
 Shell GUI = satu WebView UI (aset embedded, protokol `omnix://`) + N WebView konten untuk browser
 + terminal asli lewat PTY.
 
+## Folder sidebar dari CLI
+
+`omnix folder` memakai registri yang sama dengan sidebar; GUI tidak perlu berjalan.
+Secara lokal (`--environment local`, default), registri ada di
+`$OMNIX_HOME/.omnix/projects.json`, atau `.omnix/projects.json` di direktori kerja
+bila `OMNIX_HOME` tidak diset. Jalankan GUI dan CLI dengan `OMNIX_HOME` absolut
+yang sama agar hasilnya konsisten saat direktori kerja berubah.
+
+Contoh (direktori dan checkout Git sudah ada):
+
+```sh
+export OMNIX_HOME="$HOME/omnix-state"
+omnix folder add "$HOME/Proyek/Tim"
+omnix folder list --environment local --json
+omnix folder show 'name:Tim'
+# Salin selector folder:<id> dari keluaran add/list; ID tidak berubah saat rename.
+FOLDER='folder:<id>'
+omnix folder rename "$FOLDER" 'Tim Aplikasi'
+omnix folder attach "$FOLDER" "$HOME/src/aplikasi"
+omnix folder show "$FOLDER" --json
+omnix folder detach "$FOLDER" "$HOME/src/aplikasi"
+omnix folder remove "$FOLDER"
+```
+
+`add` mendaftarkan direktori sebagai **folder**, termasuk bila direktori itu
+berisi repositori Git. Jika path sudah terdaftar sebagai proyek Git biasa,
+`add` tidak mengubah jenisnya secara diam-diam. `list` hanya menampilkan folder.
+Selector bisa berupa `folder:<id>`, `name:<nama>`, `path:<path-absolut>`, atau
+path absolut. Nama yang ambigu ditolak; gunakan ID dari `list`. `--json` pada
+`list` menghasilkan array; `show`, `add`, `rename`, `attach`, dan `detach`
+menghasilkan satu objek folder dengan `selector`, `name`, `path`, dan `worktrees`.
+Gunakan path checkout dari `show` untuk `detach`. Satu checkout hanya dapat
+terpasang pada satu folder. `rename`, `detach`, dan `remove` mengubah metadata
+sidebar, bukan nama atau isi direktori di disk.
+
+**Host SSH:** `omnix folder list --environment ssh:build --json` menjalankan
+perintah pada host `build` dari konfigurasi SSH. Siapkan akses SSH tanpa prompt
+(termasuk host key yang sudah dipercaya) dan pastikan `omnix` yang mendukung
+perintah ini tersedia di `PATH` untuk sesi SSH noninteraktif pada host tujuan.
+Atur `OMNIX_HOME` yang konsisten **di host tujuan** untuk CLI dan GUI di sana;
+nilai dari komputer lokal tidak diteruskan. Gunakan `--environment ssh:build`
+pada **setiap** perintah untuk host tersebut. Selector, path folder, dan path
+checkout semuanya milik host tujuan. Tidak ada attachment lintas host,
+sinkronisasi sidebar, atau protokol pairing Orca; kegagalan SSH tidak beralih
+ke registri lokal.
+
 ## Aturan keamanan (tidak boleh dilanggar)
 
 1. WebView konten (halaman web apa pun) **tidak** diberi IPC handler. Hanya WebView UI yang punya.
@@ -84,9 +130,7 @@ Error: `{"code":"...","message":"..."}` dengan code salah satu
 `sessionRow` = `{agent,sessionId,title,cwd,updatedAt,messageCount,resumeCommand,preview}`.
 `historyScan` indexes the transcripts already on disk: `~/.codex/sessions/**/*.jsonl`
 (`CODEX_HOME`), `~/.claude/projects/**/*.jsonl` without `subagents/`
-(`CLAUDE_CONFIG_DIR`), and `~/.local/share/opencode/opencode.db` opened
-read-only (`XDG_DATA_HOME`). Files whose mtime already matches the stored row
-are skipped, so a rescan is cheap.
+(`CLAUDE_CONFIG_DIR`), OMP `~/.omp/agent/sessions/<project>/*.jsonl` (`PI_CODING_AGENT_DIR` and configured OMP profiles), and the read-only OpenCode database `~/.local/share/opencode/opencode.db` (`XDG_DATA_HOME`). OMP sessions use the project path from their session header; nested worker logs are excluded. Unchanged transcripts are skipped on rescan.
 `session` = `{paneKey,agent,sessionId,cwd,resumeCommand,savedAt}`.
 
 `memory.app` adalah seluruh process tree Omnix; `memory.ai` menjumlahkan tree
