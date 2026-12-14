@@ -33,7 +33,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Check package version
         shell: bash
@@ -228,7 +228,7 @@ jobs:
 
       - name: Upload Linux packages
         if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Omnix-Linux-x64
           path: |
@@ -239,7 +239,7 @@ jobs:
 
       - name: Upload Windows installer
         if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Omnix-Windows-x64
           path: dist/windows/build/Omnix-*-Windows-x64-Setup.exe
@@ -247,7 +247,7 @@ jobs:
 
       - name: Upload macOS DMG
         if: runner.os == 'macOS'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ env.OMNIX_MACOS_MODE == 'local' && 'local-macOS-not-for-distribution' || format('Omnix-macOS-{0}', env.OMNIX_MACOS_MODE) }}
           path: ${{ env.OMNIX_VERIFIED_DMG }}
@@ -260,8 +260,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: Omnix-*
           path: release-assets

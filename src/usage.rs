@@ -111,7 +111,8 @@ fn codex_rollouts_newest_first(dir: &Path) -> Vec<PathBuf> {
     }
     let mut found = Vec::new();
     walk(dir, &mut found);
-    found.sort_by_key(|b| std::cmp::Reverse(b.0));
+    // Rollout filenames include a timestamp. Break mtime ties by path, not readdir order.
+    found.sort_unstable_by(|a, b| b.cmp(a));
     found.into_iter().map(|(_, path)| path).collect()
 }
 
@@ -1640,15 +1641,21 @@ mod tests {
 
     #[test]
     fn newest_rollout_wins() {
-        let root = std::env::temp_dir().join(format!("omnix-usage-{}", std::process::id()));
+        let root = crate::control::TestDir::new("omnix-usage");
         let dir = root.join(".codex/sessions/2026/11/18");
         std::fs::create_dir_all(&dir).unwrap();
-        let old = dir.join("rollout-old.jsonl");
-        let new = dir.join("rollout-new.jsonl");
+        let old = dir.join("rollout-2026-11-18T11-00-00.jsonl");
+        let new = dir.join("rollout-2026-11-18T12-00-00.jsonl");
         std::fs::write(&old, "{}\n").unwrap();
         std::fs::write(&new, "{\"payload\":{}}\n").unwrap();
-        let found = newest_codex_rollout(&root).expect("rollout");
-        assert_eq!(found, new);
+        let old_file = std::fs::File::options().write(true).open(&old).unwrap();
+        let stamp = new.metadata().unwrap().modified().unwrap();
+        old_file
+            .set_modified(stamp + std::time::Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(newest_codex_rollout(&root).unwrap(), old);
+        old_file.set_modified(stamp).unwrap();
+        assert_eq!(newest_codex_rollout(&root).unwrap(), new);
         let mut f = std::fs::OpenOptions::new().append(true).open(&new).unwrap();
         /* quota lives in the tail, not in a multi-megabyte transcript prefix */
         writeln!(f, "{}", "x".repeat(300 * 1024)).unwrap();
@@ -1659,7 +1666,6 @@ mod tests {
         .unwrap();
         let quota = codex_quota(&root).expect("quota");
         assert_eq!(quota["windows"][0]["usedPercent"], 7.5);
-        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

@@ -354,7 +354,7 @@ fn all_files(root: &Path) -> Result<(Vec<String>, bool)> {
     if matches!(out.end, End::Exited(status) if status.code() == Some(128))
         && out
             .stderr
-            .starts_with(b"fatal: not a git repository (or any parent")
+            .starts_with(b"fatal: not a git repository (or any ")
     {
         // Git can also report failed discovery when repository metadata is
         // damaged. Do not bypass ignore rules if a checkout marker exists.
