@@ -7,7 +7,7 @@ Notable changes to Omnix. Release notes for every tag are also on the
 
 ## [1.0.0-beta] - 2026-12-14
 
-First Beta after the 0.9.x Alpha series. This is a pre-release, not a stable update.
+Omnix v1.0.0 Beta is the recommended update for v0.9.x Alpha. Save your work before updating. This is a Beta, not the final 1.0.0 release.
 
 - Switch between streaming terminals on mouse press, close background splits without covering the active tab, and double-click empty window-bar space to maximize or restore.
 - Auto teams open workers before the lead, report startup failures, and use shorter tab labels. Workers can send and read messages across separate worktrees.
@@ -294,7 +294,7 @@ duplicate daemons.
   guard that fingerprints the content and mode of `~/.claude.json` and the
   whole `~/.omnix` tree before and after, and fails if either changed.
 
-## [0.9.0] - 2026-11-27
+## [0.9.0] - 2026-11-27 (Alpha)
 
 ### Fixed
 

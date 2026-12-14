@@ -40,8 +40,11 @@ struct Update {
 fn check() -> Result<Option<Update>> {
     let release: Release =
         serde_json::from_str(&fetch(API)?).context("parse the GitHub release")?;
-    let version = release.tag_name.trim_start_matches('v').to_string();
-    if !newer(&version, env!("CARGO_PKG_VERSION")) {
+    let version = release
+        .tag_name
+        .strip_prefix('v')
+        .context("invalid release tag")?;
+    if !newer(&release.tag_name, env!("CARGO_PKG_VERSION")) {
         return Ok(None);
     }
     let Some(asset) = pick_asset(&release.assets) else {
@@ -57,7 +60,7 @@ fn check() -> Result<Option<Update>> {
         .any(|a| a.name == "release-preview.png" && a.browser_download_url == preview_url)
         .then_some(preview_url);
     Ok(Some(Update {
-        version,
+        version: version.to_owned(),
         asset: asset.clone(),
         notes: release.body.unwrap_or_default(),
         preview,
@@ -105,7 +108,7 @@ pub fn install(restart: bool) -> Result<Value> {
             "message": format!("Download {} manually from the GitHub release. This build is not notarized.", update.asset.name),
         }));
     }
-    let bytes = download(&update.asset)?;
+    let bytes = download(&update.asset, &update.version)?;
     install_asset(&update.asset.name, &bytes, &update.version, restart)
 }
 
@@ -119,16 +122,23 @@ fn fetch(url: &str) -> Result<String> {
     response.into_string().context("read the GitHub response")
 }
 
-fn download(asset: &Asset) -> Result<Vec<u8>> {
-    let url = &asset.browser_download_url;
+fn package_url<'a>(asset: &'a Asset, version: &str) -> Result<&'a str> {
     safe_name(&asset.name)?;
+    if asset.browser_download_url
+        != format!(
+            "https://github.com/Zwart04/omnix/releases/download/v{version}/{}",
+            asset.name
+        )
+    {
+        bail!("package URL does not match release {version}");
+    }
+    Ok(&asset.browser_download_url)
+}
+
+fn download(asset: &Asset, version: &str) -> Result<Vec<u8>> {
+    let url = package_url(asset, version)?;
     if !(1..=300 * 1024 * 1024).contains(&asset.size) {
         bail!("invalid release download size: {} bytes", asset.size);
-    }
-    if !url.starts_with("https://github.com/")
-        && !url.starts_with("https://objects.githubusercontent.com/")
-    {
-        bail!("refusing to download from {url}");
     }
     let response = ureq::get(url)
         .set("User-Agent", UA)
@@ -136,9 +146,7 @@ fn download(asset: &Asset) -> Result<Vec<u8>> {
         .call()
         .with_context(|| format!("GET {url}"))?;
     let bytes = read_download(response.into_reader(), asset.size)?;
-    if cfg!(target_os = "macos") || asset.digest.is_some() {
-        verify_download(&bytes, asset.digest.as_deref())?;
-    }
+    verify_download(&bytes, asset.digest.as_deref())?;
     Ok(bytes)
 }
 
@@ -290,26 +298,12 @@ fn safe_name(name: &str) -> Result<&str> {
 }
 
 fn newer(candidate: &str, current: &str) -> bool {
-    // GitHub's latest endpoint serves stable releases only. A stable build
-    // supersedes a beta even when all three numeric components match.
-    let candidate = candidate.split('+').next().unwrap_or_default();
-    let current = current.split('+').next().unwrap_or_default();
-    !candidate.contains('-') && (parts(candidate), true) > (parts(current), !current.contains('-'))
-}
-
-fn parts(version: &str) -> (u64, u64, u64) {
-    let mut parts = version.trim_start_matches('v').split('.').map(|part| {
-        part.chars()
-            .take_while(char::is_ascii_digit)
-            .collect::<String>()
-            .parse()
-            .unwrap_or(0)
-    });
-    (
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-        parts.next().unwrap_or(0),
-    )
+    // Latest also distributes the public Beta to 0.9.x Alpha installations.
+    let parse = |s: &str| semver::Version::parse(s.strip_prefix('v').unwrap_or(s));
+    let (Ok(next), Ok(installed)) = (parse(candidate), parse(current)) else {
+        return false;
+    };
+    (next.pre.is_empty() || next.pre.as_str() == "beta") && next.cmp_precedence(&installed).is_gt()
 }
 
 #[cfg(target_os = "windows")]
@@ -450,12 +444,32 @@ mod tests {
     }
 
     #[test]
+    fn package_must_come_from_the_selected_release() {
+        let mut asset = Asset {
+            name: "Omnix-1.0.0-beta-Linux-x64".into(),
+            browser_download_url: "https://github.com/Zwart04/omnix/releases/download/v1.0.0-beta/Omnix-1.0.0-beta-Linux-x64".into(),
+            size: 3,
+            digest: None,
+        };
+        assert!(package_url(&asset, "1.0.0-beta").is_ok());
+        assert!(package_url(&asset, "1.0.0").is_err());
+        asset.browser_download_url = asset.browser_download_url.replace("Zwart04", "other");
+        assert!(package_url(&asset, "1.0.0-beta").is_err());
+    }
+
+    #[test]
     fn newer_compares_numerically() {
         assert!(newer("0.6.0", "0.5.9"));
         assert!(newer("v0.10.0", "0.9.9"));
         assert!(newer("v1.0.0", "1.0.0-beta"));
         assert!(!newer("v0.9.9", "1.0.0-beta"));
-        assert!(!newer("v1.0.0-beta", "0.9.9"));
+        assert!(newer("v1.0.0-beta", "0.9.0"));
+        assert!(newer("v1.0.0-beta", "0.9.9"));
+        assert!(!newer("v1.0.0-beta", "1.0.0-beta"));
+        assert!(!newer("v1.0.0-beta", "1.0.0"));
+        assert!(!newer("v1.0.0-beta", "1.0.1"));
+        assert!(!newer("v2.0.0-alpha", "1.0.0-beta"));
+        assert!(!newer("v2.0.0oops", "1.0.0-beta"));
         assert!(!newer("v1.0.0", "1.0.0+local-build"));
         assert!(!newer("0.6.0", "0.6.0"));
         assert!(!newer("0.5.9", "0.6.0"));

@@ -1495,6 +1495,7 @@ dependencies = [
  "libc",
  "portable-pty",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

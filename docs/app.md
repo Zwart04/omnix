@@ -237,7 +237,8 @@ menampilkan chip `Update <versi>`; klik chip memanggil `updateInstall`.
 Pemeriksaan berjalan sekali saat start, tiap enam jam, dan saat versi di kiri
 bawah sidebar diklik.
 
-Prarilis seperti `v1.0.0-beta` diunduh manual dari halaman rilis GitHub.
+`v1.0.0-beta` tersedia lewat GitHub Latest untuk pengguna v0.9.x Alpha.
+Pemeriksaan tidak memasang pembaruan. Simpan pekerjaan sebelum memilih **Update now**.
 Versi stabil `1.0.0` menggantikan `1.0.0-beta` saat tersedia.
 
 Aset yang dipilih mengikuti platform:

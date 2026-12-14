@@ -55,7 +55,9 @@ Pencarian membuka tab, workspace, aksi, dan sesi lama tanpa pindah aplikasi.
 ## Pasang
 
 Paket siap pasang dibangun CI pada tag `v*` dan tersedia di
-[halaman rilis Omnix v1.0.0 Beta](https://github.com/Zwart04/omnix/releases/tag/v1.0.0-beta). Prarilis ini tidak dipasang otomatis lewat kanal stabil:
+[halaman rilis Omnix v1.0.0 Beta](https://github.com/Zwart04/omnix/releases/tag/v1.0.0-beta).
+Dari v0.9.x Alpha, klik nomor versi di kiri bawah untuk memeriksa pembaruan.
+Simpan pekerjaan sebelum memilih **Update now**. `omnix update --check` hanya memeriksa versi.
 
 | Platform | Berkas | Cara pasang |
 | --- | --- | --- |

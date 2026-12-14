@@ -58,7 +58,9 @@ Search opens tabs, workspaces, actions, and old sessions without leaving the app
 ## Install
 
 Prebuilt packages are built by CI on `v*` tags and published on the
-[Omnix v1.0.0 Beta release page](https://github.com/Zwart04/omnix/releases/tag/v1.0.0-beta). This pre-release is not installed automatically through the stable channel:
+[Omnix v1.0.0 Beta release page](https://github.com/Zwart04/omnix/releases/tag/v1.0.0-beta).
+From v0.9.x Alpha, click the version at bottom left to check for updates.
+Save your work before choosing **Update now**. `omnix update --check` only checks the version.
 
 | Platform | File | Install |
 | --- | --- | --- |

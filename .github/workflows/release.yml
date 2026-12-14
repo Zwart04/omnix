@@ -304,12 +304,10 @@ jobs:
             files+=(release-assets/release-preview.png)
           fi
           title="Omnix $version"
-          publish=(--latest)
+          # Alpha clients only query /releases/latest. Keep Beta in the title and tag.
           if [[ "$version" == *-beta ]]; then
             title="Omnix v${version%-beta} Beta"
-            args+=(--prerelease)
-            publish=(--prerelease --latest=false)
           fi
           gh release create "$tag" "${files[@]}" "${args[@]}" --draft \
             --title "$title" --notes-file release-notes.md
-          gh release edit "$tag" --draft=false "${publish[@]}"
+          gh release edit "$tag" --draft=false --latest
