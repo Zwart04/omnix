@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -25,7 +25,7 @@ struct Release {
 struct Asset {
     name: String,
     browser_download_url: String,
-    #[serde(default)]
+    size: u64,
     digest: Option<String>,
 }
 
@@ -105,9 +105,7 @@ pub fn install(restart: bool) -> Result<Value> {
             "message": format!("Download {} manually from the GitHub release. This build is not notarized.", update.asset.name),
         }));
     }
-    let bytes = download(&update.asset.browser_download_url)?;
-    #[cfg(target_os = "macos")]
-    verify_mac_download(&bytes, update.asset.digest.as_deref())?;
+    let bytes = download(&update.asset)?;
     install_asset(&update.asset.name, &bytes, &update.version, restart)
 }
 
@@ -121,7 +119,12 @@ fn fetch(url: &str) -> Result<String> {
     response.into_string().context("read the GitHub response")
 }
 
-fn download(url: &str) -> Result<Vec<u8>> {
+fn download(asset: &Asset) -> Result<Vec<u8>> {
+    let url = &asset.browser_download_url;
+    safe_name(&asset.name)?;
+    if !(1..=300 * 1024 * 1024).contains(&asset.size) {
+        bail!("invalid release download size: {} bytes", asset.size);
+    }
     if !url.starts_with("https://github.com/")
         && !url.starts_with("https://objects.githubusercontent.com/")
     {
@@ -132,20 +135,27 @@ fn download(url: &str) -> Result<Vec<u8>> {
         .timeout(Duration::from_secs(120))
         .call()
         .with_context(|| format!("GET {url}"))?;
-    let mut bytes = Vec::new();
-    response
-        .into_reader()
-        .take(300 * 1024 * 1024)
-        .read_to_end(&mut bytes)
-        .context("read the release download")?;
-    if bytes.is_empty() {
-        bail!("empty download from {url}");
+    let bytes = read_download(response.into_reader(), asset.size)?;
+    if cfg!(target_os = "macos") || asset.digest.is_some() {
+        verify_download(&bytes, asset.digest.as_deref())?;
     }
     Ok(bytes)
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn verify_mac_download(bytes: &[u8], digest: Option<&str>) -> Result<()> {
+fn read_download(reader: impl Read, size: u64) -> Result<Vec<u8>> {
+    // Read one extra byte: `take(limit)` alone silently accepts a truncated binary.
+    let mut bytes = Vec::with_capacity(size as usize + 1);
+    reader
+        .take(size + 1)
+        .read_to_end(&mut bytes)
+        .context("read the release download")?;
+    if bytes.len() as u64 != size {
+        bail!("release download size mismatch; update not installed");
+    }
+    Ok(bytes)
+}
+
+fn verify_download(bytes: &[u8], digest: Option<&str>) -> Result<()> {
     use sha2::{Digest, Sha256};
     let expected = digest
         .and_then(|s| s.strip_prefix("sha256:"))
@@ -173,31 +183,75 @@ fn pick_asset(assets: &[Asset]) -> Option<&Asset> {
                     .find(|asset| asset.name.ends_with("-macOS-universal-adhoc.dmg"))
             });
     }
-    // Linux updates prefer the raw binary so a user-local install can replace
-    // itself; fall back to the native package opened by the system installer.
-    let arch = Path::new("/etc/arch-release").exists();
-    let debian = Path::new("/etc/debian_version").exists();
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        // A rename needs write and search permission on the parent directory.
+        let writable = std::env::current_exe()
+            .ok()
+            .and_then(|exe| CString::new(exe.parent()?.as_os_str().as_bytes()).ok())
+            .is_some_and(|dir| {
+                // SAFETY: dir is a live NUL-terminated path.
+                unsafe { libc::access(dir.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+            });
+        let package = if Path::new("/etc/arch-release").exists() {
+            Some(".pkg.tar.zst")
+        } else if Path::new("/etc/debian_version").exists() {
+            Some(".deb")
+        } else {
+            None
+        };
+        pick_linux_asset(assets, writable, package)
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn portable(name: &str) -> bool {
+    name.ends_with("-Linux-x64") || name == "omnix-linux-x64"
+}
+
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", test)))]
+fn pick_linux_asset<'a>(
+    assets: &'a [Asset],
+    writable: bool,
+    package: Option<&str>,
+) -> Option<&'a Asset> {
     assets
         .iter()
-        .find(|asset| asset.name.ends_with("-Linux-x64"))
-        .or_else(|| assets.iter().find(|asset| asset.name == "omnix-linux-x64"))
+        .find(|asset| writable && portable(&asset.name))
         .or_else(|| {
-            assets.iter().find(|asset| {
-                if arch {
-                    asset.name.ends_with(".pkg.tar.zst")
-                } else if debian {
-                    asset.name.ends_with(".deb")
-                } else {
-                    false
-                }
-            })
+            let suffix = package?;
+            assets.iter().find(|asset| asset.name.ends_with(suffix))
         })
 }
 
 fn temp_file(name: &str, bytes: &[u8]) -> Result<PathBuf> {
     let name = safe_name(name)?;
-    let dir = std::env::temp_dir().join("omnix-update");
-    fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+    #[cfg(unix)]
+    let dir = {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        // SAFETY: geteuid takes no arguments and has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        let dir = std::env::temp_dir().join(format!("omnix-update-{uid}"));
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&dir)?;
+        let meta = dir.symlink_metadata()?;
+        if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+            bail!("unsafe update directory: {}", dir.display());
+        }
+        dir
+    };
+    #[cfg(not(unix))]
+    let dir = {
+        let dir = std::env::temp_dir().join("omnix-update");
+        fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+        dir
+    };
     // Downloads pile up when an installer is never opened; keep a week.
     if let Ok(entries) = fs::read_dir(&dir) {
         for entry in entries.flatten() {
@@ -213,21 +267,34 @@ fn temp_file(name: &str, bytes: &[u8]) -> Result<PathBuf> {
             }
         }
     }
-    let path = dir.join(name);
-    fs::write(&path, bytes).with_context(|| format!("write {}", path.display()))?;
+    let path = dir.join(format!("{}-{name}", crate::agent::new_session_id()));
+    let mut file =
+        fs::File::create_new(&path).with_context(|| format!("create {}", path.display()))?;
+    if let Err(err) = file.write_all(bytes) {
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return Err(err).with_context(|| format!("write {}", path.display()));
+    }
     Ok(path)
 }
 
 fn safe_name(name: &str) -> Result<&str> {
     let path = Path::new(name);
-    if name.is_empty() || path.file_name().and_then(|part| part.to_str()) != Some(name) {
+    if name.is_empty()
+        || name.contains(['\\', ':', '\0'])
+        || path.file_name().and_then(|part| part.to_str()) != Some(name)
+    {
         bail!("refusing unsafe asset name '{name}'");
     }
     Ok(name)
 }
 
 fn newer(candidate: &str, current: &str) -> bool {
-    parts(candidate) > parts(current)
+    // GitHub's latest endpoint serves stable releases only. A stable build
+    // supersedes a beta even when all three numeric components match.
+    let candidate = candidate.split('+').next().unwrap_or_default();
+    let current = current.split('+').next().unwrap_or_default();
+    !candidate.contains('-') && (parts(candidate), true) > (parts(current), !current.contains('-'))
 }
 
 fn parts(version: &str) -> (u64, u64, u64) {
@@ -293,19 +360,21 @@ fn install_asset(name: &str, bytes: &[u8], version: &str, _restart: bool) -> Res
 
 #[cfg(target_os = "linux")]
 fn install_asset(name: &str, bytes: &[u8], version: &str, restart: bool) -> Result<Value> {
-    if name.ends_with("-Linux-x64") || name == "omnix-linux-x64" {
-        if let Ok(exe) = replace_exe(bytes) {
-            if restart {
-                /* current_exe() after the rename reports "... (deleted)", so
-                relaunch the path captured before the swap. */
-                let _ = crate::syscmd::command(&exe).spawn();
-            }
-            return Ok(json!({
-                "ok": true,
-                "quit": restart,
-                "message": format!("Omnix {version} installed."),
-            }));
+    if portable(name) {
+        let exe = replace_exe(bytes)?;
+        if restart {
+            crate::syscmd::command(&exe).spawn().with_context(|| {
+                format!(
+                    "Omnix {version} installed; could not restart {}",
+                    exe.display()
+                )
+            })?;
         }
+        return Ok(json!({
+            "ok": true,
+            "quit": restart,
+            "message": format!("Omnix {version} installed."),
+        }));
     }
     let path = temp_file(name, bytes)?;
     let opened = crate::syscmd::command("xdg-open")
@@ -340,10 +409,15 @@ fn replace_exe(bytes: &[u8]) -> Result<PathBuf> {
 #[cfg(target_os = "linux")]
 pub(crate) fn replace_at(exe: &Path, bytes: &[u8]) -> Result<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
-    let staged = exe.with_extension("new");
-    fs::write(&staged, bytes).with_context(|| format!("write {}", staged.display()))?;
-    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
-    if let Err(err) = fs::rename(&staged, exe) {
+    let staged = exe.with_file_name(format!(".omnix-{}.new", crate::agent::new_session_id()));
+    let mut file =
+        fs::File::create_new(&staged).with_context(|| format!("create {}", staged.display()))?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.set_permissions(fs::Permissions::from_mode(0o755)))
+        .and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(err) = written.and_then(|()| fs::rename(&staged, exe)) {
         let _ = fs::remove_file(&staged);
         return Err(err).with_context(|| format!("replace {}", exe.display()));
     }
@@ -360,18 +434,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mac_update_rejects_missing_or_changed_download() {
+    fn update_rejects_short_or_oversized_downloads() {
+        assert!(read_download(&b"ab"[..], 3).is_err());
+        assert!(read_download(&b"abcd"[..], 3).is_err());
+        assert_eq!(read_download(&b"abc"[..], 3).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn update_rejects_missing_or_changed_digest() {
         let digest =
             Some("sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-        assert!(verify_mac_download(b"abc", digest).is_ok());
-        assert!(verify_mac_download(b"abd", digest).is_err());
-        assert!(verify_mac_download(b"abc", None).is_err());
+        assert!(verify_download(b"abc", digest).is_ok());
+        assert!(verify_download(b"abd", digest).is_err());
+        assert!(verify_download(b"abc", None).is_err());
     }
 
     #[test]
     fn newer_compares_numerically() {
         assert!(newer("0.6.0", "0.5.9"));
         assert!(newer("v0.10.0", "0.9.9"));
+        assert!(newer("v1.0.0", "1.0.0-beta"));
+        assert!(!newer("v0.9.9", "1.0.0-beta"));
+        assert!(!newer("v1.0.0-beta", "0.9.9"));
+        assert!(!newer("v1.0.0", "1.0.0+local-build"));
         assert!(!newer("0.6.0", "0.6.0"));
         assert!(!newer("0.5.9", "0.6.0"));
     }
@@ -381,42 +466,53 @@ mod tests {
         assert!(safe_name("Omnix-0.8.0-Windows-x64-Setup.exe").is_ok());
         assert!(safe_name("omnix-setup-x64.exe").is_ok());
         assert!(safe_name("../evil").is_err());
+        assert!(safe_name(r"..\evil").is_err());
+        assert!(safe_name("download:setup.exe").is_err());
         assert!(safe_name("").is_err());
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_update_prefers_the_portable_binary() {
+    fn linux_update_uses_native_package_when_directory_is_read_only() {
         let assets = vec![
             Asset {
                 name: "Omnix-0.8.0-Linux-Debian-Ubuntu-x64.deb".into(),
                 browser_download_url: "https://example.invalid/deb".into(),
+                size: 3,
                 digest: None,
             },
             Asset {
                 name: "Omnix-0.8.0-Linux-x64".into(),
                 browser_download_url: "https://example.invalid/bin".into(),
+                size: 3,
                 digest: None,
             },
         ];
         assert_eq!(
-            pick_asset(&assets).map(|asset| asset.name.as_str()),
+            pick_linux_asset(&assets, true, Some(".deb")).map(|asset| asset.name.as_str()),
             Some("Omnix-0.8.0-Linux-x64")
         );
+        assert_eq!(
+            pick_linux_asset(&assets, false, Some(".deb")).map(|asset| asset.name.as_str()),
+            Some("Omnix-0.8.0-Linux-Debian-Ubuntu-x64.deb")
+        );
+        assert!(pick_linux_asset(&assets, false, None).is_none());
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn replace_hands_back_the_path_to_relaunch() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("omnix-update-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::control::TestDir::new("omnix-update");
         let exe = dir.join("omnix");
         fs::write(&exe, b"old").unwrap();
+        let other = dir.join("unrelated");
+        fs::write(&other, b"keep").unwrap();
+        std::os::unix::fs::symlink(&other, exe.with_extension("new")).unwrap();
         let path = replace_at(&exe, b"new").unwrap();
         assert_eq!(path, exe, "the pre-rename path is the one callers spawn");
         assert_eq!(fs::read(&path).unwrap(), b"new");
         assert_ne!(fs::metadata(&path).unwrap().permissions().mode() & 0o111, 0);
-        fs::remove_dir_all(&dir).ok();
+        assert_eq!(fs::read(other).unwrap(), b"keep");
     }
 }

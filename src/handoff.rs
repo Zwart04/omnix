@@ -274,9 +274,13 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes)?;
-    fs::rename(tmp, path)?;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), seq));
+    if let Err(err) = fs::write(&tmp, bytes).and_then(|_| fs::rename(&tmp, path)) {
+        let _ = fs::remove_file(tmp);
+        return Err(err.into());
+    }
     Ok(())
 }
 
@@ -302,35 +306,39 @@ pub fn index_path() -> PathBuf {
     crate::control::home().join(".omnix").join("handoffs.json")
 }
 
+fn update_index(path: &Path, add: bool) -> Result<()> {
+    let index = index_path();
+    let _lock = crate::workspace::lock_store(&index)?;
+    let mut paths: Vec<String> = match fs::read(&index) {
+        Ok(bytes) => serde_json::from_slice(&bytes).context("read handoff index")?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(err) => return Err(err.into()),
+    };
+    let old_len = paths.len();
+    if add {
+        if !paths.iter().any(|p| Path::new(p) == path) {
+            paths.push(path.to_string_lossy().into_owned());
+        }
+    } else {
+        paths.retain(|p| Path::new(p) != path);
+    }
+    if old_len != paths.len() {
+        atomic_write(&index, &serde_json::to_vec_pretty(&paths)?)?;
+    }
+    Ok(())
+}
+
 /// Drops a record path from the global index. The record file is left alone.
+#[cfg(any(feature = "gui", test))]
 pub fn forget(path: &Path) -> Result<()> {
-    let text: Vec<String> = fs::read(index_path())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|p| Path::new(p) != path)
-        .collect();
-    atomic_write(&index_path(), &serde_json::to_vec_pretty(&text)?)
+    update_index(path, false)
 }
 
 pub fn remember(path: &Path) -> Result<()> {
-    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut paths: Vec<PathBuf> = fs::read(index_path())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .map(PathBuf::from)
-        .collect();
-    if !paths.iter().any(|p| p == &path) {
-        paths.push(path);
-    }
-    let text: Vec<String> = paths
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
-    atomic_write(&index_path(), &serde_json::to_vec_pretty(&text)?)
+    update_index(
+        &fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+        true,
+    )
 }
 
 pub fn list_from(paths: &[PathBuf]) -> Vec<Handoff> {
@@ -349,6 +357,7 @@ pub fn list_from(paths: &[PathBuf]) -> Vec<Handoff> {
 
 /// Index entries whose record file no longer exists, typically because the repo
 /// was deleted outside Omnix. `list_all` skips them, so `gc` needs this list.
+#[cfg(any(feature = "gui", test))]
 pub fn missing_index_entries() -> Vec<PathBuf> {
     fs::read(index_path())
         .ok()
@@ -465,6 +474,7 @@ pub fn main_repo(path: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(first))
 }
 
+#[cfg(any(feature = "gui", test))]
 #[derive(Debug, Clone)]
 pub struct PaneWorktree {
     pub name: String,
@@ -475,6 +485,7 @@ pub struct PaneWorktree {
 /// Create a fresh worktree for a live pane that shares a folder with another
 /// agent. The pane's agent session is resumed by the GUI in the new folder; no
 /// handoff brief is written because the worker's context already exists.
+#[cfg(any(feature = "gui", test))]
 pub fn worktree_for_pane(repo: &Path, pane_key: &str, label: &str) -> Result<PaneWorktree> {
     let repo = main_repo(repo)?;
     let base = git(&repo, &["rev-parse", "--short", "HEAD"])?;
@@ -1024,13 +1035,20 @@ pub fn record_spawned(record: &mut Handoff, reply: &serde_json::Value) -> Result
             .and_then(serde_json::Value::as_str)
             .unwrap_or("queued");
         record.pane_key = Some(pane.clone());
-        mark_queued(record, reason)?;
+        if reply.get("queueSaved").and_then(serde_json::Value::as_bool) == Some(true) {
+            // The GUI owns the queue now; a late CLI write could undo a close or start.
+            record.outcome = "queued".into();
+            record.queued_reason = Some(reason.to_string());
+        } else {
+            mark_queued(record, reason)?;
+        }
     } else {
         mark_unconfirmed(record, &pane)?;
     }
     Ok(pane)
 }
 
+#[cfg(any(feature = "gui", test))]
 pub fn mark_delivered(record: &mut Handoff, pane_key: &str) -> Result<()> {
     let already_delivered =
         record.outcome == "handed-to-terminal" && record.pane_key.as_deref() == Some(pane_key);
@@ -1058,6 +1076,32 @@ pub fn mark_queued(record: &mut Handoff, reason: &str) -> Result<()> {
     crate::control::event(
         "handoff-queued",
         serde_json::json!({ "name": record.name, "reason": reason }),
+    );
+    Ok(())
+}
+
+/// A pane snapshot predates the CLI's queue receipt. Only cancel the same live queue.
+#[cfg(any(feature = "gui", test))]
+pub fn mark_cancelled(snapshot: &Handoff) -> Result<()> {
+    let path = record_path(snapshot);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.into()),
+    };
+    let mut record: Handoff = serde_json::from_slice(&bytes)?;
+    if record.closed || record.id != snapshot.id || record.outcome != "queued" {
+        return Ok(());
+    }
+    record.outcome = "failed".into();
+    record.runtime_state = Some("failed".into());
+    record.receipt.detail = "cancelled before the queued agent started".into();
+    record.queued_reason = None;
+    record.updated_at = now();
+    write_record(&record)?;
+    crate::control::event(
+        "handoff-cancelled",
+        serde_json::json!({ "name": record.name, "pane": record.pane_key }),
     );
     Ok(())
 }
@@ -1414,6 +1458,7 @@ pub fn headless_pane_row(record: &Handoff) -> serde_json::Value {
 
 /// Raw records plus the machine state the UI paints. Keeping one source avoids
 /// the sidebar and `agent status` disagreeing about a running handoff.
+#[cfg(feature = "gui")]
 pub fn ui_list() -> Vec<serde_json::Value> {
     list_all()
         .into_iter()
@@ -1432,6 +1477,7 @@ pub fn ui_list() -> Vec<serde_json::Value> {
 
 /// Non-closed headless runs for the sidebar. Cheap enough to poll with the
 /// memory widget; no process or history query is involved.
+#[cfg(feature = "gui")]
 pub fn headless_rows() -> Vec<serde_json::Value> {
     list_all()
         .into_iter()
@@ -1499,6 +1545,7 @@ fn busy_workers() -> usize {
 /// The agent of a pane-delivered handoff exited: write it to the record so
 /// `--after` queues, `handoff list`, and gc see the end even when the agent
 /// never ran `omnix handoff report`.
+#[cfg(feature = "gui")]
 pub fn mark_exited(name: &str, code: i64) {
     let Some(mut record) = find_any(name) else {
         return;
@@ -1561,6 +1608,7 @@ pub fn queue_wait_reason(record: &Handoff) -> Option<String> {
 
 /// Human copy for the waiting pane. Recomputed on every poll so the RAM number
 /// is the current one, not the value at launch.
+#[cfg(any(feature = "gui", test))]
 pub fn queue_display(record: &Handoff) -> String {
     let mut parts = Vec::new();
     if let Some(after_name) = &record.after {
@@ -1710,18 +1758,16 @@ pub fn close_found(record: Handoff, force: bool) -> Result<Handoff> {
     close_record_with(record, force)
 }
 
+#[cfg(feature = "gui")]
 pub fn close(name: &str) -> Result<Handoff> {
-    close_forced(name, false)
-}
-
-pub fn close_forced(name: &str, force: bool) -> Result<Handoff> {
     let name = slug(name)?;
     let record = find_any(&name).with_context(|| format!("no open handoff '{name}'"))?;
-    close_record_with(record, force)
+    close_record_with(record, false)
 }
 
 /// Names of open records whose repo directory is gone. Their worktree cannot
 /// be reached anymore, so the index entry only blocks `gc` and `handoff list`.
+#[cfg(any(feature = "gui", test))]
 pub fn prune_orphans(records: &[Handoff]) -> Vec<String> {
     records
         .iter()
@@ -1924,6 +1970,13 @@ fn close_record_with(mut record: Handoff, force: bool) -> Result<Handoff> {
     record.closed = true;
     record.closed_at = Some(now());
     record.updated_at = now();
+    // A closed record waits for nothing, so it must not keep claiming a queue.
+    record.queued_reason = None;
+    if record.outcome == "queued" {
+        record.outcome = "failed".into();
+        record.runtime_state = Some("failed".into());
+        record.receipt.detail = "cancelled while queued: the handoff was closed".into();
+    }
     write_record(&record)?;
     crate::control::event(
         "handoff-closed",
@@ -2039,8 +2092,9 @@ mod tests {
                 member("codex", "gpt-5.5", "reviewer"),
             ],
         };
-        crate::team::save_at(repo.as_ref(), team).unwrap();
-        let out = crate::team::start(repo.as_ref(), repo.as_ref(), "fix the login").unwrap();
+        let team = crate::team::save_at(repo.as_ref(), team).unwrap();
+        let out =
+            crate::team::start(repo.as_ref(), repo.path.clone(), &team, "fix the login").unwrap();
         let members = out["members"].as_array().unwrap();
         assert_eq!(members.len(), 3);
         let orch = members
@@ -2049,6 +2103,8 @@ mod tests {
             .expect("one orchestrator");
         let orch_name = orch["name"].as_str().unwrap();
         let orch_prompt = orch["prompt"].as_str().unwrap();
+        assert!(orch_prompt.contains("Reviewer: Review the diff"));
+        assert!(orch_prompt.contains(&format!("omnix handoff report {orch_name} --status done")));
         assert!(
             orch_prompt.contains("omnix agent read <worker>"),
             "it can see a worker"
@@ -2084,7 +2140,7 @@ mod tests {
             .map(|m| m["model"].as_str().unwrap())
             .collect();
         assert!(models.contains(&"gpt-5.5"), "a member keeps its model");
-        assert!(crate::team::start(repo.as_ref(), repo.as_ref(), "  ").is_err());
+        assert!(crate::team::start(repo.as_ref(), repo.path.clone(), &team, "  ").is_err());
     }
 
     #[test]
@@ -2261,6 +2317,7 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn close_stops_the_recorded_worker() {
         let dir = temp_repo("close-worker");
@@ -2282,6 +2339,8 @@ mod tests {
         if !exited {
             let _ = child.kill();
         }
+        child.wait().unwrap();
+        assert_eq!(record.worker_exe.as_deref(), Some("sleep 60"));
         assert!(exited, "queued worker must be stopped by close");
         fs::remove_dir_all(&dir).ok();
     }
@@ -2388,6 +2447,8 @@ mod tests {
         assert_eq!(record.branch, "kerja/bawaan");
 
         let moved = worktree_for_pane(&dir, "tab:1", "Codex Akun").unwrap();
+        assert_eq!(moved.worktree.file_name().unwrap(), moved.name.as_str());
+        assert!(moved.worktree.join(".git").is_file());
         assert!(
             moved.branch.starts_with("kerja/"),
             "pane worktree must follow the default prefix: {}",
@@ -2976,6 +3037,107 @@ mod tests {
             None => unsafe { std::env::remove_var("OMNIX_HOME") },
         }
         fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn invalid_index_is_not_silently_replaced() {
+        let repo = temp_repo("invalid-index");
+        fs::create_dir_all(index_path().parent().unwrap()).unwrap();
+        fs::write(index_path(), b"[broken").unwrap();
+        assert!(remember(&repo).is_err());
+        assert!(forget(&repo).is_err());
+        assert_eq!(fs::read(index_path()).unwrap(), b"[broken");
+    }
+    #[test]
+    fn concurrent_handoffs_both_land_in_the_index() {
+        let _env = crate::control::test_env_lock();
+        let home =
+            std::env::temp_dir().join(format!("omnix-index-race-{}-{}", std::process::id(), now()));
+        fs::create_dir_all(home.join(".omnix")).unwrap();
+        let first = home.join("first.json");
+        let second = home.join("second.json");
+        fs::write(&first, "{}").unwrap();
+        fs::write(&second, "{}").unwrap();
+        let prev = std::env::var_os("OMNIX_HOME");
+        unsafe { std::env::set_var("OMNIX_HOME", &home) };
+        // Two agents finishing a handoff at the same instant.
+        std::thread::scope(|scope| {
+            for path in [first.clone(), second.clone()] {
+                scope.spawn(move || {
+                    for _ in 0..25 {
+                        remember(&path).unwrap();
+                    }
+                });
+            }
+        });
+        let mut listed: Vec<String> =
+            serde_json::from_slice(&fs::read(index_path()).unwrap()).unwrap();
+        listed.sort();
+        assert_eq!(
+            listed,
+            vec![
+                fs::canonicalize(&first)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                fs::canonicalize(&second)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            ],
+            "both concurrent handoffs stay in the shared index"
+        );
+        match prev {
+            Some(v) => unsafe { std::env::set_var("OMNIX_HOME", v) },
+            None => unsafe { std::env::remove_var("OMNIX_HOME") },
+        }
+        fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn cancelling_a_queued_run_clears_the_queue_claim() {
+        let dir = temp_repo("cancel-queued");
+        let (mut record, path) = create_with(
+            &dir,
+            CreateOptions {
+                name: "batal".into(),
+                agent: "codex".into(),
+                prompt: "x".into(),
+                repo: Some(dir.as_ref().to_path_buf()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        remember(&path).unwrap();
+        mark_queued(&mut record, "at:2001-01-01T00:00:00Z").unwrap();
+        let snapshot = record.clone();
+        record.pane_key = Some("ho:batal".into());
+        save(&record).unwrap();
+        mark_cancelled(&snapshot).unwrap();
+        let reread: Handoff = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(reread.outcome, "failed");
+        assert_eq!(reread.pane_key, record.pane_key);
+        record.closed = true;
+        save(&record).unwrap();
+        mark_cancelled(&snapshot).unwrap();
+        assert!(
+            serde_json::from_slice::<Handoff>(&fs::read(&path).unwrap())
+                .unwrap()
+                .closed
+        );
+        fs::remove_file(&path).unwrap();
+        mark_cancelled(&snapshot).unwrap();
+        assert!(!path.exists());
+        assert_eq!(reread.runtime_state.as_deref(), Some("failed"));
+        assert!(
+            reread.queued_reason.is_none(),
+            "a cancelled run is not queued"
+        );
+        assert!(
+            reread.receipt.detail.contains("cancelled"),
+            "receipt explains the cancel: {}",
+            reread.receipt.detail
+        );
     }
 
     #[test]

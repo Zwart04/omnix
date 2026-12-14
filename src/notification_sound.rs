@@ -68,13 +68,10 @@ fn play_wave(wav: &[u8]) -> Result<()> {
 
 #[cfg(not(windows))]
 fn play_wave(wav: &[u8]) -> Result<()> {
-    use std::fs::OpenOptions;
     use std::io::{ErrorKind, Write};
     use std::process::Stdio;
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     struct Clip(std::path::PathBuf);
     impl Drop for Clip {
         fn drop(&mut self) {
@@ -82,14 +79,10 @@ fn play_wave(wav: &[u8]) -> Result<()> {
         }
     }
     let path = std::env::temp_dir().join(format!(
-        "omnix-sound-{}-{}.wav",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
+        "omnix-sound-{}.wav",
+        crate::agent::new_session_id()
     ));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)?;
+    let mut file = std::fs::File::create_new(&path)?;
     let clip = Clip(path);
     file.write_all(wav)?;
     drop(file);
@@ -111,7 +104,10 @@ fn play_wave(wav: &[u8]) -> Result<()> {
         let mut child = match child {
             Ok(child) => child,
             Err(err) if err.kind() == ErrorKind::NotFound => continue,
-            Err(err) => return Err(err.into()),
+            Err(err) => {
+                failure = Some(format!("{program}: {err}"));
+                continue;
+            }
         };
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
@@ -130,10 +126,11 @@ fn play_wave(wav: &[u8]) -> Result<()> {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    bail!(
-        "{}",
-        failure
-            .as_deref()
-            .unwrap_or("No system audio player found (pw-play, paplay, or aplay)")
-    )
+    if let Some(failure) = failure {
+        bail!(failure);
+    }
+    if cfg!(target_os = "macos") {
+        bail!("No system audio player found (/usr/bin/afplay)");
+    }
+    bail!("No system audio player found (pw-play, paplay, or aplay)")
 }

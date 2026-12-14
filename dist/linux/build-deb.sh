@@ -60,7 +60,11 @@ fi
 [ -n "$VERSION" ] || die "could not determine version; pass --version"
 
 ARCH=$(dpkg --print-architecture)
-[ -n "$ARCH" ] || die "dpkg --print-architecture returned nothing"
+[ "$ARCH" = amd64 ] || die "the x64 package requires dpkg architecture amd64 (got $ARCH)"
+case $(LC_ALL=C file -Lb -- "$BINARY") in
+    'ELF 64-bit LSB '*'executable, x86-64,'*) ;;
+    *) die "expected an x86-64 Linux binary: $BINARY" ;;
+esac
 
 ICON=$SCRIPT_DIR/omnix.svg
 [ -f "$ICON" ] || die "icon not found: $ICON"
@@ -93,7 +97,7 @@ EOF
 SIZE=$(du -sk "$STAGE/usr" | cut -f1)
 cat >"$STAGE/DEBIAN/control" <<EOF
 Package: $APP
-Version: $VERSION
+Version: $(printf '%s' "$VERSION" | sed 's/-beta$/~beta/')
 Section: devel
 Priority: optional
 Architecture: $ARCH

@@ -37,6 +37,7 @@ mod projects;
 mod pty;
 #[cfg(feature = "gui")]
 mod selftest;
+#[cfg(any(feature = "gui", test, target_os = "macos"))]
 mod setup;
 #[cfg(all(feature = "gui", target_os = "linux"))]
 mod shot;
@@ -78,6 +79,7 @@ const HELP: &str = r#"omnix - a light workbench for worktrees, agents, and brows
   omnix agent wait <name|pane> [--until turn-done,needs-approval,exited,quota] [--timeout SEC] [--json]
   omnix agent send <name|pane> --text TEXT|--file FILE [--force]
   omnix agent read <name|pane> [--lines N] [--json]   what that agent's screen shows
+  omnix agent show <relative-path>   preview a file in this agent's Files sidebar
   omnix sleep [--workspace PATH]
   omnix resume [--workspace PATH] [--run]
   omnix status
@@ -115,6 +117,7 @@ const HELP: &str = r#"omnix - a light workbench for worktrees, agents, and brows
   omnix events [--limit N] [--kind K] [--follow] [--json]  recent or live worker events
   omnix gc [--dry-run]           clean merged worktrees, old briefs, idle browser
 
+  omnix browser open <url>       open in the running desktop app's native browser
   omnix browser fetch <url> [--engine native|lightpanda] [--dump markdown|html|semantic_tree_text]
   omnix browser serve [--port 9222]
   omnix browser stop [--session ID] [--all]
@@ -788,6 +791,28 @@ fn cmd_agent(args: &[String]) -> Result<()> {
                 );
             }
         }
+        Some("show") => {
+            let [_, path] = args else {
+                bail!("usage: omnix agent show <relative-path>");
+            };
+            let key = env::var("OMNIX_PANE_KEY")
+                .context("run this command inside an Omnix agent pane")?;
+            if Path::new(path).is_absolute() {
+                bail!("agent show expects a relative file path");
+            }
+            let target = Path::new(path)
+                .canonicalize()
+                .context("locate preview file")?;
+            if !target.is_file() {
+                bail!("preview requires a regular file");
+            }
+            let target = target.to_str().context("file path must be valid UTF-8")?;
+            control::request(
+                &control::runtime_dir(),
+                json!({ "cmd": "showFile", "paneKey": key, "path": target }),
+            )?;
+            println!("Sent to Omnix Files");
+        }
         Some("read") => {
             let pos = positional(&args[1..], &["--lines", "--name"]);
             let target = value(args, "--name")
@@ -849,7 +874,7 @@ fn cmd_agent(args: &[String]) -> Result<()> {
                 let key = format!(
                     "adopt:{}:{}",
                     crate::agent::base_agent(&agent),
-                    control::epoch()
+                    crate::agent::new_session_id()
                 );
                 let reply = control::request(
                     &control::runtime_dir(),
@@ -876,7 +901,7 @@ fn cmd_agent(args: &[String]) -> Result<()> {
                 bail!("Omnix app is not running; pass --session <id> to resume a finished run");
             }
         }
-        _ => bail!("usage: omnix agent track|status|wait|send|read|adopt"),
+        _ => bail!("usage: omnix agent track|status|wait|send|read|show|adopt"),
     }
     Ok(())
 }
@@ -2287,6 +2312,17 @@ fn cmd_dev(args: &[String]) -> Result<()> {
 
 fn cmd_browser(args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
+        Some("open") => {
+            let [_, url] = args else {
+                bail!("usage: omnix browser open <url>");
+            };
+            browser::check_url(url)?;
+            control::request(
+                &control::runtime_dir(),
+                json!({"cmd": "openUrl", "url": url}),
+            )?;
+            println!("Sent to Omnix Browser");
+        }
         Some("fetch") => {
             let pos = positional(&args[1..], &["--engine", "--dump"]);
             let url = pos.first().context("usage: omnix browser fetch <url>")?;
@@ -2421,7 +2457,9 @@ fn cmd_browser(args: &[String]) -> Result<()> {
             browser::mcp(&forwarded)?;
         }
         Some("doctor") => browser::doctor()?,
-        _ => bail!("usage: omnix browser fetch|serve|stop|sessions|mcp|doctor"),
+        _ => bail!(
+            "usage: omnix browser open|fetch|serve|stop|sessions|mcp|screenshot|session|doctor"
+        ),
     }
     Ok(())
 }
@@ -2604,25 +2642,28 @@ fn wait_state_hit(state: &str, exit_code: Option<i64>, until: &[String]) -> bool
 }
 
 fn wait_for_queue_conditions(record: &mut handoff::Handoff, record_path: &Path) -> Result<()> {
-    if record.after.is_none() && record.start_at.is_none() && record.min_free_mb.is_none() {
+    if record.after.is_none()
+        && record.start_at.is_none()
+        && record.min_free_mb.is_none()
+        && record.max_parallel.is_none()
+    {
         return Ok(());
     }
     loop {
-        // `handoff close` writes closed:true; stop instead of starting an agent
-        // in a worktree that no longer exists.
-        if let Ok(bytes) = std::fs::read(record_path) {
-            if let Ok(fresh) = serde_json::from_slice::<handoff::Handoff>(&bytes) {
-                *record = fresh;
-                if record.closed {
-                    bail!("handoff closed while queued");
-                }
-            }
+        // Never start or rewrite a missing, unreadable or closed handoff from a stale snapshot.
+        let bytes = std::fs::read(record_path)
+            .with_context(|| format!("read queued handoff {}", record_path.display()))?;
+        let fresh: handoff::Handoff = serde_json::from_slice(&bytes)?;
+        if fresh.closed || fresh.id != record.id {
+            bail!("handoff closed or replaced while queued");
         }
+        *record = fresh;
         let reason = match handoff::queue_wait_reason(record) {
             Some(reason) => reason,
             None => {
-                record.queued_reason = None;
-                handoff::save(record)?;
+                if record.queued_reason.take().is_some() {
+                    handoff::mark_running(record, std::process::id())?;
+                }
                 return Ok(());
             }
         };

@@ -6,6 +6,7 @@
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+#[cfg(any(feature = "gui", test))]
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -68,9 +69,6 @@ pub fn find_root(start: &Path) -> Option<PathBuf> {
         path = canonical;
     }
     loop {
-        if path.join(".omnix").join("team.json").is_file() {
-            return Some(path);
-        }
         let git = path.join(".git");
         if git.is_file() {
             // A linked worktree (`.git` is a file): the team lives with the
@@ -80,7 +78,7 @@ pub fn find_root(start: &Path) -> Option<PathBuf> {
             }
             return Some(path);
         }
-        if git.exists() {
+        if git.exists() || path_at(&path).is_file() {
             return Some(path);
         }
         if !path.pop() {
@@ -106,6 +104,7 @@ pub fn load_at(project: &Path) -> Result<Team> {
     normalize(team)
 }
 
+#[cfg(any(feature = "gui", test))]
 pub fn save_at(project: &Path, team: Team) -> Result<Team> {
     let team = normalize(team)?;
     let dir = project.join(".omnix");
@@ -144,8 +143,11 @@ pub fn normalize(mut team: Team) -> Result<Team> {
         member.agent = member.agent.trim().to_string();
         member.model = member.model.trim().to_string();
         member.role = member.role.trim().to_string();
-        if member.role.len() > 120 {
+        if member.role.chars().count() > 120 {
             bail!("team role must be at most 120 characters");
+        }
+        if member.role.chars().any(char::is_control) {
+            bail!("team role must be a single line without control characters");
         }
         if member.agent.is_empty() {
             bail!("every team member needs an agent");
@@ -194,6 +196,7 @@ pub fn normalize(mut team: Team) -> Result<Team> {
 /// members in order, so an exhausted worker hands its worktree to a teammate.
 /// `orchestrator` returns `None`: the pane watcher already notifies the
 /// orchestrator and saves a WIP commit on its own.
+#[cfg(any(feature = "gui", test))]
 pub fn quota_spec(team: &Team, current: &Member) -> Option<String> {
     match team.on_quota.as_str() {
         "wait" => Some("wait".into()),
@@ -224,6 +227,7 @@ pub fn quota_spec(team: &Team, current: &Member) -> Option<String> {
 }
 
 /// Human label for a preset role. Unknown roles are treated as custom text.
+#[cfg(any(feature = "gui", test))]
 pub fn role_label(role: &str) -> &'static str {
     match role.trim().to_ascii_lowercase().as_str() {
         "planner" => "Planner",
@@ -240,6 +244,7 @@ pub fn role_label(role: &str) -> &'static str {
 
 /// Prompt text for a preset role. The GUI shows the same strings, so the
 /// template the user picks is the one the agent receives.
+#[cfg(any(feature = "gui", test))]
 pub fn role_brief(role: &str) -> Option<&'static str> {
     match role.trim().to_ascii_lowercase().as_str() {
         "planner" => Some(
@@ -268,6 +273,7 @@ pub fn role_brief(role: &str) -> Option<&'static str> {
 
 /// One line for the prompt. Presets expand to their template; custom text is
 /// kept verbatim so a team saved by an older build still works.
+#[cfg(any(feature = "gui", test))]
 pub fn role_note(role: &str, fallback: &str) -> String {
     let text = role.trim();
     let key = if text.is_empty() { fallback } else { text };
@@ -285,13 +291,15 @@ pub fn resolve<'a>(team: &'a Team, agent: &str, model: &str) -> Result<Option<&'
     }
     let agent = agent.trim();
     let model = model.trim();
-    for member in &team.members {
-        if member.agent != agent {
-            continue;
+    let mut candidates = team.members.iter().filter(|m| m.agent == agent);
+    if let Some(member) = candidates.clone().find(|m| m.model == model) {
+        return Ok(Some(member));
+    }
+    if let Some(member) = candidates.next().filter(|_| model.is_empty()) {
+        if candidates.next().is_some() {
+            bail!("{agent} has several team models; specify --model");
         }
-        if model.is_empty() || member.model == model {
-            return Ok(Some(member));
-        }
+        return Ok(Some(member));
     }
     let label = if model.is_empty() {
         agent.to_string()
@@ -301,12 +309,25 @@ pub fn resolve<'a>(team: &'a Team, agent: &str, model: &str) -> Result<Option<&'
     bail!("{label} is not in this project's team allowlist");
 }
 
+#[cfg(any(feature = "gui", test))]
+fn launch_stamp() -> u64 {
+    static LAST: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let mut last = LAST.lock().unwrap();
+    *last = now.max(*last + 1);
+    *last
+}
+
 /// Create one handoff per member of an `auto` team: the workers first, each
 /// told to wait for the orchestrator, then the orchestrator with the commands
 /// it drives them with. The caller opens a pane per returned member.
-pub fn start(app_root: &Path, project: &Path, task: &str) -> Result<Value> {
-    {
-        let root = find_root(project).unwrap_or_else(|| project.to_path_buf());
+#[cfg(any(feature = "gui", test))]
+pub fn start(app_root: &Path, root: PathBuf, team: &Team, task: &str) -> Result<Value> {
+    let mut created = Vec::with_capacity(team.members.len());
+    let mut result = (|| {
         let task = task.trim();
         if task.is_empty() {
             bail!("describe the team task first");
@@ -314,17 +335,19 @@ pub fn start(app_root: &Path, project: &Path, task: &str) -> Result<Value> {
         if task.chars().count() > 4000 {
             bail!("team task is too long (4000 characters max)");
         }
-        let team = load_at(&root)?;
+        if task
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        {
+            bail!("team task contains terminal control characters");
+        }
         if team.mode != "auto" {
             bail!("start is only enabled for auto teams");
         }
         if team.members.len() < 2 {
             bail!("an auto team needs an orchestrator and at least one worker");
         }
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
+        let stamp = launch_stamp();
         let mut names = Vec::new();
         for (idx, member) in team.members.iter().enumerate() {
             let base: String = member
@@ -338,10 +361,10 @@ pub fn start(app_root: &Path, project: &Path, task: &str) -> Result<Value> {
                     }
                 })
                 .collect();
-            let name = format!("team-{stamp}-{}-{base}", idx + 1);
-            if name.len() > 48 {
-                bail!("generated team name is too long");
-            }
+            // The index disambiguates even profiles with the same long prefix.
+            let mut name = format!("team-{stamp}-{}-{base}", idx + 1);
+            name.truncate(48);
+            name.truncate(name.trim_end_matches('-').len());
             names.push(name);
         }
         let orch_index = team
@@ -364,7 +387,7 @@ pub fn start(app_root: &Path, project: &Path, task: &str) -> Result<Value> {
             };
             let role = role_note(&member.role, "implementer");
             let prompt = format!(
-                "# Team worker: {name}\n\nProject: {}\nTask: {task}\nRole: {role}\n\nYou report to the orchestrator `{orch_name}`. Wait for a message from the orchestrator before editing. Reply `READY` and stop; do not start on your own. When the assignment arrives, work only in this worktree, run the tests, commit, and finish with:\n\n  omnix handoff report {name} --status done|blocked|failed --text \"<what changed, tests run, open issues>\"\n\nTo see what a teammate did, run `omnix agent read <teammate>`.\n",
+                "# Team worker: {name}\n\nProject: {}\nTask: {task}\nRole: {role}\n\nYou report to the orchestrator `{orch_name}`. Reply `READY` and wait for your assignment before starting. Work only in this worktree, test and commit any changes, then report:\n\n  omnix handoff report {name} --status done --text \"<what changed, tests run, open issues>\"\n\nUse --status blocked or --status failed instead when appropriate. To see a teammate's work, run `omnix agent read <teammate>`.\n",
                 root.display()
             );
             let (record, record_path) = crate::handoff::create_with(
@@ -377,15 +400,17 @@ pub fn start(app_root: &Path, project: &Path, task: &str) -> Result<Value> {
                     parent: Some(orch_name.clone()),
                     model: model.clone(),
                     mode: Some("edit".into()),
-                    on_quota: quota_spec(&team, member),
+                    on_quota: quota_spec(team, member),
                     ..Default::default()
                 },
             )?;
             // Indexed like a CLI handoff, so `omnix handoff report/close`
             // and the orchestrator find it from any folder.
+            created.push(record);
             crate::handoff::remember(&record_path)?;
+            let record = created.last().unwrap();
             worker_lines.push_str(&format!(
-                "- `{}` — {} — {} — worktree `{}`\n",
+                "- `{}` — {} — {} — {role} — worktree `{}`\n",
                 record.name,
                 member.agent,
                 model.as_deref().unwrap_or("agent default"),
@@ -419,10 +444,10 @@ pub fn start(app_root: &Path, project: &Path, task: &str) -> Result<Value> {
             )
         };
         let orchestrator_prompt = format!(
-            "# Team orchestrator: {orch_name}\n\nProject: {}\nTask: {task}\nRole: {orch_role}\nQuota policy: {}\n\nWorkers:\n{worker_lines}\nStart by checking `omnix agent status`; wait a few seconds until every worker is listed. Split the task into one assignment per worker, then drive them with:\n\n  omnix agent send <worker> --text \"...\"      give an assignment or a follow-up\n  omnix agent wait <worker> --until turn-done,needs-approval,exited,quota\n  omnix agent read <worker> --lines 120      see what the worker's screen shows now\n  omnix handoff list --open --json           reports and worktrees of every worker\n\nRead a worker's result before you trust it, and pass one worker's result to another with `agent send` when they depend on each other. If you need one more helper, summon a team member with:\n\n  omnix handoff <new-name> --repo {} --agent <agent> --parent {orch_name} --prompt \"...\" --run\n\nOnly agents in this team are accepted. If `agent wait` exits with code 75 (quota exhausted), Omnix saves a WIP commit and sends you a notice automatically; check `omnix events --kind agent-quota-exhausted` and reassign remaining work.\n\nUse the worktree path shown above when you refer to a worker's checkout. Keep the main checkout untouched. When all workers report back, summarize the result and the tests that passed.\n",
+            "# Team orchestrator: {orch_name}\n\nProject: {}\nTask: {task}\nRole: {orch_role}\nQuota policy: {}\n\nWorkers:\n{worker_lines}\nCheck `omnix agent status`. Before sending an assignment, use `omnix agent read <worker>` to verify that worker has replied READY. A listed pane may still be starting. Split the task according to each worker's role.\n\n  omnix agent send <worker> --text \"...\"      give an assignment or a follow-up\n  omnix agent wait <worker> --until turn-done,needs-approval,exited,quota\n  omnix agent read <worker> --lines 120      see what the worker's screen shows now\n  omnix handoff list --open --json           reports and worktrees of every worker\n\nRead results before you trust them. If you need another helper, use a listed agent and its --model when specified:\n\n  omnix handoff <new-name> --repo {} --agent <agent> --parent {orch_name} --prompt \"...\" --run\n\nIf `agent wait` exits with code 75, check `omnix events --kind agent-quota-exhausted` and follow the quota policy. Keep the main checkout untouched. Summarize results and tests, then run `omnix handoff report {orch_name} --status done --text \"<summary>\"`. Use --status blocked or --status failed instead when appropriate.\n",
             root.display(),
             team.on_quota,
-            root.display()
+            crate::agent::shell_quote(&root.to_string_lossy())
         );
         let orch_model = if orch_member.model.is_empty() {
             None
@@ -438,12 +463,14 @@ pub fn start(app_root: &Path, project: &Path, task: &str) -> Result<Value> {
                 repo: Some(root.clone()),
                 model: orch_model.clone(),
                 mode: Some("edit".into()),
-                on_quota: quota_spec(&team, orch_member),
+                on_quota: quota_spec(team, orch_member),
                 orchestrator: true,
                 ..Default::default()
             },
         )?;
+        created.push(record);
         crate::handoff::remember(&record_path)?;
+        let record = created.last().unwrap();
         let mut out = workers;
         out.push(json!({
             "name": record.name,
@@ -457,7 +484,15 @@ pub fn start(app_root: &Path, project: &Path, task: &str) -> Result<Value> {
             "parent": record.parent,
         }));
         Ok(json!({ "project": root.to_string_lossy(), "members": out }))
+    })();
+    if result.is_err() {
+        for record in created {
+            if let Err(err) = crate::handoff::close_found(record, false) {
+                result = result.context(format!("could not undo partial team: {err:#}"));
+            }
+        }
     }
+    result
 }
 
 #[cfg(test)]
@@ -504,6 +539,8 @@ mod tests {
         git(&["commit", "-qm", "init"]);
         let wt = dir.join(".omnix/worktrees/w1");
         git(&["worktree", "add", "-q", "-b", "w1", wt.to_str().unwrap()]);
+        std::fs::create_dir_all(wt.join(".omnix")).unwrap();
+        std::fs::write(path_at(&wt), "{}").unwrap();
         let found = find_root(&wt).unwrap();
         assert_eq!(found, dir.canonicalize().unwrap());
         std::fs::remove_dir_all(&dir).ok();
@@ -554,6 +591,17 @@ mod tests {
         assert!(resolve(&team, "opencode", "").unwrap().is_some());
         assert!(resolve(&team, "codex", "").is_err());
         assert!(resolve(&team, "opencode", "other/model").is_err());
+    }
+
+    #[test]
+    fn team_models_never_depend_on_member_order() {
+        let mut team = Team {
+            members: vec![member("codex", "gpt-5"), member("codex", "")],
+            ..Default::default()
+        };
+        assert_eq!(resolve(&team, "codex", "").unwrap().unwrap().model, "");
+        team.members[1].model = "gpt-5-codex".into();
+        assert!(resolve(&team, "codex", "").is_err());
     }
 
     #[test]

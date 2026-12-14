@@ -1,9 +1,11 @@
 use crate::{browser, history, procs, projects, pty, sources, update, usage, workspace};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
@@ -42,12 +44,15 @@ pub enum UserEvent {
 
 enum Msg {
     Ui(String),
+    BrowserChanged,
     Control(Value, Sender<Value>),
     PromptDue(String),
-    PromptEnter(String),
+    PromptEnter {
+        key: String,
+        token: String,
+    },
     Tick,
-    HandoffReady(String),
-    HandoffCancelled(String),
+    QueueChanged(String, Arc<crate::handoff::Handoff>),
     Probe(String),
     StartTest,
     Finish(bool),
@@ -56,15 +61,23 @@ enum Msg {
     PtyData {
         key: String,
         data: Vec<u8>,
+        reader_id: u64,
     },
     PtyExit {
         key: String,
+        reader_id: u64,
+    },
+    PtyReaped {
+        key: String,
+        reader_id: u64,
+        code: i64,
     },
     /// The user clicked a desktop notification for this pane.
     FocusPane(String),
     /// A session id found on disk for a pane that started without one.
     SessionFound {
         key: String,
+        reader_id: u64,
         id: Option<String>,
     },
 }
@@ -235,6 +248,9 @@ fn pane_conflicts(app: &App) -> Value {
 struct App {
     content: Option<WebView>,
     browser_ctx: Option<wry::WebContext>,
+    #[cfg(target_os = "linux")]
+    browser_slot: gtk::Box,
+    browser_state: Option<(String, bool, bool)>,
     ui: WebView,
     window: Window,
     root: PathBuf,
@@ -244,6 +260,8 @@ struct App {
     content_rect: (f64, f64, f64, f64),
     content_visible: bool,
     ptys: HashMap<String, pty::Pty>,
+    stopping_ptys: Vec<std::thread::JoinHandle<()>>,
+    pty_readers: HashMap<String, u64>,
     pane_procs: HashMap<String, PaneProc>,
     panes: BTreeMap<String, PaneMeta>,
     pane_tails: HashMap<String, String>,
@@ -253,7 +271,7 @@ struct App {
     prompt_trust_answered: HashSet<String>,
     prompt_ready_since: HashMap<String, u64>,
     pending_sends: HashMap<String, PendingSend>,
-    waiting_handoffs: HashMap<String, crate::handoff::Handoff>,
+    waiting_handoffs: HashMap<String, Arc<crate::handoff::Handoff>>,
     signal_buf: HashMap<String, String>,
     last_signal: HashMap<String, String>,
     /// Panes whose session id lookup is running, and when each last ran.
@@ -407,7 +425,7 @@ where
     });
 }
 
-fn base64(data: &[u8]) -> String {
+pub(crate) fn base64(data: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
@@ -431,9 +449,53 @@ fn base64(data: &[u8]) -> String {
     out
 }
 
-fn url_allowed(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
-    (lower.starts_with("http://") || lower.starts_with("https://")) && !url.contains(' ')
+fn sync_browser(app: &mut App) {
+    let Some(view) = app.content.as_ref().filter(|_| app.content_visible) else {
+        return;
+    };
+    let (Ok(url), Ok(back), Ok(forward)) = (view.url(), view.can_go_back(), view.can_go_forward())
+    else {
+        return;
+    };
+    let state = (url, back, forward);
+    if app.browser_state.as_ref() == Some(&state) || browser::check_url(&state.0).is_err() {
+        return;
+    }
+    emit(
+        &app.ui,
+        "browserState",
+        &json!({"url": state.0, "back": back, "forward": forward}),
+    );
+    app.browser_state = Some(state);
+}
+
+fn place_browser(app: &mut App, args: &Value) -> Result<()> {
+    let Some(view) = app.content.as_ref() else {
+        bail!("browser is closed");
+    };
+    let (x, y, w, h) = read_rect(args);
+    let visible = args.get("visible").and_then(Value::as_bool).unwrap_or(true);
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::WidgetExt;
+        app.browser_slot.set_margin_start(x as i32);
+        app.browser_slot.set_margin_top(y as i32);
+        app.browser_slot.set_size_request(w as i32, h as i32);
+        app.browser_slot.set_visible(visible);
+    }
+    #[cfg(not(target_os = "linux"))]
+    view.set_bounds(rect(x, y, w, h))?;
+    app.content_rect = (x, y, w, h);
+    if visible != app.content_visible {
+        view.set_visible(visible)?;
+        app.content_visible = visible;
+        if visible {
+            sync_browser(app);
+        } else {
+            app.ui.focus()?;
+        }
+    }
+    Ok(())
 }
 
 fn history_db(root: &Path) -> PathBuf {
@@ -652,6 +714,8 @@ impl App {
 }
 
 fn clear_pane_delivery_state(app: &mut App, key: &str) {
+    app.pty_readers.remove(key);
+    app.session_lookups.remove(key);
     app.pane_procs.remove(key);
     app.pane_tails.remove(key);
     app.pane_quota_reported.remove(key);
@@ -659,7 +723,11 @@ fn clear_pane_delivery_state(app: &mut App, key: &str) {
     app.handoff_repos.remove(key);
     app.prompt_trust_answered.remove(key);
     app.pending_sends.remove(key);
-    app.waiting_handoffs.remove(key);
+    if let Some(record) = app.waiting_handoffs.remove(key) {
+        if let Err(err) = crate::handoff::mark_cancelled(&record) {
+            eprintln!("omnix: cancel {key}: {err:#}");
+        }
+    }
     app.prompt_ready_since.remove(key);
     app.signal_buf.remove(key);
     app.last_signal.remove(key);
@@ -694,14 +762,14 @@ fn publish_status(app: &App, key: &str, meta: &PaneMeta, old: &str, new: &str) {
     persist_panes(app);
 }
 
-fn schedule_enter(key: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<UserEvent>) {
-    let key = key.to_string();
+fn schedule_enter(key: &str, token: String, tx: &Sender<Msg>, proxy: &EventLoopProxy<UserEvent>) {
+    let key = key.to_owned();
     let tx = tx.clone();
     let proxy = proxy.clone();
     std::thread::spawn(move || {
         // Long bracketed pastes need a beat before CR means "submit".
         std::thread::sleep(Duration::from_millis(500));
-        let _ = tx.send(Msg::PromptEnter(key));
+        let _ = tx.send(Msg::PromptEnter { key, token });
         let _ = proxy.send_event(UserEvent::Wake);
     });
 }
@@ -716,6 +784,9 @@ fn write_agent_input_state(
     kind: &'static str,
     token: String,
 ) -> Result<()> {
+    if state.pending_sends.contains_key(key) {
+        bail!("pane '{key}' is still accepting the previous message");
+    }
     let handoff = state
         .panes
         .get(key)
@@ -733,6 +804,9 @@ fn write_agent_input_state(
     };
     session.writer.write_all(paste.as_bytes())?;
     session.writer.flush()?;
+    if let Some((tx, proxy)) = state.scheduler {
+        schedule_enter(key, token.clone(), tx, proxy);
+    }
     state.pending_sends.insert(
         key.to_string(),
         PendingSend {
@@ -746,9 +820,6 @@ fn write_agent_input_state(
             seen: String::new(),
         },
     );
-    if let Some((tx, proxy)) = state.scheduler {
-        schedule_enter(key, tx, proxy);
-    }
     Ok(())
 }
 
@@ -963,14 +1034,23 @@ fn signal_status(current: &str, signal: &str, turn_started: bool) -> Option<&'st
 fn push_rolling_window(buf: &mut String, text: &str) {
     buf.push_str(text);
     if buf.len() > 8192 {
-        let drop_to = buf.len() - 4096;
-        if let Some(index) = buf
-            .char_indices()
-            .find(|(index, _)| *index >= drop_to)
-            .map(|(index, _)| index)
-        {
-            buf.drain(..index);
+        let mut drop_to = buf.len() - 4096;
+        while !buf.is_char_boundary(drop_to) {
+            drop_to += 1;
         }
+        // Don't turn a clipped OSC title into visible text at the start of the tail.
+        if let Some(start) = buf[..drop_to].rfind("\x1b]") {
+            let prefix = &buf[start..drop_to];
+            if !prefix.contains(['\x07', '\u{9c}']) && !prefix.contains("\x1b\\") {
+                if start >= buf.len() - 8192 {
+                    drop_to = start;
+                } else {
+                    let end = buf[drop_to..].find(['\x07', '\u{9c}', '\x1b']);
+                    drop_to += end.unwrap_or(buf.len() - drop_to);
+                }
+            }
+        }
+        buf.drain(..drop_to);
     }
 }
 
@@ -1070,18 +1150,12 @@ fn start_session_lookups(
     tx: &Sender<Msg>,
     proxy: &EventLoopProxy<UserEvent>,
 ) {
-    let live: HashSet<&String> = app.ptys.keys().collect();
-    app.session_lookups.retain(|key, _| live.contains(key));
-    let taken: HashSet<String> = app
-        .panes
-        .values()
-        .filter(|meta| !meta.session_id.is_empty())
-        .map(|meta| meta.session_id.clone())
-        .collect();
     let mut due = Vec::new();
     for (key, meta) in &app.panes {
-        if !app.ptys.contains_key(key)
-            || !meta.session_id.is_empty()
+        let Some(&reader_id) = app.pty_readers.get(key) else {
+            continue;
+        };
+        if !meta.session_id.is_empty()
             || meta.read_only
             || meta.cwd.is_empty()
             || !crate::discover::needs_lookup(&meta.agent)
@@ -1100,11 +1174,22 @@ fn start_session_lookups(
         due.push((
             key.clone(),
             meta.agent.clone(),
+            reader_id,
             meta.cwd.clone(),
             meta.started_at,
         ));
     }
-    for (key, agent, cwd, since) in due {
+    if due.is_empty() {
+        return;
+    }
+    let taken = std::sync::Arc::new(
+        app.panes
+            .values()
+            .filter(|meta| !meta.session_id.is_empty())
+            .map(|meta| meta.session_id.clone())
+            .collect::<HashSet<_>>(),
+    );
+    for (key, agent, reader_id, cwd, since) in due {
         app.session_lookups.insert(key.clone(), (now, true));
         let root = app.root.clone();
         let taken = taken.clone();
@@ -1112,7 +1197,7 @@ fn start_session_lookups(
         let proxy = proxy.clone();
         std::thread::spawn(move || {
             let id = crate::discover::find(&root, &agent, &cwd, since, &taken);
-            let _ = tx.send(Msg::SessionFound { key, id });
+            let _ = tx.send(Msg::SessionFound { key, reader_id, id });
             let _ = proxy.send_event(UserEvent::Wake);
         });
     }
@@ -1167,19 +1252,40 @@ fn record_agent_tail(
         }
     }
     if is_agent {
-        push_rolling_window(pane_tails.entry(key.to_string()).or_default(), text);
+        let tail = match pane_tails.get_mut(key) {
+            Some(tail) => tail,
+            None => pane_tails.entry(key.to_owned()).or_default(),
+        };
+        push_rolling_window(tail, text);
     }
     (is_agent, session_updated)
+}
+
+// Retain only an incomplete escape sequence across reads. Rescanning previous
+// frames for every PTY chunk can starve the UI during concurrent output.
+fn next_agent_signal(buf: &mut String, text: &str) -> Option<crate::control::AgentSignal> {
+    if buf.is_empty() && !text.contains('\x1b') {
+        return None;
+    }
+    buf.push_str(text);
+    let signal = crate::control::agent_signal(buf);
+    let start = buf.rfind("\x1b]").filter(|&i| {
+        let suffix = &buf[i..];
+        suffix.len() <= 8192 && !suffix.contains('\x07') && !suffix.contains("\x1b\\")
+    });
+    let keep_from = start.unwrap_or_else(|| buf.len() - usize::from(buf.ends_with('\x1b')));
+    buf.drain(..keep_from);
+    signal
 }
 
 /// Readiness, trust, and acceptance are driven by PTY bytes. The fixed timer
 /// remains only as a fallback for TUIs that never draw a composer marker.
 fn process_agent_chunk_state(state: &mut DeliveryState<'_>, key: &str, text: &str, now: u64) {
-    push_rolling_window(state.signal_buf.entry(key.to_string()).or_default(), text);
-    let parsed = state
-        .signal_buf
-        .get(key)
-        .and_then(|buffer| crate::control::agent_signal(buffer));
+    let buf = match state.signal_buf.get_mut(key) {
+        Some(buf) => buf,
+        None => state.signal_buf.entry(key.to_owned()).or_default(),
+    };
+    let parsed = next_agent_signal(buf, text);
     let fresh_signal = parsed.and_then(|signal| {
         if state.last_signal.get(key) == Some(&signal.state) {
             None
@@ -1246,8 +1352,12 @@ fn deliver_pending_prompt_state(state: &mut DeliveryState<'_>, key: &str, now: u
     if !state.pending_prompts.contains_key(key) {
         return;
     }
-    let tail = state.pane_tails.get(key).cloned().unwrap_or_default();
-    if crate::control::needs_trust_answer(&tail) && !state.prompt_trust_answered.contains(key) {
+    let tail = state
+        .pane_tails
+        .get(key)
+        .map(String::as_str)
+        .unwrap_or_default();
+    if !state.prompt_trust_answered.contains(key) && crate::control::needs_trust_answer(tail) {
         state.prompt_trust_answered.insert(key.to_string());
         state.prompt_ready_since.remove(key);
         if let Some(session) = state.ptys.get_mut(key) {
@@ -1257,7 +1367,7 @@ fn deliver_pending_prompt_state(state: &mut DeliveryState<'_>, key: &str, now: u
         }
         return;
     }
-    if crate::control::agent_ready(&tail) {
+    if crate::control::agent_ready(tail) {
         let since = *state
             .prompt_ready_since
             .entry(key.to_string())
@@ -1295,35 +1405,41 @@ fn deliver_pending_prompt(
 }
 
 fn attach_reader(
+    app: &mut App,
     mut reader: Box<dyn Read + Send>,
     key: &str,
     tx: &Sender<Msg>,
     proxy: &EventLoopProxy<UserEvent>,
 ) {
-    let tx_data = tx.clone();
-    let proxy_data = proxy.clone();
-    let key_thread = key.to_string();
+    static NEXT_READER: AtomicU64 = AtomicU64::new(1);
+    let reader_id = NEXT_READER.fetch_add(1, Ordering::Relaxed);
+    app.pty_readers.insert(key.to_owned(), reader_id);
+    let tx = tx.clone();
+    let proxy = proxy.clone();
+    let key = key.to_owned();
     std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
         loop {
             match reader.read(&mut buf) {
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    if tx_data
+                    if tx
                         .send(Msg::PtyData {
-                            key: key_thread.clone(),
+                            key: key.clone(),
+                            reader_id,
                             data: buf[..n].to_vec(),
                         })
                         .is_err()
                     {
-                        break;
+                        return;
                     }
-                    let _ = proxy_data.send_event(UserEvent::Wake);
+                    let _ = proxy.send_event(UserEvent::Wake);
                 }
             }
         }
-        let _ = tx_data.send(Msg::PtyExit { key: key_thread });
-        let _ = proxy_data.send_event(UserEvent::Wake);
+        let _ = tx.send(Msg::PtyExit { key, reader_id });
+        let _ = proxy.send_event(UserEvent::Wake);
     });
 }
 
@@ -1428,7 +1544,7 @@ fn start_handoff_agent(
     }
     // Start reading only after a new tab exists, so the first TUI frame is not
     // dropped between the spawn and paneOpen.
-    attach_reader(reader, key, tx, proxy);
+    attach_reader(app, reader, key, tx, proxy);
     crate::control::event(
         "agent-started",
         json!({ "pane": key, "handoff": record.name, "agent": agent, "root": "control" }),
@@ -1437,9 +1553,17 @@ fn start_handoff_agent(
     Ok(pid)
 }
 
+fn queued_record(
+    snapshot: &crate::handoff::Handoff,
+    path: &Path,
+) -> Option<crate::handoff::Handoff> {
+    let fresh: crate::handoff::Handoff = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    (!fresh.closed && fresh.id == snapshot.id && fresh.outcome == "queued").then_some(fresh)
+}
+
 fn spawn_handoff_waiting(
     app: &mut App,
-    record: &crate::handoff::Handoff,
+    mut record: crate::handoff::Handoff,
     key: &str,
     reason: &str,
     tx: &Sender<Msg>,
@@ -1449,17 +1573,6 @@ fn spawn_handoff_waiting(
     if !cwd.is_dir() {
         bail!("worktree is missing: {}", cwd.display());
     }
-    let spawned = pty::spawn_command("sleep 604800", &cwd)?;
-    let pid = spawned.pid;
-    app.ptys.insert(key.to_string(), spawned.pty);
-    app.pane_procs.insert(
-        key.to_string(),
-        PaneProc {
-            pid,
-            label: record.name.clone(),
-            cwd: cwd.to_string_lossy().into_owned(),
-        },
-    );
     let now = crate::control::epoch();
     let meta = PaneMeta {
         label: record.name.clone(),
@@ -1479,52 +1592,55 @@ fn spawn_handoff_waiting(
         updated_at: now,
         hooked: false,
     };
+    record.pane_key = Some(key.to_string());
+    crate::handoff::mark_queued(&mut record, reason)?;
+    let record_path = crate::handoff::record_path(&record);
+    let message = crate::handoff::queue_display(&record);
     app.panes.insert(key.to_string(), meta.clone());
-    app.waiting_handoffs.insert(key.to_string(), record.clone());
-    emit(&app.ui, "paneOpen", &meta.json(key));
-    let text = format!(
-        "\x1b[2J\x1b[H\x1b[38;5;244m[omnix]\x1b[0m {}\r\n\r\nPanel ini akan mulai otomatis.\r\n",
-        crate::handoff::queue_display(record)
-    );
-    emit(
-        &app.ui,
-        "ptyData",
-        &json!({ "paneKey": key, "dataBase64": base64(text.as_bytes()) }),
-    );
+    let queued = Arc::new(record);
+    watch_queue(key, &queued, record_path, tx, proxy);
+    app.waiting_handoffs.insert(key.to_string(), queued);
+    let mut payload = meta.json(key);
+    payload["queueReason"] = json!(reason);
+    emit(&app.ui, "paneOpen", &payload);
     persist_panes(app);
 
+    Ok(json!({
+        "paneKey": key,
+        "waiting": true,
+        "reason": reason,
+        "message": message,
+        "queueSaved": true,
+    }))
+}
+
+fn watch_queue(
+    key: &str,
+    queued: &Arc<crate::handoff::Handoff>,
+    record_path: PathBuf,
+    tx: &Sender<Msg>,
+    proxy: &EventLoopProxy<UserEvent>,
+) {
+    let watch = Arc::downgrade(queued);
     let key_thread = key.to_string();
-    let record_path = crate::handoff::record_path(record);
     let tx = tx.clone();
     let proxy = proxy.clone();
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(Duration::from_secs(1));
-            let Ok(bytes) = std::fs::read(&record_path) else {
-                continue;
+            let Some(queued) = watch.upgrade() else {
+                return;
             };
-            let Ok(fresh) = serde_json::from_slice::<crate::handoff::Handoff>(&bytes) else {
-                continue;
-            };
-            if fresh.closed {
-                let _ = tx.send(Msg::HandoffCancelled(key_thread));
-                let _ = proxy.send_event(UserEvent::Wake);
-                break;
+            if let Some(fresh) = queued_record(&queued, &record_path) {
+                if crate::handoff::queue_wait_reason(&fresh).is_some() {
+                    continue;
+                }
             }
-            if crate::handoff::queue_wait_reason(&fresh).is_none() {
-                let _ = tx.send(Msg::HandoffReady(key_thread));
-                let _ = proxy.send_event(UserEvent::Wake);
-                break;
-            }
+            let _ = tx.send(Msg::QueueChanged(key_thread, queued));
+            let _ = proxy.send_event(UserEvent::Wake);
+            break;
         }
     });
-    Ok(json!({
-        "paneKey": key,
-        "pid": pid,
-        "waiting": true,
-        "reason": reason,
-        "message": crate::handoff::queue_display(record),
-    }))
 }
 
 fn log_state_map(
@@ -1620,6 +1736,9 @@ fn pty_spawn(
     {
         return Err(anyhow!("invalid paneKey"));
     }
+    if app.ptys.contains_key(&key) || app.panes.contains_key(&key) {
+        bail!("pane key '{key}' is already in use");
+    }
     let cwd = as_str(args, "cwd")
         .map(PathBuf::from)
         .unwrap_or_else(|| app.root.clone());
@@ -1649,11 +1768,43 @@ fn pty_spawn(
         .or_else(|| shell.clone())
         .unwrap_or_else(|| "terminal".into());
     let label: String = label.chars().filter(|c| !c.is_control()).take(48).collect();
-    let options = crate::agent::LaunchOptions {
+    let handoff = as_str(args, "handoff").unwrap_or_default();
+    let mut options = crate::agent::LaunchOptions {
         model: as_str(args, "model"),
         effort: as_str(args, "effort"),
         mode: as_str(args, "mode"),
         prompt: as_str(args, "prompt"),
+    };
+    let mut team_prompt = None;
+    let team_record = if key.strip_prefix("team:") == Some(handoff.as_str()) {
+        let record =
+            crate::handoff::find_any(&handoff).context("team handoff is no longer open")?;
+        if agent.as_deref() != Some(record.agent.as_str())
+            || cwd != Path::new(&record.worktree)
+            || options.model != record.model
+            || as_str(args, "parent") != record.parent
+            || as_bool(args, "orchestrator") != record.orchestrator
+            || options.prompt.is_none()
+            || command.is_some()
+            || as_bool(args, "login")
+        {
+            bail!("team launch does not match handoff {handoff}");
+        }
+        // Only OpenCode accepts the first turn on argv. Other TUIs must settle
+        // before a paste; use the same acknowledgement path as CLI handoffs.
+        if !matches!(
+            crate::agent::base_agent(&record.agent),
+            "opencode" | "opencode2"
+        ) || options
+            .prompt
+            .as_ref()
+            .is_some_and(|p| p.chars().count() > 20000)
+        {
+            team_prompt = options.prompt.take();
+        }
+        Some(record)
+    } else {
+        None
     };
     let extra = match &agent {
         Some(agent) => crate::agent::extra_args(agent, &options)?,
@@ -1698,33 +1849,23 @@ fn pty_spawn(
         };
         (spawned, None)
     };
-    let pid = spawned.pid;
-    let mut reader = spawned.reader;
-    let tx_data = tx.clone();
-    let proxy_data = proxy.clone();
-    let key_thread = key.clone();
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 8192];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if tx_data
-                        .send(Msg::PtyData {
-                            key: key_thread.clone(),
-                            data: buf[..n].to_vec(),
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                    let _ = proxy_data.send_event(UserEvent::Wake);
-                }
-            }
+    if let Some(mut record) = team_record {
+        record.session_id = generated_session.clone();
+        let result = if team_prompt.is_some() {
+            crate::handoff::mark_unconfirmed(&mut record, &key)
+        } else {
+            // The child already received --prompt as a single argument.
+            crate::handoff::mark_delivered(&mut record, &key)
+        };
+        if let Err(err) = result {
+            stop_pty(spawned.pty);
+            return Err(err.context(format!("record team pane {key}")));
         }
-        let _ = tx_data.send(Msg::PtyExit { key: key_thread });
-        let _ = proxy_data.send_event(UserEvent::Wake);
-    });
+        app.handoff_repos
+            .insert(key.clone(), PathBuf::from(record.repo));
+    }
+    let pid = spawned.pid;
+    let reader = spawned.reader;
     app.ptys.insert(key.clone(), spawned.pty);
     app.pane_procs.insert(
         key.clone(),
@@ -1740,7 +1881,6 @@ fn pty_spawn(
         .as_deref()
         .zip(generated_session.as_deref().or(session.as_deref()))
         .and_then(|(agent, sid)| workspace::track(&app.root, &cwd, agent, sid, &cwd, &key).ok());
-    let handoff = as_str(args, "handoff").unwrap_or_default();
     let title = as_str(args, "title").unwrap_or_else(|| label.clone());
     let meta = PaneMeta {
         label: label.clone(),
@@ -1770,18 +1910,12 @@ fn pty_spawn(
         );
     }
     app.panes.insert(key.clone(), meta);
-    if let Some(text) = initial_prompt {
+    if let Some(text) = team_prompt.or(initial_prompt) {
         app.pending_prompts.insert(key.clone(), text);
-        let timer_key = key.clone();
-        let timer_tx = tx.clone();
-        let timer_proxy = proxy.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(2500));
-            let _ = timer_tx.send(Msg::PromptDue(timer_key));
-            let _ = timer_proxy.send_event(UserEvent::Wake);
-        });
+        schedule_prompt_fallback(&key, tx, proxy, if login { 2500 } else { 8000 });
     }
     persist_panes(app);
+    attach_reader(app, reader, &key, tx, proxy);
     // The UI needs the id Omnix chose (Claude `--session-id`) for handoff,
     // copy, and resume; it used to learn only the pane key and PID.
     let session_id = app
@@ -1855,7 +1989,7 @@ fn open_log_pane(
     };
     app.panes.insert(key.clone(), meta.clone());
     emit(&app.ui, "paneOpen", &meta.json(&key));
-    attach_reader(reader, &key, tx, proxy);
+    attach_reader(app, reader, &key, tx, proxy);
     persist_panes(app);
     Ok(json!({
         "paneKey": key,
@@ -1954,6 +2088,7 @@ fn history_sessions(root: &Path, args: &Value) -> Result<Value> {
                     .clone()
             });
             json!({
+                "rowId": r.row_id,
                 "agent": r.agent,
                 "sessionId": r.session_id,
                 "title": r.title,
@@ -2078,10 +2213,12 @@ fn history_scan(root: &Path, _args: &Value) -> Result<Value> {
 }
 
 fn history_delete(root: &Path, args: &Value) -> Result<Value> {
-    let agent = as_str(args, "agent").ok_or_else(|| anyhow!("agent is required"))?;
-    let session = as_str(args, "sessionId").ok_or_else(|| anyhow!("sessionId is required"))?;
+    let row_id = args
+        .get("rowId")
+        .and_then(Value::as_i64)
+        .context("rowId is required")?;
     let conn = history::open(&history_db(root))?;
-    let removed = history::remove_session(&conn, &agent, &session)?;
+    let removed = history::remove_session(&conn, row_id)?;
     Ok(json!({ "removed": removed }))
 }
 
@@ -2092,6 +2229,7 @@ fn history_handoff(root: &Path, args: &Value) -> Result<Value> {
     }
     let source_agent = as_str(args, "sourceAgent").unwrap_or_default();
     let session = as_str(args, "sessionId").unwrap_or_default();
+    let row_id = args.get("rowId").and_then(Value::as_i64);
     let focused = as_str(args, "context").as_deref() != Some("full");
     let cwd = as_str(args, "cwd")
         .map(PathBuf::from)
@@ -2113,15 +2251,8 @@ fn history_handoff(root: &Path, args: &Value) -> Result<Value> {
         )
     } else {
         let conn = history::open_reader(&history_db(root))?;
-        match history::transcript(&conn, &source_agent, &session, focused) {
-            Ok(t) => (t.text, t.title, t.messages, t.cwd),
-            Err(err) => (
-                format!("_(transcript unavailable: {err:#})_"),
-                String::new(),
-                0,
-                None,
-            ),
-        }
+        let t = history::transcript(&conn, &source_agent, &session, row_id, focused)?;
+        (t.text, t.title, t.messages, t.cwd)
     };
 
     let dir = cwd.join(".omnix").join("handoffs");
@@ -2130,7 +2261,11 @@ fn history_handoff(root: &Path, args: &Value) -> Result<Value> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let brief = dir.join(format!("{stamp}-to-{agent}.md"));
+    let brief = dir.join(format!(
+        "{}-{}-to-{agent}.md",
+        std::process::id(),
+        send_token()
+    ));
     let text = format!(
         "# Handoff to {agent}\n\n- From: {source_agent} {session}\n- Cwd: {}\n- Context: {}\n- Messages: {messages}\n- Created: {stamp}\n\n## Stopping point\n\n{body}",
         cwd.display(),
@@ -2155,6 +2290,28 @@ fn history_gc(root: &Path, args: &Value) -> Result<Value> {
     crate::gc::run(root, dry)
 }
 
+// Only publish control.json once the WebView has installed its event handlers.
+// Otherwise a fast CLI can spawn a live PTY whose paneOpen event is lost.
+fn start_control(app: &mut App, tx: &Sender<Msg>, proxy: &EventLoopProxy<UserEvent>) {
+    let control_tx = tx.clone();
+    let control_proxy = std::sync::Mutex::new(proxy.clone());
+    match crate::control::start(&crate::control::runtime_dir(), &app.root, move |request| {
+        let (reply_tx, reply_rx) = channel::<Value>();
+        if control_tx.send(Msg::Control(request, reply_tx)).is_err() {
+            return json!({ "ok": false, "error": "window is closing" });
+        }
+        if let Ok(proxy) = control_proxy.lock() {
+            let _ = proxy.send_event(UserEvent::Wake);
+        }
+        reply_rx
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap_or_else(|_| json!({ "ok": false, "error": "control timed out" }))
+    }) {
+        Ok(server) => app.ctrl = Some(server),
+        Err(err) => eprintln!("omnix: control socket disabled: {err}"),
+    }
+}
+
 fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<UserEvent>) {
     let parsed: Value = match serde_json::from_str(raw) {
         Ok(value) => value,
@@ -2173,6 +2330,9 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
 
     let result = match cmd {
         "appInfo" => Ok({
+            if app.ctrl.is_none() {
+                start_control(app, tx, proxy);
+            }
             let saved = crate::agent::load_settings(&app.root);
             let engine_version = browser::version();
             let mut agents = crate::agent::AGENTS
@@ -2196,7 +2356,8 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
                     "version": engine_version,
                 },
                 "platform": std::env::consts::OS,
-                "traceKeys": app.root.join(".trace-keys").exists(),
+                "softwareRendering": cfg!(target_os = "linux") && (std::env::var("WEBKIT_DISABLE_COMPOSITING_MODE").as_deref() == Ok("1") || std::env::var("LIBGL_ALWAYS_SOFTWARE").as_deref() == Ok("1")),
+                "traceUi": std::env::var_os("OMNIX_TRACE_UI").is_some(),
                 "agents": agents,
                 "pluginCommands": crate::plugin::command_names(),
                 "pluginPanels": crate::plugin::panel_list(),
@@ -2255,11 +2416,10 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
         })(),
         // File explorer. Each read runs off the UI thread: git and the
         // searches are bounded, but a big repo still takes a moment.
-        "fsList" | "fsStatus" | "fsSearch" | "fsOpen" => {
+        "fsList" | "fsStatus" | "fsSearch" | "fsOpen" | "fsPreview" => {
             let root = as_str(&args, "root").map(PathBuf::from);
             let tx = tx.clone();
             let proxy = proxy.clone();
-            let args = args.clone();
             let cmd = cmd.to_string();
             std::thread::spawn(move || {
                 let result = (|| {
@@ -2269,14 +2429,15 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
                     let path = as_str(&args, "path").unwrap_or_default();
                     match cmd.as_str() {
                         "fsList" => crate::files::list(&root, &path),
+                        "fsPreview" => crate::files::preview(&root, &path),
                         "fsStatus" => Ok(crate::files::status(&root)),
                         "fsSearch" => {
                             let query = as_str(&args, "query").unwrap_or_default();
-                            Ok(if as_str(&args, "mode").as_deref() == Some("contents") {
+                            if as_str(&args, "mode").as_deref() == Some("contents") {
                                 crate::files::search_contents(&root, &query)
                             } else {
                                 crate::files::search_names(&root, &query)
-                            })
+                            }
                         }
                         _ => {
                             let target = crate::files::inside(&root, &path)?;
@@ -2645,22 +2806,9 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
             Ok(json!({ "ok": true, "defaults": { "fullAccess": full_access } }))
         })(),
         "uiTrace" => {
-            // Opt-in keyboard diagnostics: only writes when <root>/.trace-keys exists.
-            let root = app.root.clone();
-            let line = args
-                .get("line")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            if root.join(".trace-keys").exists() {
-                use std::io::Write as _;
-                let path = root.join("keys.log");
-                if let Ok(mut f) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(path)
-                {
-                    let _ = writeln!(f, "{line}");
+            if std::env::var_os("OMNIX_TRACE_UI").is_some() {
+                if let Some(line) = args.get("line").and_then(Value::as_str) {
+                    eprintln!("omnix-ui: {line}");
                 }
             }
             Ok(json!({ "ok": true }))
@@ -2739,6 +2887,9 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
         "ptyWrite" => (|| {
             let key = as_str(&args, "paneKey").ok_or_else(|| anyhow!("paneKey is required"))?;
             let data = args.get("data").and_then(Value::as_str).unwrap_or("");
+            if app.panes.get(&key).is_some_and(|meta| meta.read_only) {
+                bail!("pane '{key}' is read-only");
+            }
             let session = app
                 .ptys
                 .get_mut(&key)
@@ -2772,32 +2923,47 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
             })?;
             Ok(json!({ "ok": true }))
         })(),
-        "ptyKill" => (|| {
-            let key = as_str(&args, "paneKey").ok_or_else(|| anyhow!("paneKey is required"))?;
-            if let Some(mut session) = app.ptys.remove(&key) {
-                let _ = session.child.kill();
-            }
-            let tracked = app.panes.remove(&key).and_then(|meta| {
-                if crate::agent::base_agent(&meta.agent) != "claude"
-                    || meta.session_id.is_empty()
-                    || !crate::agent::claude_session_saved(
-                        &crate::control::home(),
-                        &app.root,
-                        &meta.agent,
-                        &meta.session_id,
-                    )
-                {
-                    return None;
-                }
-                let cwd = Path::new(&meta.cwd);
-                workspace::track(&app.root, cwd, &meta.agent, &meta.session_id, cwd, &key).ok()
-            });
+        "ptyKill" => {
+            let Some(key) = as_str(&args, "paneKey") else {
+                return reply(&app.ui, id, Err(anyhow!("paneKey is required")));
+            };
+            let session = app.ptys.remove(&key);
+            let meta = app.panes.remove(&key);
             clear_pane_delivery_state(app, &key);
             persist_panes(app);
-            Ok(json!({ "ok": true, "trackedSession": tracked }))
-        })(),
+            let (root, tx, proxy) = (app.root.clone(), tx.clone(), proxy.clone());
+            app.stopping_ptys.push(std::thread::spawn(move || {
+                if let Some(session) = session {
+                    stop_pty(session);
+                }
+                let tracked = meta.and_then(|meta| {
+                    if crate::agent::base_agent(&meta.agent) != "claude"
+                        || meta.session_id.is_empty()
+                        || !crate::agent::claude_session_saved(
+                            &crate::control::home(),
+                            &root,
+                            &meta.agent,
+                            &meta.session_id,
+                        )
+                    {
+                        return None;
+                    }
+                    let cwd = Path::new(&meta.cwd);
+                    workspace::track(&root, cwd, &meta.agent, &meta.session_id, cwd, &key).ok()
+                });
+                let _ = tx.send(Msg::Reply(
+                    id,
+                    Ok(json!({ "ok": true, "trackedSession": tracked })),
+                ));
+                let _ = proxy.send_event(UserEvent::Wake);
+            }));
+            return;
+        }
         "paneState" => (|| {
             let key = as_str(&args, "paneKey").ok_or_else(|| anyhow!("paneKey is required"))?;
+            if app.waiting_handoffs.contains_key(&key) {
+                bail!("pane '{key}' is still queued");
+            }
             // The user typed past a quota wall: forget it, so the old text in
             // the tail cannot re-mark the pane and a new wall is seen again.
             let leaving_quota = app.panes.get(&key).is_some_and(|m| m.status == "quota")
@@ -2807,7 +2973,7 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
                 app.pane_tails.remove(&key);
             }
             let (old, new) = {
-                let meta = app.panes.entry(key.clone()).or_default();
+                let meta = app.panes.get_mut(&key).context("unknown pane")?;
                 let old = meta.status.clone();
                 if let Some(value) = as_str(&args, "status") {
                     if value == "working" && !old.is_empty() && old != "working" {
@@ -2815,29 +2981,11 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
                     }
                     meta.status = value;
                 }
-                if let Some(value) = as_str(&args, "handoff") {
-                    meta.handoff = value;
-                }
-                if let Some(value) = as_str(&args, "parent") {
-                    meta.parent = value;
-                }
                 if let Some(value) = as_str(&args, "title") {
                     meta.title = value.chars().filter(|c| !c.is_control()).take(80).collect();
                 }
-                if let Some(value) = as_str(&args, "agent") {
-                    meta.agent = value;
-                }
-                if let Some(value) = as_str(&args, "sessionId") {
-                    meta.session_id = value;
-                }
-                if let Some(value) = as_str(&args, "cwd") {
-                    meta.cwd = value;
-                }
                 if let Some(value) = args.get("orchestrator").and_then(Value::as_bool) {
                     meta.orchestrator = value;
-                }
-                if let Some(value) = args.get("exitCode").and_then(Value::as_i64) {
-                    meta.exit_code = Some(value);
                 }
                 meta.updated_at = crate::control::epoch();
                 (old, meta.status.clone())
@@ -2930,12 +3078,11 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
         // the pane's shell has a child process (a command, a server, an agent).
         "paneBusy" => {
             let key = as_str(&args, "paneKey").unwrap_or_default();
-            let busy = app
-                .pane_procs
-                .get(&key)
-                .map(|pane| procs::snapshot().descendants(pane.pid).len() > 1)
-                .unwrap_or(false);
-            Ok(json!({ "busy": busy }))
+            let pid = app.pane_procs.get(&key).map(|pane| pane.pid);
+            reply_later(id, tx.clone(), proxy.clone(), move || {
+                Ok(json!({ "busy": pid.is_some_and(|pid| procs::snapshot().sum_tree(pid).1 > 1) }))
+            });
+            return;
         }
         "keepAwake" => (|| {
             if let Some(text) = as_str(&args, "mode") {
@@ -2974,7 +3121,12 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
             let force = as_bool(&args, "force");
             let found = crate::handoff::close_precheck(None, &name, force)?;
             // Its pane runs inside the worktree that is about to go away.
-            let key = format!("ho:{}", found.name);
+            let team_key = format!("team:{}", found.name);
+            let key = if found.pane_key.as_deref() == Some(team_key.as_str()) {
+                team_key
+            } else {
+                format!("ho:{}", found.name)
+            };
             if app.ptys.contains_key(&key) || app.panes.contains_key(&key) {
                 close_pane_key(app, &key);
             }
@@ -2984,126 +3136,166 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
         "gc" => return enqueue_history(&app.history_writes, &app.ui, id, history_gc, args),
         "memory" => {
             let details = as_bool(&args, "details");
-            let table = procs::snapshot();
-            let pid = std::process::id();
-            let (app_rss, app_count) = table.sum_tree(pid);
-            let mut rows = Vec::new();
-            let mut ai_rss = 0u64;
-            let mut ai_count = 0usize;
-            for (key, pane) in &app.pane_procs {
-                let (rss, count) = table.sum_tree(pane.pid);
-                if count == 0 {
-                    continue;
+            let pane_procs: Vec<_> = app
+                .pane_procs
+                .iter()
+                .map(|(key, pane)| {
+                    (
+                        pane.pid,
+                        details.then(|| (key.clone(), pane.label.clone(), pane.cwd.clone())),
+                    )
+                })
+                .collect();
+            let conflicts = pane_conflicts(app);
+            reply_later(id, tx.clone(), proxy.clone(), move || {
+                let table = procs::snapshot();
+                let pid = std::process::id();
+                let (app_rss, app_count) = table.sum_tree(pid);
+                let mut rows = Vec::new();
+                let mut ai_rss = 0u64;
+                let mut ai_count = 0usize;
+                for (pane_pid, detail) in pane_procs {
+                    let (rss, count) = table.sum_tree(pane_pid);
+                    if count == 0 {
+                        continue;
+                    }
+                    ai_rss = ai_rss.saturating_add(rss);
+                    ai_count += count;
+                    if let Some((key, label, cwd)) = detail {
+                        rows.push((
+                            rss,
+                            json!({
+                                "key": key,
+                                "label": label,
+                                "cwd": cwd,
+                                "pid": pane_pid,
+                                "rss": rss,
+                                "processes": count,
+                                "top": table.top_names(pane_pid, 3),
+                            }),
+                        ));
+                    }
                 }
-                ai_rss = ai_rss.saturating_add(rss);
-                ai_count += count;
-                if details {
-                    rows.push((
-                        rss,
-                        json!({
-                            "key": key,
-                            "label": pane.label,
-                            "cwd": pane.cwd,
-                            "pid": pane.pid,
-                            "rss": rss,
-                            "processes": count,
-                            "top": table.top_names(pane.pid, 3),
-                        }),
-                    ));
-                }
-            }
-            let panes = details.then(|| {
-                rows.sort_by_key(|row| std::cmp::Reverse(row.0));
-                rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>()
+                let panes = details.then(|| {
+                    rows.sort_by_key(|row| std::cmp::Reverse(row.0));
+                    rows.into_iter().map(|(_, row)| row).collect::<Vec<_>>()
+                });
+                let limit = std::env::var("OMNIX_AI_RAM_MB")
+                    .ok()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .filter(|mb| *mb > 0)
+                    .map(|mb| mb.saturating_mul(1024 * 1024))
+                    .or_else(usage::default_budget);
+                Ok(json!({
+                    "available": !table.is_empty(),
+                    "pid": pid,
+                    "app": { "rss": app_rss, "processes": app_count },
+                    "ai": { "rss": ai_rss, "processes": ai_count },
+                    "other": {
+                        "rss": app_rss.saturating_sub(ai_rss),
+                        "processes": app_count.saturating_sub(ai_count),
+                    },
+                    "budget": {
+                        "limitBytes": limit,
+                        "over": limit.map(|limit| ai_rss > limit).unwrap_or(false),
+                    },
+                    "panes": panes,
+                    "headless": crate::handoff::headless_rows(),
+                    "conflicts": conflicts,
+                    "ram": usage::ram(),
+                }))
             });
-            let limit = std::env::var("OMNIX_AI_RAM_MB")
-                .ok()
-                .and_then(|value| value.parse::<u64>().ok())
-                .filter(|mb| *mb > 0)
-                .map(|mb| mb.saturating_mul(1024 * 1024))
-                .or_else(usage::default_budget);
-            Ok(json!({
-                "available": !table.is_empty(),
-                "pid": pid,
-                "app": { "rss": app_rss, "processes": app_count },
-                "ai": { "rss": ai_rss, "processes": ai_count },
-                "other": {
-                    "rss": app_rss.saturating_sub(ai_rss),
-                    "processes": app_count.saturating_sub(ai_count),
-                },
-                "budget": {
-                    "limitBytes": limit,
-                    "over": limit.map(|limit| ai_rss > limit).unwrap_or(false),
-                },
-                "panes": panes,
-                "headless": crate::handoff::headless_rows(),
-                "conflicts": pane_conflicts(app),
-                "ram": usage::ram(),
-            }))
+            return;
         }
         "browserOpen" => (|| {
             let url = as_str(&args, "url").ok_or_else(|| anyhow!("url is required"))?;
-            if !url_allowed(&url) {
+            if browser::check_url(&url).is_err() {
                 return Ok(
                     json!({"ok": false, "code": "blocked_scheme", "message": "only http and https"}),
                 );
             }
             let (x, y, w, h) = read_rect(&args);
-            app.content_rect = (x, y, w, h);
-            app.content_visible = true;
             match app.content.as_mut() {
-                Some(view) => {
-                    view.set_bounds(rect(x, y, w, h))?;
-                    view.set_visible(true)?;
-                    view.load_url(&url)?;
-                }
+                Some(view) => view.load_url(&url)?,
                 None => {
                     let data_dir = browser::native_data_dir();
                     let _ = std::fs::create_dir_all(&data_dir);
                     let context = app
                         .browser_ctx
                         .get_or_insert_with(|| wry::WebContext::new(Some(data_dir)));
-                    let view = WebViewBuilder::new_with_web_context(context)
+                    let tx = tx.clone();
+                    let proxy = proxy.clone();
+                    let changed = move || {
+                        let _ = tx.send(Msg::BrowserChanged);
+                        let _ = proxy.send_event(UserEvent::Wake);
+                    };
+                    // This is untrusted content: no UI protocol or IPC handler.
+                    let builder = WebViewBuilder::new_with_web_context(context)
                         .with_bounds(rect(x, y, w, h))
+                        .with_visible(false)
+                        .with_focused(false)
                         .with_url(&url)
                         .with_devtools(false)
-                        .with_navigation_handler(|target| url_allowed(&target))
+                        .with_navigation_handler(|target| browser::check_url(&target).is_ok())
+                        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny);
+                    #[cfg(target_os = "linux")]
+                    let view = {
+                        use webkit2gtk::WebViewExt;
+                        use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
+                        let loaded = changed.clone();
+                        let view = builder
+                            .with_on_page_load_handler(move |_, _| loaded())
+                            .build_gtk(&app.browser_slot)?;
+                        view.webview().connect_uri_notify(move |_| changed());
+                        view
+                    };
+                    #[cfg(not(target_os = "linux"))]
+                    let view = builder
+                        .with_on_page_load_handler(move |_, _| changed())
                         .build_as_child(&app.window)?;
                     app.content = Some(view);
                 }
             }
+            app.browser_state = None;
+            place_browser(app, &args)?;
             Ok(json!({ "url": url }))
         })(),
-        "browserBounds" => (|| {
-            let (x, y, w, h) = read_rect(&args);
-            app.content_rect = (x, y, w, h);
-            app.content_visible = args.get("visible").and_then(Value::as_bool).unwrap_or(true);
-            if let Some(view) = app.content.as_ref() {
-                view.set_bounds(rect(x, y, w, h))?;
-                view.set_visible(app.content_visible)?;
+        "browserBounds" => place_browser(app, &args).map(|_| json!({ "ok": true })),
+        "browserNavigate" => (|| {
+            let view = app.content.as_ref().context("browser is closed")?;
+            match args.get("action").and_then(Value::as_str) {
+                Some("back") => view.go_back()?,
+                Some("forward") => view.go_forward()?,
+                Some("reload") => view.reload()?,
+                _ => bail!("expected back, forward or reload"),
             }
             Ok(json!({ "ok": true }))
         })(),
         "browserClose" => {
+            #[cfg(target_os = "linux")]
+            gtk::prelude::WidgetExt::hide(&app.browser_slot);
             app.content = None;
+            if app.content_visible {
+                let _ = app.ui.focus();
+            }
             app.content_visible = false;
+            app.browser_state = None;
             Ok(json!({ "ok": true }))
         }
-        "browserStop" => (|| {
-            let value = browser::stop(None, false)?;
-            Ok(value)
-        })(),
-        "browserFetch" => (|| {
-            let url = as_str(&args, "url").ok_or_else(|| anyhow!("url is required"))?;
-            if !url_allowed(&url) {
-                return Ok(
-                    json!({"ok": false, "code": "blocked_scheme", "message": "only http and https"}),
-                );
-            }
+        "browserStop" => {
+            reply_later(id, tx.clone(), proxy.clone(), || browser::stop(None, false));
+            return;
+        }
+        "browserFetch" => {
+            let Some(url) = as_str(&args, "url") else {
+                return reply(&app.ui, id, Err(anyhow!("url is required")));
+            };
             let dump = as_str(&args, "dump").unwrap_or_else(|| "markdown".into());
-            let text = browser::fetch_text(&url, &dump)?;
-            Ok(json!({ "text": text }))
-        })(),
+            reply_later(id, tx.clone(), proxy.clone(), move || {
+                Ok(json!({ "text": browser::fetch_text(&url, &dump)? }))
+            });
+            return;
+        }
         "handoffAgent" => {
             return enqueue_history(&app.history_reads, &app.ui, id, history_handoff, args);
         }
@@ -3160,11 +3352,34 @@ fn handle(app: &mut App, raw: &str, tx: &Sender<Msg>, proxy: &EventLoopProxy<Use
                 "team": saved,
             }))
         })(),
-        "teamStart" => (|| {
-            let project = as_str(&args, "project").ok_or_else(|| anyhow!("project is required"))?;
-            let task = as_str(&args, "task").unwrap_or_default();
-            crate::team::start(&app.root, Path::new(&project), &task)
-        })(),
+        "teamStart" => {
+            let root = app.root.clone();
+            let control_ready = app.ctrl.is_some();
+            // Worktree creation can take seconds; keep rendering existing PTYs.
+            reply_later(id, tx.clone(), proxy.clone(), move || {
+                if !control_ready {
+                    bail!("Omnix control is unavailable; the orchestrator cannot contact workers");
+                }
+                let project = as_str(&args, "project").context("project is required")?;
+                let project =
+                    crate::team::find_root(Path::new(&project)).context("project not found")?;
+                let team = crate::team::load_at(&project)?;
+                if args.get("team").is_some_and(|saved| saved != &json!(team)) {
+                    bail!("team changed before launch; reopen the team to review it");
+                }
+                for member in &team.members {
+                    if !crate::agent::config_for(&root, &member.agent).enabled {
+                        bail!("agent '{}' is disabled in Settings / Agents", member.agent);
+                    }
+                    if !crate::agent::available(&member.agent) {
+                        bail!("agent '{}' was not found on PATH", member.agent);
+                    }
+                }
+                let task = as_str(&args, "task").unwrap_or_default();
+                crate::team::start(&root, project, &team, &task)
+            });
+            return;
+        }
         "openLog" => (|| {
             let name = as_str(&args, "name").ok_or_else(|| anyhow!("name is required"))?;
             open_log_pane(app, &name, tx, proxy)
@@ -3360,10 +3575,55 @@ fn read_rect(args: &Value) -> (f64, f64, f64, f64) {
     (get("x"), get("y"), get("width"), get("height"))
 }
 
-fn shutdown(app: &mut App) {
-    for (_, mut session) in app.ptys.drain() {
-        let _ = session.child.kill();
+fn stop_pty(mut session: pty::Pty) -> i64 {
+    if let Ok(Some(status)) = session.child.try_wait() {
+        return i64::from(status.exit_code());
     }
+    let _ = session.child.kill();
+    session
+        .child
+        .wait()
+        .map_or(1, |status| i64::from(status.exit_code()))
+}
+
+fn finish_pty(app: &mut App, key: &str, reader_id: u64, code: i64) {
+    if app.pty_readers.get(key) != Some(&reader_id) {
+        return;
+    }
+    clear_pane_delivery_state(app, key);
+    if let Some(meta) = app.panes.get_mut(key) {
+        meta.status = if code == 0 { "done" } else { "failed" }.into();
+        meta.exit_code = Some(code);
+        meta.updated_at = crate::control::epoch();
+        if !meta.read_only && !meta.handoff.is_empty() {
+            crate::handoff::mark_exited(&meta.handoff, code);
+        }
+        if !meta.read_only && !meta.agent.is_empty() {
+            crate::control::event(
+                "agent-exited",
+                json!({ "pane": key, "handoff": meta.handoff, "agent": meta.agent,
+                        "title": meta.title, "code": code, "live": false }),
+            );
+        }
+    }
+    persist_panes(app);
+    emit(&app.ui, "ptyExit", &json!({ "paneKey": key, "code": code }));
+}
+
+fn shutdown(app: &mut App) {
+    for (key, record) in app.waiting_handoffs.drain() {
+        if let Err(err) = crate::handoff::mark_cancelled(&record) {
+            eprintln!("omnix: cancel {key}: {err:#}");
+        }
+    }
+    std::thread::scope(|scope| {
+        for (_, session) in app.ptys.drain() {
+            scope.spawn(move || stop_pty(session));
+        }
+        for stopped in app.stopping_ptys.drain(..) {
+            let _ = stopped.join();
+        }
+    });
     app.panes.clear();
     persist_panes(app);
     app.content = None;
@@ -3492,11 +3752,38 @@ fn control_request(
             }
             open_log_pane(app, name, tx, proxy)
         }
+        "showFile" => {
+            let key = req
+                .get("paneKey")
+                .and_then(Value::as_str)
+                .context("paneKey is required")?;
+            let pane = app
+                .panes
+                .get(key)
+                .filter(|m| !m.agent.is_empty() && !m.read_only && app.ptys.contains_key(key))
+                .context("agent pane is no longer running")?;
+            let root = Path::new(&pane.cwd).canonicalize()?;
+            let target = Path::new(
+                req.get("path")
+                    .and_then(Value::as_str)
+                    .context("path is required")?,
+            )
+            .canonicalize()?;
+            let relative = target
+                .strip_prefix(&root)
+                .context("file must be inside this agent's workspace")?;
+            if !target.is_file() {
+                bail!("preview requires a regular file");
+            }
+            let path = relative.to_str().context("file path must be valid UTF-8")?;
+            #[cfg(windows)]
+            let path = path.replace('\\', "/");
+            emit(&app.ui, "showFile", &json!({ "paneKey":key, "path":path }));
+            Ok(json!({ "ok": true }))
+        }
         "openUrl" => {
             let url = req.get("url").and_then(Value::as_str).unwrap_or("");
-            if !url_allowed(url) {
-                return Err(anyhow!("only http and https URLs are allowed"));
-            }
+            browser::check_url(url)?;
             emit(&app.ui, "browserNav", &json!({ "url": url, "open": true }));
             Ok(json!({ "url": url }))
         }
@@ -3529,6 +3816,9 @@ fn control_request(
                     "not-accepted: '{key}' is a shell or plain command, not an agent TUI"
                 ));
             }
+            if app.waiting_handoffs.contains_key(&key) {
+                bail!("not-accepted: pane '{key}' is still queued");
+            }
             if !app.ptys.contains_key(&key) {
                 return Err(anyhow!("not-accepted: pane '{key}' has no live process"));
             }
@@ -3546,7 +3836,12 @@ fn control_request(
                 "sendId": token,
             }))
         }
-        "ptySpawn" => pty_spawn(app, req, tx, proxy),
+        "ptySpawn" => {
+            let result = pty_spawn(app, req, tx, proxy)?;
+            let key = result["paneKey"].as_str().unwrap();
+            emit(&app.ui, "paneOpen", &app.panes[key].json(key));
+            Ok(result)
+        }
         "spawnHandoff" => {
             let record_value = req.get("record").cloned().unwrap_or(Value::Null);
             let record: crate::handoff::Handoff =
@@ -3562,7 +3857,7 @@ fn control_request(
                 return Err(anyhow!("worktree is missing: {}", record.worktree));
             }
             if let Some(reason) = crate::handoff::queue_wait_reason(&record) {
-                return spawn_handoff_waiting(app, &record, &key, &reason, tx, proxy);
+                return spawn_handoff_waiting(app, record, &key, &reason, tx, proxy);
             }
             let pid = start_handoff_agent(app, &record, &key, tx, proxy, true)?;
             Ok(json!({ "paneKey": key, "pid": pid }))
@@ -3585,9 +3880,8 @@ fn control_request(
 
 /// Stop a pane's process and drop it everywhere (registry, UI, CLI view).
 fn close_pane_key(app: &mut App, key: &str) {
-    if let Some(mut session) = app.ptys.remove(key) {
-        let _ = session.child.kill();
-        let _ = session.child.wait();
+    if let Some(session) = app.ptys.remove(key) {
+        stop_pty(session);
     }
     app.panes.remove(key);
     clear_pane_delivery_state(app, key);
@@ -3602,13 +3896,16 @@ fn find_orchestrator_pane(
     parent_name: &str,
 ) -> Option<String> {
     if !parent_name.is_empty() {
-        if let Some((key, _)) = panes.iter().find(|(k, m)| {
-            *k != worker_key
-                && ptys.contains_key(*k)
-                && (*k == parent_name || m.handoff == parent_name)
-        }) {
-            return Some(key.clone());
-        }
+        // A named lead may still be starting, or have closed. Never send a
+        // worker's project details to a different team's orchestrator.
+        return panes
+            .iter()
+            .find(|(k, m)| {
+                *k != worker_key
+                    && ptys.contains_key(*k)
+                    && (*k == parent_name || m.handoff == parent_name)
+            })
+            .map(|(key, _)| key.clone());
     }
     panes
         .iter()
@@ -3624,11 +3921,15 @@ fn agent_working(app: &App) -> bool {
 }
 
 fn drain(app: &mut App, rx: &Receiver<Msg>, tx: &Sender<Msg>, proxy: &EventLoopProxy<UserEvent>) {
-    let mut chunks: HashMap<String, Vec<u8>> = HashMap::new();
-    let mut exited: Vec<String> = Vec::new();
-    while let Ok(msg) = rx.try_recv() {
+    let mut chunks: HashMap<(String, u64), Vec<u8>> = HashMap::new();
+    let mut exited = Vec::new();
+    // Every producer posts a wake. Yield to GTK input and paint after a short
+    // slice even if a burst of expensive agent frames is still queued.
+    let started = std::time::Instant::now();
+    for msg in rx.try_iter().take(32) {
         match msg {
             Msg::Ui(raw) => handle(app, &raw, tx, proxy),
+            Msg::BrowserChanged => sync_browser(app),
             Msg::Control(request, reply_tx) => {
                 if request.get("cmd").and_then(Value::as_str) == Some("read") {
                     control_read(app, &request, reply_tx);
@@ -3693,77 +3994,78 @@ fn drain(app: &mut App, rx: &Receiver<Msg>, tx: &Sender<Msg>, proxy: &EventLoopP
                     }
                 }
             }
-            Msg::PromptEnter(key) => {
-                let mut state = app.delivery(tx, proxy);
-                send_pending_enter_state(&mut state, &key, crate::control::epoch());
+            Msg::PromptEnter { key, token } => {
+                if app
+                    .pending_sends
+                    .get(&key)
+                    .is_some_and(|pending| pending.token == token)
+                {
+                    let mut state = app.delivery(tx, proxy);
+                    send_pending_enter_state(&mut state, &key, crate::control::epoch());
+                }
             }
-            Msg::HandoffReady(key) => {
-                if let Some(record) = app.waiting_handoffs.remove(&key) {
-                    if !app.panes.contains_key(&key) {
+            Msg::QueueChanged(key, queued) => {
+                // A tab may have been closed and its key reused while the wake was pending.
+                if !app
+                    .waiting_handoffs
+                    .get(&key)
+                    .is_some_and(|current| Arc::ptr_eq(current, &queued))
+                {
+                    continue;
+                }
+                let Some(mut fresh) = queued_record(&queued, &crate::handoff::record_path(&queued))
+                else {
+                    close_pane_key(app, &key);
+                    continue;
+                };
+                // Two watchers can wake for the same free slot. Check the current GUI
+                // registry after any earlier wake, without scanning the disk again.
+                if let Some(limit) = fresh.max_parallel {
+                    let busy = app
+                        .panes
+                        .values()
+                        .filter(|m| {
+                            !m.agent.is_empty()
+                                && !m.orchestrator
+                                && !m.read_only
+                                && matches!(m.status.as_str(), "working" | "approval")
+                        })
+                        .count();
+                    if busy >= limit {
+                        watch_queue(
+                            &key,
+                            &queued,
+                            crate::handoff::record_path(&fresh),
+                            tx,
+                            proxy,
+                        );
                         continue;
                     }
-                    if let Some(mut wait) = app.ptys.remove(&key) {
-                        let _ = wait.child.kill();
-                        let _ = wait.child.wait();
-                    }
-                    app.pane_procs.remove(&key);
-                    let mut fresh = std::fs::read(crate::handoff::record_path(&record))
-                        .ok()
-                        .and_then(|bytes| {
-                            serde_json::from_slice::<crate::handoff::Handoff>(&bytes).ok()
-                        })
-                        .unwrap_or(record);
-                    match start_handoff_agent(app, &fresh, &key, tx, proxy, false) {
-                        Ok(_) => {
-                            let _ = crate::handoff::mark_unconfirmed(&mut fresh, &key);
-                            if let Some(meta) = app.panes.get(&key) {
-                                emit(&app.ui, "paneState", &meta.json(&key));
-                            }
+                }
+                match start_handoff_agent(app, &fresh, &key, tx, proxy, false) {
+                    Ok(_) => {
+                        app.waiting_handoffs.remove(&key);
+                        if let Err(err) = crate::handoff::mark_unconfirmed(&mut fresh, &key) {
+                            eprintln!("omnix: update {key}: {err:#}");
                         }
-                        Err(err) => {
-                            let now = crate::control::epoch();
-                            let old = app
-                                .panes
-                                .get(&key)
-                                .map(|meta| meta.status.clone())
-                                .unwrap_or_default();
-                            if let Some(meta) = app.panes.get_mut(&key) {
-                                meta.status = "failed".into();
-                                meta.updated_at = now;
-                            }
-                            if let Some(meta) = app.panes.get(&key).cloned() {
-                                publish_status(app, &key, &meta, &old, "failed");
-                            }
-                            emit(
-                                &app.ui,
-                                "toast",
-                                &json!({"level": "error", "message": format!("Handoff failed to start: {err}")}),
-                            );
-                            persist_panes(app);
+                        if let Some(meta) = app.panes.get(&key) {
+                            emit(&app.ui, "paneState", &meta.json(&key));
                         }
                     }
+                    Err(err) => {
+                        close_pane_key(app, &key);
+                        emit(
+                            &app.ui,
+                            "toast",
+                            &json!({"level": "error", "message": format!("Handoff failed to start: {err}")}),
+                        );
+                    }
                 }
-            }
-            Msg::HandoffCancelled(key) => {
-                app.waiting_handoffs.remove(&key);
-                app.prompt_ready_since.remove(&key);
-                app.signal_buf.remove(&key);
-                app.last_signal.remove(&key);
-                if let Some(mut wait) = app.ptys.remove(&key) {
-                    let _ = wait.child.kill();
-                    let _ = wait.child.wait();
-                }
-                app.pane_procs.remove(&key);
-                if let Some(meta) = app.panes.get_mut(&key) {
-                    meta.status = "failed".into();
-                    meta.updated_at = crate::control::epoch();
-                }
-                if let Some(meta) = app.panes.get(&key).cloned() {
-                    publish_status(app, &key, &meta, "queued", "failed");
-                }
-                persist_panes(app);
             }
             Msg::Tick => {
+                // Wry has no portable change callback for pushState / fragment jumps.
+                #[cfg(not(target_os = "linux"))]
+                sync_browser(app);
                 let now = crate::control::epoch();
                 let stall_secs = std::env::var("OMNIX_STALL_SECONDS")
                     .ok()
@@ -3794,7 +4096,7 @@ fn drain(app: &mut App, rx: &Receiver<Msg>, tx: &Sender<Msg>, proxy: &EventLoopP
                 read_hook_states(app, tx, proxy);
                 let mut state = app.delivery(tx, proxy);
                 expire_pending_sends_state(&mut state, now);
-                if !app.pending_sends.is_empty() || !app.waiting_handoffs.is_empty() {
+                if !app.pending_sends.is_empty() {
                     persist_panes(app);
                 }
             }
@@ -3804,7 +4106,10 @@ fn drain(app: &mut App, rx: &Receiver<Msg>, tx: &Sender<Msg>, proxy: &EventLoopP
                 app.window.set_focus();
                 emit(&app.ui, "focusPane", &json!({ "paneKey": key }));
             }
-            Msg::SessionFound { key, id } => {
+            Msg::SessionFound { key, reader_id, id } => {
+                if app.pty_readers.get(&key) != Some(&reader_id) {
+                    continue;
+                }
                 let running = app.session_lookups.get_mut(&key);
                 if let Some(entry) = running {
                     entry.1 = false;
@@ -3813,20 +4118,27 @@ fn drain(app: &mut App, rx: &Receiver<Msg>, tx: &Sender<Msg>, proxy: &EventLoopP
                     adopt_session_id(app, &key, &id);
                 }
             }
-            Msg::PtyData { key, data } => {
-                let text_data = String::from_utf8_lossy(&data).into_owned();
-                let (is_agent, session_updated) =
-                    record_agent_tail(&mut app.panes, &mut app.pane_tails, &key, &text_data);
-                if session_updated {
-                    persist_panes(app);
+            Msg::PtyData {
+                key,
+                reader_id,
+                data,
+            } => {
+                if app.pty_readers.get(&key) != Some(&reader_id) {
+                    continue;
                 }
-                if is_agent {
-                    let watch_quota = app
-                        .panes
-                        .get(&key)
-                        .map(|m| !m.orchestrator)
-                        .unwrap_or(false)
-                        && !app.pane_quota_reported.contains(&key);
+                if app
+                    .panes
+                    .get(&key)
+                    .is_some_and(|meta| !meta.agent.is_empty() && !meta.read_only)
+                {
+                    let text_data = String::from_utf8_lossy(&data);
+                    let (_, session_updated) =
+                        record_agent_tail(&mut app.panes, &mut app.pane_tails, &key, &text_data);
+                    if session_updated {
+                        persist_panes(app);
+                    }
+                    let watch_quota =
+                        !app.panes[&key].orchestrator && !app.pane_quota_reported.contains(&key);
                     if watch_quota {
                         if let Some(ex) = app
                             .pane_tails
@@ -3918,50 +4230,74 @@ fn drain(app: &mut App, rx: &Receiver<Msg>, tx: &Sender<Msg>, proxy: &EventLoopP
                             let orch_key =
                                 find_orchestrator_pane(&app.panes, &app.ptys, &key, &parent_name);
                             if let Some(ok_key) = orch_key {
-                                if let Some(orch_pty) = app.ptys.get_mut(&ok_key) {
-                                    use std::io::Write;
-                                    let who = if handoff_name.is_empty() {
-                                        label_name.as_str()
-                                    } else {
-                                        handoff_name.as_str()
-                                    };
-                                    let notice = format!(
-                                        "\x1b[200~[omnix] worker {who} ({agent_name}) kehabisan kuota{}.{} Periksa `omnix events --kind agent-quota-exhausted` dan teruskan ke cadangan.\x1b[201~",
-                                        ex.reset_local
-                                            .as_deref()
-                                            .map(|r| format!(" (pulih {r})"))
-                                            .unwrap_or_default(),
-                                        wip_sha
-                                            .as_deref()
-                                            .map(|s| format!(" WIP commit: {s}."))
-                                            .unwrap_or_default(),
-                                    );
-                                    let _ = orch_pty.writer.write_all(notice.as_bytes());
-                                    let _ = orch_pty.writer.flush();
-                                    std::thread::sleep(Duration::from_millis(150));
-                                    let _ = orch_pty.writer.write_all(b"\r");
-                                    let _ = orch_pty.writer.flush();
-                                    crate::control::event(
-                                        "agent-quota-action",
-                                        json!({
-                                            "handoff": if handoff_name.is_empty() { Value::Null } else { json!(handoff_name) },
-                                            "pane": key,
-                                            "agent": agent_name,
-                                            "action": "notify-orchestrator",
-                                            "targetPane": ok_key,
-                                            "wipSha": wip_sha,
-                                            "ok": true,
+                                let who = if handoff_name.is_empty() {
+                                    label_name.as_str()
+                                } else {
+                                    handoff_name.as_str()
+                                };
+                                let notice = format!(
+                                    "\x1b[200~[omnix] worker {who} ({agent_name}) kehabisan kuota{}.{} Periksa `omnix events --kind agent-quota-exhausted` dan teruskan ke cadangan.\x1b[201~",
+                                    ex.reset_local
+                                        .as_deref()
+                                        .map(|r| format!(" (pulih {r})"))
+                                        .unwrap_or_default(),
+                                    wip_sha
+                                        .as_deref()
+                                        .map(|s| format!(" WIP commit: {s}."))
+                                        .unwrap_or_default(),
+                                );
+                                // Use the same delayed Enter and pane-token checks as agent send.
+                                // Never sleep on the window thread or interleave two pastes.
+                                let result = write_agent_input(
+                                    app,
+                                    &ok_key,
+                                    &notice,
+                                    "message",
+                                    send_token(),
+                                    tx,
+                                    proxy,
+                                );
+                                if let Err(err) = &result {
+                                    emit(
+                                        &app.ui,
+                                        "toast",
+                                        &json!({
+                                            "level": "warn",
+                                            "message": format!("Could not notify {ok_key} about {who}: {err}"),
                                         }),
                                     );
                                 }
+                                crate::control::event(
+                                    "agent-quota-action",
+                                    json!({
+                                        "handoff": if handoff_name.is_empty() { Value::Null } else { json!(handoff_name) },
+                                        "pane": key,
+                                        "agent": agent_name,
+                                        "action": "notify-orchestrator",
+                                        "targetPane": ok_key,
+                                        "wipSha": wip_sha,
+                                        "ok": result.is_ok(),
+                                        "error": result.err().map(|err| err.to_string()),
+                                    }),
+                                );
                             }
                         }
                     }
                     process_agent_chunk(app, &key, &text_data, tx, proxy);
                 }
-                chunks.entry(key).or_default().extend_from_slice(&data);
+                match chunks.entry((key, reader_id)) {
+                    Entry::Occupied(mut chunk) => chunk.get_mut().extend_from_slice(&data),
+                    Entry::Vacant(chunk) => {
+                        chunk.insert(data);
+                    }
+                }
             }
-            Msg::PtyExit { key } => exited.push(key),
+            Msg::PtyExit { key, reader_id } => exited.push((key, reader_id)),
+            Msg::PtyReaped {
+                key,
+                reader_id,
+                code,
+            } => finish_pty(app, &key, reader_id, code),
             Msg::Probe(url) => probe(&app.ui, &url),
             Msg::StartTest => start_selftest(&app.ui, &app.root),
             Msg::Reply(id, result) => reply(&app.ui, id, result),
@@ -3969,65 +4305,53 @@ fn drain(app: &mut App, rx: &Receiver<Msg>, tx: &Sender<Msg>, proxy: &EventLoopP
                 let _ = app.ui.evaluate_script(DEEP_JS);
             }
             Msg::Finish(ok) => {
+                shutdown(app);
                 println!("selftest: {}", if ok { "PASS" } else { "FAIL" });
                 use std::io::Write;
                 let _ = std::io::stdout().flush();
                 std::process::exit(if ok { 0 } else { 1 });
             }
         }
+        if started.elapsed() >= Duration::from_millis(4) {
+            break;
+        }
     }
-    for (key, data) in chunks {
-        emit(
-            &app.ui,
-            "ptyData",
-            &json!({ "paneKey": key, "dataBase64": base64(&data) }),
+    for ((key, reader_id), data) in chunks {
+        if app.pty_readers.get(&key) != Some(&reader_id) {
+            continue;
+        }
+        // Base64 is already safe inside a JSON string. Escape only the pane key,
+        // not the entire payload twice for every terminal read.
+        let js = format!(
+            r#"window.__omnix&&window.__omnix.emit("ptyData",{{"paneKey":{},"dataBase64":"{}"}});"#,
+            js_escape(&key),
+            base64(&data)
         );
+        let _ = app.ui.evaluate_script(&js);
     }
-    for key in exited {
-        let mut code = 0i64;
-        if let Some(mut session) = app.ptys.remove(&key) {
-            if let Ok(Some(status)) = session.child.try_wait() {
-                code = status.exit_code() as i64;
-            } else {
-                // Reap after killing so no `[agy] <defunct>` is left behind.
-                let _ = session.child.kill();
-                if let Ok(status) = session.child.wait() {
-                    code = status.exit_code() as i64;
-                }
-            }
+    for (key, reader_id) in exited {
+        if app.pty_readers.get(&key) != Some(&reader_id) {
+            continue;
         }
-        clear_pane_delivery_state(app, &key);
-        let old = app
-            .panes
-            .get(&key)
-            .map(|meta| meta.status.clone())
-            .unwrap_or_default();
-        if let Some(meta) = app.panes.get_mut(&key) {
-            meta.status = if code == 0 { "done" } else { "failed" }.into();
-            meta.exit_code = Some(code);
-            meta.updated_at = crate::control::epoch();
-            let snapshot = meta.clone();
-            if !snapshot.handoff.is_empty() {
-                crate::handoff::mark_exited(&snapshot.handoff, code);
-            }
-            crate::control::event(
-                "agent-exited",
-                json!({
-                    "pane": key.clone(),
-                    "handoff": snapshot.handoff,
-                    "agent": snapshot.agent,
-                    "title": snapshot.title,
-                    "code": code,
-                    "live": false,
-                }),
-            );
+        let Some(mut session) = app.ptys.remove(&key) else {
+            continue;
+        };
+        if let Ok(Some(status)) = session.child.try_wait() {
+            finish_pty(app, &key, reader_id, i64::from(status.exit_code()));
+        } else {
+            let (tx, proxy) = (tx.clone(), proxy.clone());
+            app.stopping_ptys.push(std::thread::spawn(move || {
+                let code = stop_pty(session);
+                let _ = tx.send(Msg::PtyReaped {
+                    key,
+                    reader_id,
+                    code,
+                });
+                let _ = proxy.send_event(UserEvent::Wake);
+            }));
         }
-        if let Some(meta) = app.panes.get(&key).cloned() {
-            publish_status(app, &key, &meta, &old, &meta.status);
-        }
-        persist_panes(app);
-        emit(&app.ui, "ptyExit", &json!({ "paneKey": key, "code": code }));
     }
+    app.stopping_ptys.retain(|job| !job.is_finished());
     if app.keep_awake.mode() == crate::keep_awake::Mode::Agent {
         let working = agent_working(app);
         app.keep_awake.update(working);
@@ -4208,6 +4532,14 @@ pub fn run() -> Result<()> {
             window.inner_size().height,
         ))
         .with_custom_protocol("omnix".into(), |_id, req| serve(req))
+        // Never carry the privileged IPC bridge to an external page. WebView2
+        // maps the custom protocol to an HTTP origin on Windows.
+        .with_navigation_handler(|url| {
+            url.starts_with("omnix://localhost/")
+                || (cfg!(windows) && url.starts_with("http://omnix.localhost/"))
+                || url == "about:blank"
+        })
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_on_page_load_handler(move |event, url| {
             if std::env::var_os("OMNIX_GUI_PROBE").is_some() {
                 println!(
@@ -4241,16 +4573,25 @@ pub fn run() -> Result<()> {
     keeps one focus chain and lets GTK stretch the page with the window;
     a gtk::Fixed leaves it stuck at its first allocation. */
     #[cfg(target_os = "linux")]
-    let ui = {
+    let (ui, browser_slot) = {
+        use gtk::prelude::*;
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
 
         let vbox = window
             .default_vbox()
             .context("tao window has no default vbox")?;
-        ui_builder
-            .build_gtk(vbox)
-            .context("create ui webview: is WEBKIT_DISABLE_COMPOSITING_MODE needed?")?
+        let overlay = gtk::Overlay::new();
+        vbox.pack_start(&overlay, true, true, 0);
+        overlay.show();
+        let ui = ui_builder
+            .build_gtk(&overlay)
+            .context("create ui webview: is WEBKIT_DISABLE_COMPOSITING_MODE needed?")?;
+        let slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        slot.set_halign(gtk::Align::Start);
+        slot.set_valign(gtk::Align::Start);
+        overlay.add_overlay(&slot);
+        (ui, slot)
     };
     #[cfg(not(target_os = "linux"))]
     let ui = ui_builder
@@ -4279,7 +4620,12 @@ pub fn run() -> Result<()> {
         content_rect: (0.0, 0.0, w, h),
         content_visible: false,
         browser_ctx: None,
+        #[cfg(target_os = "linux")]
+        browser_slot,
+        browser_state: None,
         ptys: HashMap::new(),
+        stopping_ptys: Vec::new(),
+        pty_readers: HashMap::new(),
         pane_procs: HashMap::new(),
         panes: BTreeMap::new(),
         pane_tails: HashMap::new(),
@@ -4300,23 +4646,6 @@ pub fn run() -> Result<()> {
         quit: false,
     };
 
-    let control_tx = tx.clone();
-    let control_proxy = std::sync::Arc::new(std::sync::Mutex::new(proxy.clone()));
-    match crate::control::start(&crate::control::runtime_dir(), &app.root, move |request| {
-        let (reply_tx, reply_rx) = channel::<Value>();
-        if control_tx.send(Msg::Control(request, reply_tx)).is_err() {
-            return json!({ "ok": false, "error": "window is closing" });
-        }
-        if let Ok(proxy) = control_proxy.lock() {
-            let _ = proxy.send_event(UserEvent::Wake);
-        }
-        reply_rx
-            .recv_timeout(Duration::from_secs(60))
-            .unwrap_or_else(|_| json!({ "ok": false, "error": "control timed out" }))
-    }) {
-        Ok(server) => app.ctrl = Some(server),
-        Err(err) => eprintln!("omnix: control socket disabled: {err}"),
-    }
     persist_panes(&app);
 
     event_loop.run(move |event, _, control_flow| {
@@ -4333,7 +4662,9 @@ pub fn run() -> Result<()> {
                 event: WindowEvent::Focused(true),
                 ..
             } => {
-                let _ = app.ui.focus();
+                if !app.content_visible {
+                    let _ = app.ui.focus();
+                }
             }
             Event::WindowEvent {
                 event: WindowEvent::Resized(physical),
@@ -4342,11 +4673,14 @@ pub fn run() -> Result<()> {
                 let logical = physical.to_logical::<f64>(app.window.scale_factor());
                 app.size = (logical.width, logical.height);
                 let _ = app.ui.set_bounds(px_rect(physical.width, physical.height));
-                if app.content.is_some() {
+                if let Some(view) = app.content.as_ref().filter(|_| app.content_visible) {
                     let (x, y, w, h) = app.content_rect;
-                    let h = h.min((logical.height - y).max(1.0));
-                    let w = w.min((logical.width - x).max(1.0));
-                    app.content_rect = (x, y, w, h);
+                    let _ = view.set_bounds(rect(
+                        x,
+                        y,
+                        w.min(logical.width - x),
+                        h.min(logical.height - y),
+                    ));
                 }
             }
             Event::WindowEvent {
@@ -4373,7 +4707,8 @@ mod tests {
     use super::{
         DeliveryState, PROMPT_SETTLE_SECS, PaneMeta, PendingSend, deliver_pending_prompt_state,
         expire_pending_sends_state, find_orchestrator_pane, process_agent_chunk_state,
-        prompt_settled, record_agent_tail, send_pending_enter_state, signal_status,
+        prompt_settled, push_rolling_window, record_agent_tail, send_pending_enter_state,
+        signal_status,
     };
     use std::collections::{BTreeMap, HashMap, HashSet};
     use std::path::PathBuf;
@@ -4608,6 +4943,18 @@ finally:
                 "paste written; waiting for Enter and output"
             );
             assert!(
+                super::write_agent_input_state(
+                    &mut state,
+                    &pane_key,
+                    "second message",
+                    "message",
+                    "new-token".into()
+                )
+                .unwrap_err()
+                .to_string()
+                .contains("previous message")
+            );
+            assert!(
                 !event_rows()
                     .iter()
                     .any(|r| r["kind"] == "handoff-delivered"),
@@ -4827,6 +5174,7 @@ finally:
             find_orchestrator_pane(&panes, &ptys, "ho:worker", "").as_deref(),
             Some("ho:aaa-other")
         );
+        assert!(find_orchestrator_pane(&panes, &ptys, "ho:worker", "missing").is_none());
         for (_, mut p) in ptys.drain() {
             let _ = p.child.kill();
             let _ = p.child.wait();
@@ -4872,6 +5220,33 @@ finally:
             !prompt_settled(since, since - 1),
             "a clock step back never fires early"
         );
+    }
+
+    #[test]
+    fn split_osc_signals_are_consumed_once() {
+        for end in ["\x07", "\x1b\\"] {
+            let frame = format!("\x1b]7501;state=working:cwd=C:\\work:app=codex{end}");
+            for i in 0..frame.len() {
+                let mut buf = String::new();
+                assert!(super::next_agent_signal(&mut buf, &frame[..i]).is_none());
+                assert_eq!(
+                    super::next_agent_signal(&mut buf, &frame[i..])
+                        .unwrap()
+                        .state,
+                    "working"
+                );
+                assert!(super::next_agent_signal(&mut buf, "plain output").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn rolling_tail_keeps_a_split_title_out_of_quota_detection() {
+        let mut tail = "x".repeat(4200);
+        push_rolling_window(&mut tail, "\x1b]0;codex status 429\x07");
+        push_rolling_window(&mut tail, &"x".repeat(4085));
+        assert!(crate::usage::detect_exhaustion(&tail).is_none());
+        assert!(tail.ends_with('x'));
     }
 
     #[test]

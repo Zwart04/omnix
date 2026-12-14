@@ -53,6 +53,10 @@ if [ -z "$BINARY" ]; then
     BINARY=$ROOT_DIR/target/release/omnix
 fi
 [ -f "$BINARY" ] || die "binary not found: $BINARY (build it with: cargo build --release)"
+case $(LC_ALL=C file -Lb -- "$BINARY") in
+    'ELF 64-bit LSB '*'executable, x86-64,'*) ;;
+    *) die "expected an x86-64 Linux binary: $BINARY" ;;
+esac
 
 if [ -z "$VERSION" ]; then
     VERSION=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$ROOT_DIR/Cargo.toml" | head -n 1)
@@ -90,7 +94,7 @@ SIZE=$(du -sb "$STAGE/usr" | cut -f1)
 cat >"$STAGE/.PKGINFO" <<EOF
 pkgname = $APP
 pkgbase = $APP
-pkgver = $VERSION-1
+pkgver = $(printf '%s' "$VERSION" | sed 's/-beta$/beta/')-1
 pkgdesc = Light workbench for worktrees, agent sessions, and browsers
 url = https://github.com/Zwart04/omnix
 builddate = $(date +%s)

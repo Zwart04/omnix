@@ -14,6 +14,7 @@ function fakeEl(tag) {
     value: '',
     checked: false,
     hidden: false,
+    inert: false,
     title: '',
     disabled: false,
     type: '',
@@ -26,20 +27,22 @@ function fakeEl(tag) {
     handlers: {},
     parentNode: null,
     classList: {
-      set: new Set(),
-      add(c) { this.set.add(c); },
-      remove(c) { this.set.delete(c); },
-      toggle(c, force) {
-        const on = force === undefined ? !this.set.has(c) : !!force;
-        if (on) this.set.add(c); else this.set.delete(c);
-        return on;
+      add(...names) { this.write(new Set([...this.read(), ...names])); },
+      remove(...names) {
+        const set = this.read();
+        for (const name of names) set.delete(name);
+        this.write(set);
       },
-      contains(c) { return this.set.has(c); }
+      toggle(name, force = !this.contains(name)) {
+        if (force) this.add(name); else this.remove(name);
+        return force;
+      },
+      contains(name) { return this.read().has(name); },
+      read() { return new Set(node.className.split(/\s+/).filter(Boolean)); },
+      write(set) { node.className = [...set].join(' '); }
     },
     appendChild(child) {
-      if (child.parentNode && child.parentNode !== node) {
-        child.parentNode.children = child.parentNode.children.filter((x) => x !== child);
-      }
+      if (child.parentNode) child.parentNode.removeChild(child);
       child.parentNode = node;
       node.children.push(child);
       return child;
@@ -47,9 +50,12 @@ function fakeEl(tag) {
     removeChild(child) {
       node.children = node.children.filter((x) => x !== child);
       child.parentNode = null;
+      if (global.document?.activeElement === child) global.document.activeElement = null;
       return child;
     },
     insertBefore(child, before) {
+      if (child === before) return child;
+      if (child.parentNode) child.parentNode.removeChild(child);
       const at = node.children.indexOf(before);
       node.children.splice(at < 0 ? node.children.length : at, 0, child);
       child.parentNode = node;
@@ -63,8 +69,11 @@ function fakeEl(tag) {
     removeAttribute(key) { delete node.attrs[key]; },
     querySelector() { return null; },
     contains(other) { return node === other || node.children.some((c) => c.contains && c.contains(other)); },
-    querySelectorAll() { return []; },
+    querySelectorAll(selector) {
+      return selector === '.fx-row' ? node.children.filter((child) => child.classList.contains('fx-row')) : [];
+    },
     focus() { global.document.activeElement = node; },
+    select() {},
     getBoundingClientRect() { return { x: 10, y: 20, width: 400, height: 300 }; }
   };
   // browser semantics: assigning textContent replaces every child
@@ -95,10 +104,11 @@ const byId = new Map();
   'app', 'app-version', 'sidebar', 'workspace-list', 'tab-list', 'panes', 'tabstrip',
   'conflict-banner',
   'side-resize', 'hist-resize',
-  'tabstrip-tabs', 'new-project', 'pane-empty', 'pane-empty-terminal', 'pane-empty-browser',
+  'tabstrip-scroll', 'tabstrip-tabs', 'new-project', 'pane-empty', 'pane-empty-terminal', 'pane-empty-browser',
   'project-modal', 'project-close', 'project-cancel', 'project-add', 'project-path', 'project-error',
   'tab-new', 'tab-new-menu', 'strip-command', 'tab-new-terminal', 'tab-new-browser',
   'browser-url', 'browser-open', 'browser-engine', 'browser-native', 'browser-text',
+  'browser-back', 'browser-forward', 'browser-reload',
   'search-form', 'search-query', 'search-conversation', 'search-agent', 'search-results', 'search-meta',
   'handoff-form', 'handoff-name', 'handoff-agent', 'handoff-base', 'handoff-prompt', 'handoff-result',
   'docs-frame', 'toasts', 'statusbar', 'status-left', 'update-chip',
@@ -107,6 +117,8 @@ const byId = new Map();
   'history-filter', 'history-sort', 'history-collapse-all', 'history-time',
   'project-tree', 'project-refresh', 'project-add-icon', 'side-search', 'side-toggle', 'side-settings',
   'rs-tab-files', 'rs-tab-agents', 'files-pane', 'files-tree', 'files-root', 'files-refresh', 'files-results',
+  'files-query', 'files-mode-names', 'files-mode-contents',
+  'files-preview', 'preview-name', 'preview-close', 'preview-open', 'preview-status', 'preview-body',
   'side-support', 'rail-agents',
   'win-min', 'win-max', 'win-close',
   'side-workspace', 'workspace-group', 'workspace-group-body', 'workspace-collapse',
@@ -205,6 +217,7 @@ const settingsNavButtons = ['general', 'agents', 'plugins', 'dev', 'about'].map(
 
 const posted = [];
 const docHandlers = {};
+const windowHandlers = {};
 
 const storage = new Map();
 storage.set('omnix.sideW', '310');
@@ -236,7 +249,8 @@ global.window = {
   TextDecoder: class FakeDecoder {
     decode(bytes) { return Buffer.from(bytes).toString('utf8'); }
   },
-  addEventListener() {},
+  addEventListener(type, fn) { windowHandlers[type] = fn; },
+  removeEventListener(type, fn) { if (windowHandlers[type] === fn) delete windowHandlers[type]; },
   Terminal: class FakeTerminal {
     constructor(options) {
       this.options = options;
@@ -248,6 +262,7 @@ global.window = {
       (window.Terminal.instances || (window.Terminal.instances = [])).push(this);
     }
     open() {}
+    focus() { this.focusCount = (this.focusCount || 0) + 1; }
     loadAddon() {}
     onData(fn) { this.dataHandlers.push(fn); }
     onResize(fn) { this.resizeHandlers.push(fn); }
@@ -378,6 +393,16 @@ require('./app.js');
     window.__omnix.emit('paneOpen', { paneKey: 'worker-path', cwd: underCheckout, title: 'worker-path' });
     assert.ok(byClass('workspace-list', 'proj').find((n) => n.className.includes('is-active'))
       .children[0].attrs['aria-label'].endsWith(checkout), 'nested checkout beats disk root regardless of path spelling');
+    window.__omnix.emit('showFile', { paneKey: 'worker-path', path: 'My File.png' });
+    assert.strictEqual(lastReq('fsPreview').args.root, checkout);
+    assert.strictEqual(lastReq('fsPreview').args.path, 'sub/My File.png');
+    window.__omnix.emit('paneOpen', { paneKey: 'unicode', cwd: underCheckout + '/İzin', title: 'unicode' });
+    window.__omnix.emit('showFile', { paneKey: 'unicode', path: 'demo.txt' });
+    assert.strictEqual(lastReq('fsPreview').args.path, 'sub/İzin/demo.txt');
+    byId.get('rs-tab-agents').handlers.click();
+    window.__omnix.reply(lastReq('fsPreview').id, true, '{"text":"old checkout"}');
+    await tick();
+    assert.strictEqual(byId.get('preview-body').textContent, '', 'leaving Files discards the pending preview');
     console.log('selftest ok: notification choices and folder paths for ' + platform);
     process.exit(0);
   }
@@ -751,8 +776,7 @@ require('./app.js');
   byId.get('history-search').value = 'resize';
   byId.get('history-search').handlers.input(noop());
   await new Promise((r) => setTimeout(r, 260));
-  req = posted[posted.length - 1];
-  assert.strictEqual(req.cmd, 'historySessions', 'search reloads sessions');
+  req = lastReq('historySessions');
   assert.strictEqual(req.args.query, 'resize', 'debounced query forwarded');
   window.__omnix.reply(req.id, true, '{"scope":"all","root":"/repo","total":0,"sessions":[]}');
   await tick();
@@ -781,7 +805,8 @@ require('./app.js');
   byId.get('history-search').value = '';
   byId.get('history-search').handlers.input(noop());
   await new Promise((r) => setTimeout(r, 260));
-  req = posted[posted.length - 1];
+  req = lastReq('historySessions');
+  assert.ok(!req.args.query, 'clearing search loads unfiltered sessions');
   window.__omnix.reply(req.id, true, JSON.stringify({
     scope: 'all',
     root: '/repo',
@@ -807,6 +832,9 @@ require('./app.js');
 
   // ---- tab strip create and close ----
   assert.strictEqual(byId.get('tabstrip-tabs').children.length, 1, 'tab strip shows the new tab');
+  const stripScroll = Object.assign(byId.get('tabstrip-scroll'), { clientWidth: 300, scrollWidth: 540, scrollLeft: 120 });
+  stripScroll.handlers.wheel({ deltaX: 0, deltaY: -3, deltaMode: 1, preventDefault: noop });
+  assert.equal(stripScroll.scrollLeft, 48, 'wheel moves overflow tabs back into view');
   const stripClose = all(byId.get('tabstrip-tabs'), (n) => n.className === 'strip-close')[0];
   stripClose.handlers.click({ stopPropagation: noop() });
   await tick();
@@ -956,13 +984,21 @@ require('./app.js');
   window.__omnix.reply(splitKill.id, true, '{"ok":true}');
   await tick();
 
-  // a pane header can close its own pane; one survivor drops the split wrapper
+  // Closing one pane in a background split must not uncover its sibling.
+  const remainingPane = splitWraps[0].children[0];
+  window.__omnix.emit('paneOpen', { paneKey: 'foreground', title: 'Foreground' });
   const headClose = byClass('panes', 'pane-head-close')[1];
   headClose.handlers.click({ stopPropagation: noop });
   await answerBusy(false);
   const headKill = posted[posted.length - 1];
   assert.strictEqual(headKill.cmd, 'ptyKill', 'header close kills its pty');
   assert.strictEqual(byClass('panes', 'pane-split').length, 0, 'last pair unwraps to one pane');
+  assert.ok(remainingPane.hidden, 'background survivor cannot cover the active terminal');
+  window.__omnix.emit('paneClosed', { paneKey: 'foreground' });
+  assert.strictEqual(remainingPane.hidden, false, 'survivor becomes visible on activation');
+  window.__omnix.emit('paneOpen', { paneKey: 'foreground', title: 'Reopened' });
+  assert.ok(remainingPane.hidden, 'a reused pane key opens a fresh terminal');
+  window.__omnix.emit('paneClosed', { paneKey: 'foreground' });
   window.__omnix.reply(headKill.id, true, '{"ok":true}');
   await tick();
 
@@ -996,6 +1032,10 @@ require('./app.js');
   assert.ok(!byId.get('app').classList.contains('hist-collapsed'), 'history panel reopens');
   assert.strictEqual(byId.get('app').style['--hist-w'], '340px',
     'the saved history width comes back when the panel reopens');
+  window.innerWidth = 760;
+  byId.get('hist-resize').handlers.keydown({ key: 'ArrowLeft', preventDefault() {} });
+  assert.strictEqual(byId.get('app').style['--hist-w'], '220px', 'narrow windows cap history at its minimum beside a wide sidebar');
+  delete window.innerWidth;
 
   // ---- settings / agents ----
   panelButtons[3].handlers.click(noop());
@@ -1322,7 +1362,7 @@ require('./app.js');
   window.__omnix.reply(lastReq('historyScan').id, true, '{"agents":[]}');
   await tick();
   window.__omnix.reply(lastReq('historySessions').id, true, JSON.stringify({scope:'all', total:1, sessions:[{
-    agent:'claude', sessionId:'uuid-1', title:'wire indexed history', cwd:'/repo'
+    rowId: 41, agent:'claude', sessionId:'uuid-1', title:'wire indexed history', cwd:'/repo'
   }]}));
   await tick();
   byId.get('search-query').value = 'outdated query';
@@ -1353,6 +1393,7 @@ require('./app.js');
   assert.strictEqual(handoffReq.args.agent, 'codex');
   assert.strictEqual(handoffReq.args.sourceAgent, 'claude');
   assert.strictEqual(handoffReq.args.sessionId, 'uuid-1');
+  assert.strictEqual(handoffReq.args.rowId, 41, 'handoff targets the selected indexed row');
   assert.strictEqual(handoffReq.args.context, 'focused');
   window.__omnix.reply(handoffReq.id, true,
     '{"agent":"codex","cwd":"/repo","brief":"/repo/.omnix/handoffs/1-to-codex.md",' +
@@ -1383,13 +1424,20 @@ require('./app.js');
   const handoffSubmit = posted.filter((r) => r.cmd === 'ptyWrite').pop();
   assert.strictEqual(handoffSubmit.args.data, '\r',
     'the prompt is submitted after the paste settles');
+  window.__omnix.reply(handoffSubmit.id, true, '{"ok":true}');
+  await tick();
+  window.__omnix.emit('paneClosed', { paneKey: handoffSpawn.args.paneKey });
 
   byId.get('tab-new').handlers.click(noop());
-  byId.get('tab-new-menu').children[1].handlers.click(noop());
+  byId.get('tab-new-menu').children.find(row => row.textContent === 'Browser').handlers.click(noop());
   byId.get('browser-url').value = 'ftp://example.com';
   byId.get('browser-open').handlers.click(noop());
   await tick();
   assert.ok(!posted.some((r) => r.cmd === 'browserOpen'), 'ftp URL rejected');
+  byId.get('browser-url').value = 'http://localhost:99999';
+  byId.get('browser-open').handlers.click(noop());
+  window.__omnix.emit('browserNav', { open: true, url: 'javascript:alert(1)' });
+  assert.ok(!posted.some(r => r.cmd === 'browserOpen'), 'malformed URL and unsafe navigation rejected');
 
   byId.get('browser-url').value = 'example.com';
   byId.get('browser-engine').value = 'native';
@@ -1399,9 +1447,85 @@ require('./app.js');
   assert.strictEqual(openReq.cmd, 'browserOpen');
   assert.strictEqual(openReq.args.url, 'https://example.com', 'scheme added');
   assert.deepStrictEqual(openReq.args.rect, { x: 10, y: 20, width: 400, height: 300 }, 'content rect sent');
+  assert.strictEqual(openReq.args.visible, false, 'native child starts hidden');
+  panelButtons[0].handlers.click(noop());
+  const beforeOldBrowserReply = posted.length;
   window.__omnix.reply(openReq.id, true, '{"url":"https://example.com"}');
   await tick();
+  assert.ok(!posted.slice(beforeOldBrowserReply).some(r => r.cmd === 'browserBounds' && r.args.visible),
+    'late browser reply cannot cover a different tab');
+  byId.get('tab-new').handlers.click(noop());
+  byId.get('tab-new-menu').children.find(row => row.textContent === 'Browser').handlers.click(noop());
+  assert.strictEqual(lastReq('browserBounds').args.visible, true, 'returning shows the existing child');
+  const slot = byId.get('browser-native');
+  const originalRect = slot.getBoundingClientRect;
+  slot.getBoundingClientRect = () => ({ x: 10, y: 50, width: 400, height: 270 });
+  windowHandlers.resize();
+  assert.strictEqual(lastReq('browserBounds').args.rect.y, 50, 'resize uses the current browser slot');
+  slot.getBoundingClientRect = () => ({ x: 10, y: 50, width: 400, height: 0 });
+  windowHandlers.resize();
+  assert.strictEqual(lastReq('browserBounds').args.visible, false, 'zero-height slot hides the native child');
+  slot.getBoundingClientRect = originalRect;
+  windowHandlers.resize();
+  assert.strictEqual(lastReq('browserBounds').args.visible, true);
 
+  const address = byId.get('browser-url');
+  const redirected = 'https://example.com/docs#start';
+  window.__omnix.emit('browserState', { url: redirected, back: true, forward: false });
+  assert.strictEqual(address.value, redirected, 'redirect updates address');
+  assert.strictEqual(byId.get('browser-forward').disabled, true);
+  windowHandlers.resize();
+  assert.strictEqual(lastReq('browserOpen'), openReq, 'resize preserves native history after a redirect');
+  for (const action of ['back', 'forward', 'reload']) {
+    const button = byId.get('browser-' + action);
+    assert.strictEqual(button.disabled, false, action + ' available');
+    button.handlers.click(noop());
+    const nav = lastReq('browserNavigate');
+    assert.strictEqual(nav.args.action, action);
+    window.__omnix.reply(nav.id, true, '{}');
+    const back = action === 'back';
+    window.__omnix.emit('browserState', { url: back ? 'https://example.com/' : redirected, back: !back, forward: back });
+  }
+  address.focus();
+  address.value = 'localhost:3000';
+  window.__omnix.emit('browserState', { url: 'https://example.com/docs#next', back: true });
+  assert.strictEqual(address.value, 'localhost:3000', 'native updates do not overwrite typing');
+  address.handlers.keydown({ key: 'Escape' });
+  assert.strictEqual(address.value, 'https://example.com/docs#next');
+
+  const browserEngine = byId.get('browser-engine');
+  browserEngine.value = 'lightpanda';
+  browserEngine.handlers.change();
+  window.__omnix.emit('browserState', { url: redirected, back: true });
+  assert.strictEqual(address.value, 'https://example.com/docs#next', 'late navigation cannot change text engine');
+  assert.ok(byId.get('browser-back').disabled && byId.get('browser-reload').disabled);
+  byId.get('browser-url').value = 'https://example.com/old';
+  byId.get('browser-open').handlers.click(noop());
+  const staleFetch = lastReq('browserFetch');
+  byId.get('browser-url').value = 'https://example.com/new';
+  byId.get('browser-open').handlers.click(noop());
+  const latestFetch = lastReq('browserFetch');
+  window.__omnix.reply(latestFetch.id, true, '{"text":"new page"}');
+  window.__omnix.reply(staleFetch.id, false, '{"message":"old page failed"}');
+  await tick();
+  assert.strictEqual(byId.get('browser-text').textContent, 'new page');
+  browserEngine.value = 'native';
+  browserEngine.handlers.change();
+  window.__omnix.reply(lastReq('browserOpen').id, true, '{"url":"https://example.com/new"}');
+  await tick();
+
+  address.value = 'https://example.com/unavailable';
+  byId.get('browser-open').handlers.click(noop());
+  const failedOpen = lastReq('browserOpen');
+  window.__omnix.reply(failedOpen.id, false, '{"message":"native view unavailable"}');
+  await tick();
+  windowHandlers.resize();
+  assert.strictEqual(lastReq('browserOpen'), failedOpen, 'resize does not retry a failed page');
+  byId.get('browser-open').handlers.click(noop());
+  assert.notStrictEqual(lastReq('browserOpen').id, failedOpen.id);
+  assert.strictEqual(lastReq('browserOpen').args.url, 'https://example.com/unavailable');
+  window.__omnix.reply(lastReq('browserOpen').id, true, JSON.stringify({url: address.value}));
+  await tick();
   // adding a project: native folder dialog -> projectAdd -> refresh -> terminal there
   byId.get('side-search').value = 'not-this-project';
   byId.get('side-search').handlers.input(noop());
@@ -1497,10 +1621,64 @@ require('./app.js');
   await tick();
   assert.match(byId.get('files-tree').textContent, /fresh/);
   assert.doesNotMatch(byId.get('files-tree').textContent, /stale/);
+  const fileStatus = lastReq('fsStatus');
+  const existingDir = all(byId.get('files-tree'), (n) => n.dataset.path === 'constructor')[0];
+  window.__omnix.reply(fileStatus.id, true, '{"repo":true,"status":{"constructor":"U"},"ignored":[]}');
+  await tick();
+  assert.ok(existingDir.classList.contains('git-U'), 'untracked folder shows its own Git badge');
+  assert.strictEqual(all(byId.get('files-tree'), (n) => n.dataset.path === 'constructor')[0], existingDir,
+    'Git status patches the existing focus target');
+  const fileRow = all(byId.get('files-tree'), n => n.dataset.path === 'fresh')[0];
+  const previewClick = () => byId.get('files-tree').handlers.click({ target: { closest: () => fileRow }, detail: 1 });
+  previewClick();
+  const oldPreview = lastReq('fsPreview');
+  assert.strictEqual(oldPreview.args.root, featSpawn.args.cwd);
+  previewClick();
+  assert.strictEqual(lastReq('fsPreview').id, oldPreview.id, 'a pending file preview is shared');
+  const anotherFile = { dataset: { path: 'other.txt' } };
+  byId.get('files-tree').handlers.keydown({ target: { closest: () => anotherFile }, key: ' ', preventDefault: noop });
+  assert.strictEqual(lastReq('fsPreview').args.path, 'other.txt');
+  window.__omnix.reply(lastReq('fsPreview').id, true, JSON.stringify({ text: '<script>bad()</script>', truncated: true }));
+  window.__omnix.reply(oldPreview.id, true, '{"text":"stale"}');
+  await tick();
+  const previewBody = byId.get('preview-body');
+  assert.strictEqual(previewBody.children[0].tagName, 'pre');
+  assert.strictEqual(previewBody.textContent, '<script>bad()</script>');
+  assert.match(byId.get('preview-status').textContent, /128 KiB/);
+  previewClick();
+  window.__omnix.reply(lastReq('fsPreview').id, true, JSON.stringify({ mime: 'image/png', data: 'aGk=', width: 2, height: 4 }));
+  await tick();
+  assert.strictEqual(previewBody.children[0].src, 'data:image/png;base64,aGk=');
+  byId.get('preview-close').handlers.click();
+  assert.strictEqual(previewBody.children.length, 0);
+  assert.ok(byId.get('files-preview').hidden);
+  previewClick();
+  byId.get('files-pane').handlers.keydown({ key: 'Escape', preventDefault: noop });
+  window.__omnix.reply(lastReq('fsPreview').id, true, '{"text":"stale"}');
+  await tick();
+  assert.strictEqual(previewBody.textContent, '', 'late preview cannot reopen after Escape');
+  const fileQuery = byId.get('files-query');
+  fileQuery.value = 'fresh';
+  fileQuery.handlers.input();
+  await new Promise(r => setTimeout(r, 170));
+  window.__omnix.reply(lastReq('fsSearch').id, true, '{"total":1,"results":[{"path":"fresh"}]}');
+  await tick();
+  assert.ok(byClass('files-results', 'fx-hit').length > 0);
+  fileQuery.value = 'other';
+  fileQuery.handlers.input();
+  assert.strictEqual(byClass('files-results', 'fx-hit').length, 0, 'old file hits stop being clickable immediately');
+  await new Promise(r => setTimeout(r, 170));
+  window.__omnix.reply(lastReq('fsSearch').id, false, '{"message":"git timed out"}');
+  await tick();
+  assert.match(byId.get('files-results').textContent, /git timed out/);
+  fileQuery.value = '';
+  fileQuery.handlers.input();
   const ctor = all(byId.get('files-tree'), (n) => n.dataset.path === 'constructor')[0];
   byId.get('files-tree').handlers.click({ target: { closest: () => ctor } });
   assert.strictEqual(lastReq('fsList').args.path, 'constructor', 'real directory names never collide with map methods');
-  byId.get('rs-tab-agents').handlers.click(noop());
+  byId.get('rs-tab-files').handlers.keydown({ key: 'ArrowRight', preventDefault: noop });
+  assert.strictEqual(document.activeElement, byId.get('rs-tab-agents'));
+  assert.strictEqual(byId.get('files-pane').hidden, true);
   const primaryBefore = posted.length;
   treeRows[0].handlers.click(noop());
   await tick();
@@ -1615,9 +1793,9 @@ require('./app.js');
   let stripTitles = all(byId.get('tabstrip-tabs'), (n) => n.className === 'strip-title');
   assert.strictEqual(stripTitles.length, 1,
     'switching project leaves only that project tab in the strip');
-  assert.ok(String(stripTitles[0].title).indexOf('/home/you/code/omnix') >= 0,
+  assert.ok(String(stripTitles[0].parentNode.title).indexOf('/home/you/code/omnix') >= 0,
     'tab tooltip carries the active project path');
-  assert.ok(String(stripTitles[0].title).indexOf('/packages/tools') < 0,
+  assert.ok(String(stripTitles[0].parentNode.title).indexOf('/packages/tools') < 0,
     'nested project tab is hidden while the parent project is active');
   const activeRows = byClass('workspace-list', 'proj').filter((n) =>
     String(n.className).split(/\s+/).includes('is-active'));
@@ -1704,7 +1882,7 @@ require('./app.js');
   await tick();
   stripTitles = all(byId.get('tabstrip-tabs'), (n) => n.className === 'strip-title');
   assert.strictEqual(stripTitles.length, 1, 'returning to a project swaps the strip back');
-  assert.ok(String(stripTitles[0].title).indexOf('/packages/tools') >= 0,
+  assert.ok(String(stripTitles[0].parentNode.title).indexOf('/packages/tools') >= 0,
     'nested project tab returns when its row is active');
 
   // a static panel is one DOM node: it follows the project that opened it
@@ -2043,7 +2221,8 @@ require('./app.js');
   }));
   await tick();
   assert.strictEqual(byId.get('workers').hidden, false, 'queued handoff shows a worker row');
-  assert.strictEqual(byClass('workers-list', 'is-queued').length, 1, 'only open queued rows render');
+  const queuedRows = () => byClass('workers-list', 'worker').filter(row => row.classList.contains('is-queued'));
+  assert.strictEqual(queuedRows().length, 1, 'only open queued rows render');
 
   window.__omnix.emit('paneOpen', {
     paneKey: 'ho:tugas', title: 'tugas', handoff: 'tugas', agent: 'codex',
@@ -2055,6 +2234,28 @@ require('./app.js');
   const workerRows = byClass('workers-list', 'worker');
   assert.ok(workerRows.length >= 2, 'live worker and queued handoff both listed');
 
+  const teamId = 'team-1797257303737-2-codex';
+  window.__omnix.emit('paneOpen', { paneKey: 'ho:' + teamId, handoff: teamId, title: teamId, agent: 'codex', cwd: '/repo' });
+  assert.ok(byClass('tabstrip-tabs', 'strip-title').some(n => n.textContent === '#2 · Codex'),
+    'team tabs distinguish members before the generated timestamp');
+  window.__omnix.emit('paneClosed', { paneKey: 'ho:' + teamId });
+  const waitingKey = 'ho:tertunda';
+  const waitingStart = posted.length;
+  window.__omnix.emit('paneOpen', { paneKey: waitingKey, handoff: 'tertunda', agent: 'codex', status: 'queued', queueReason: 'workers:2/2' });
+  assert.match(window.__omnixReadPane(waitingKey, 5).text, /Worker slots: 2\/2/);
+  const waitingTerm = window.Terminal.instances.at(-1);
+  window.__omnix.emit('ptyData', { paneKey: waitingKey, dataBase64: btoa('Waiting for a slot') });
+  waitingTerm.dataHandlers.forEach(fn => fn('\r'));
+  await tick();
+  assert.strictEqual(queuedRows().length, 0, 'attached queue replaces the cached row');
+  assert.ok(!posted.slice(waitingStart).some(r => r.args.paneKey === waitingKey &&
+    ['ptyResize', 'paneState', 'ptyWrite'].includes(r.cmd)), 'queue text and keys cannot start a turn or write to a missing PTY');
+  window.__omnix.emit('paneState', { paneKey: waitingKey, status: 'working' });
+  assert.strictEqual(byClass('panes', 'queue-note').length, 0, 'the waiting message clears before the first agent frame');
+  waitingTerm.dataHandlers.forEach(fn => fn('x'));
+  assert.ok(posted.slice(waitingStart).some(r => r.cmd === 'ptyWrite' && r.args.paneKey === waitingKey && r.args.data === 'x'));
+  window.__omnix.emit('paneClosed', { paneKey: waitingKey });
+  assert.ok(!byId.get('workers-list').textContent.includes('tertunda'), 'closed queue stays gone');
   const sendBtn = all(byId.get('workers-list'),
     (n) => n.className === 'worker-btn' && n.textContent === 'send')[0];
   assert.ok(sendBtn, 'a live agent worker offers send');
@@ -2084,10 +2285,12 @@ require('./app.js');
   await tick();
   assert.strictEqual(byId.get('gc-modal').hidden, true, 'cleanup closes after running');
 
+  const beforeHostClose = posted.length;
   window.__omnix.emit('paneClosed', { paneKey: 'ho:tugas' });
   await tick();
   assert.strictEqual(byClass('workers-list', 'is-orchestrator').length, 0,
     'closed pane leaves the registry');
+  assert.ok(!posted.slice(beforeHostClose).some(r => r.cmd === 'ptyKill'), 'host close does not kill the next pane with the same key');
 
   // ---- settings / about ----
   settingsNavButtons.find((n) => n.dataset.settings === 'about').handlers.click(noop);
@@ -2206,6 +2409,13 @@ require('./app.js');
   byId.get('win-close').handlers.click(noop());
   assert.deepStrictEqual(posted.slice(beforeWindow).map((r) => r.cmd),
     ['windowMinimize', 'windowMaximize', 'windowClose'], 'window controls reach the host');
+  const chromeStart = posted.length;
+  const doubleClick = byId.get('tabstrip').handlers.dblclick;
+  doubleClick({ button: 0, target: { closest: () => null } });
+  doubleClick({ button: 0, target: { closest: () => byId.get('tab-new') } });
+  doubleClick({ button: 2, target: { closest: () => null } });
+  assert.deepStrictEqual(posted.slice(chromeStart).map(r => r.cmd), ['windowMaximize'],
+    'only a primary double click on empty chrome toggles maximize');
 
   // ---- OSC 8 links open in the system browser; the in-app one is the fallback ----
   const linked = (window.Terminal.instances || []).find((t) => t.options && t.options.linkHandler);
@@ -2242,13 +2452,15 @@ require('./app.js');
     paneKey: 'agent:codex:42', sessionId: '01a2-codex-session', agent: 'codex'
   }));
   await tick();
-  window.__omnix.emit('ptyExit', JSON.stringify({ paneKey: 'agent:codex:42', code: 0 }));
+  const discoveredCodexRow = byClass('tabstrip-tabs', 'strip-tab').find(row => row.tabRef.paneKey === 'agent:codex:42');
+  assert.strictEqual(discoveredCodexRow.tabRef.sessionId, '01a2-codex-session', 'the pane receives the looked-up session ID');
+  const beforeExit = posted.length;
+  const soundsBeforeVisibleExit = soundRequests().length;
+  window.__omnix.emit('ptyExit', { paneKey: 'agent:codex:42', code: 0 });
   await tick();
-  const codexState = posted.filter((r) => r.cmd === 'paneState' &&
-    r.args.paneKey === 'agent:codex:42').pop();
-  assert.ok(codexState, 'the codex pane publishes its state');
-  assert.strictEqual(codexState.args.sessionId, '01a2-codex-session',
-    'the looked-up session id reaches the pane');
+  assert.match(discoveredCodexRow.textContent, /Codex \(exited\)/, 'host exit stays visible in the tab');
+  assert.ok(!posted.slice(beforeExit).some(r => r.cmd === 'paneState' && r.args.paneKey === 'agent:codex:42'),
+    'a host exit must not re-publish stale pane metadata');
 
   // ---- typing is not a turn; Enter is; a hooked agent reports itself ----
   window.__omnix.emit('paneOpen', JSON.stringify({
@@ -2259,6 +2471,8 @@ require('./app.js');
   const stateOf = () => posted.filter((r) => r.cmd === 'paneState' &&
     r.args.paneKey === 'agent:codex:77').map((r) => r.args.status);
   const before = stateOf().length;
+  window.__omnix.emit('ptyData', { paneKey: 'agent:codex:77', dataBase64: btoa('\x1b]0;Do you want to proceed?\x07') });
+  assert.deepStrictEqual(stateOf().slice(before), [], 'a window title is not a permission prompt');
   typed.dataHandlers.forEach((fn) => fn('h'));
   typed.dataHandlers.forEach((fn) => fn('i'));
   window.__omnix.emit('ptyData', JSON.stringify({ paneKey: 'agent:codex:77', dataBase64: 'aGk=' }));
@@ -2289,8 +2503,44 @@ require('./app.js');
     n.tabRef.title === title)[0];
   // the codex tab is on screen; the claude one finishes in the background
   global.document.hasFocus = () => true;
+  await new Promise(r => setTimeout(r, 320));
+  assert.strictEqual(soundRequests().length, soundsBeforeVisibleExit,
+    'switching away after seeing a completed turn cannot trigger a delayed chime');
   const beforeChime = soundRequests().length;
+  const notificationNotes = () => posted.filter(m => m.cmd === 'notifyDesktop' &&
+    ['agent:claude:91', 'agent:codex:92'].includes(m.args.paneKey));
   window.__omnix.emit('paneState', JSON.stringify({ paneKey: 'agent:claude:91', status: 'working' }));
+  window.__omnix.emit('paneState', { paneKey: 'agent:codex:92', status: 'working' });
+  const press = { button: 0, isPrimary: true, pointerType: 'mouse', pointerId: 7, clientX: 50, preventDefault: noop };
+  for (const title of ['Fix login', 'Codex review']) {
+    const row = stripRow(title);
+    const previous = byClass('tabstrip-tabs', 'active')[0];
+    row.main.handlers.pointerdown(press);
+    assert.strictEqual(row.tabRef.el.hidden, false, 'terminal visible before pointer release');
+    assert.strictEqual(previous.tabRef.el.hidden, true, 'previous terminal hidden immediately');
+    assert.strictEqual(all(byId.get('panes'), n => n.inert).length, 1, 'only the previous screen stays warm');
+    assert.ok(previous.tabRef.el.inert && !row.tabRef.el.inert, 'only the visible terminal accepts keyboard focus');
+    assert.strictEqual(previous.main.attrs['aria-current'], undefined);
+    assert.strictEqual(row.main.attrs['aria-current'], 'page');
+    windowHandlers.pointerup({ pointerId: 7, type: 'pointerup' });
+    row.main.handlers.click({ detail: 1 });
+    assert.ok(row.classList.contains('active'));
+  }
+  const activeTerm = stripRow('Codex review').tabRef.term;
+  const focusBefore = activeTerm.focusCount;
+  byId.get('side-search').focus();
+  windowHandlers.focus();
+  assert.strictEqual(activeTerm.focusCount, focusBefore, 'window refocus preserves sidebar typing');
+  document.activeElement = document.body;
+  windowHandlers.focus();
+  assert.strictEqual(activeTerm.focusCount, focusBefore + 1, 'lost body focus returns to terminal');
+  const hiddenAgent = stripRow('Fix login').tabRef;
+  window.__omnix.emit('ptyData', { paneKey: hiddenAgent.paneKey, dataBase64: btoa('background frame') });
+  assert.strictEqual(Buffer.from(hiddenAgent.term.written.at(-1)).toString(), 'background frame',
+    'the standby terminal consumes the live stream without waiting for a click');
+  stripRow('Fix login').main.handlers.pointerdown({ ...press, pointerType: 'touch' });
+  windowHandlers.pointercancel({ pointerId: 7, type: 'pointercancel' });
+  assert.ok(stripRow('Codex review').classList.contains('active'), 'cancelled touch scroll does not switch tabs');
   window.__omnix.emit('paneState', JSON.stringify({ paneKey: 'agent:claude:91', status: 'done' }));
   await tick();
   const claudeRow = stripRow('Fix login');
@@ -2298,7 +2548,7 @@ require('./app.js');
   assert.ok(all(claudeRow, (n) => /tab-status is-unread/.test(String(n.className))).length === 1,
     'an unread finished tab shows the bell');
   await new Promise((r) => setTimeout(r, 320));
-  assert.ok(!posted.some((m) => m.cmd === 'notifyDesktop'),
+  assert.strictEqual(notificationNotes().length, 0,
     'no desktop popup while the window is focused on that project');
   assert.strictEqual(soundRequests().length, beforeChime + 1, 'a finished off-screen turn requests a chime');
   assert.strictEqual(soundRequests().at(-1).args.sound, 'soft', 'alerts use the selected preset too');
@@ -2309,7 +2559,7 @@ require('./app.js');
   window.__omnix.emit('paneState', JSON.stringify({ paneKey: 'agent:codex:92', status: 'working' }));
   window.__omnix.emit('paneState', JSON.stringify({ paneKey: 'agent:codex:92', status: 'approval' }));
   await new Promise((r) => setTimeout(r, 320));
-  const popup = posted.filter((m) => m.cmd === 'notifyDesktop').pop();
+  const popup = notificationNotes().at(-1);
   assert.ok(popup, 'an unfocused window gets a desktop notification');
   assert.strictEqual(popup.args.title, 'app - Codex needs input', 'Orca title: place - agent verb');
   assert.strictEqual(popup.args.paneKey, 'agent:codex:92', 'the popup knows its pane');
@@ -2321,7 +2571,7 @@ require('./app.js');
   window.__omnix.emit('paneState', JSON.stringify({ paneKey: 'agent:codex:92', status: 'working' }));
   window.__omnix.emit('paneState', JSON.stringify({ paneKey: 'agent:codex:92', status: 'done' }));
   await new Promise((r) => setTimeout(r, 320));
-  assert.strictEqual(posted.filter((m) => m.cmd === 'notifyDesktop').length, 1,
+  assert.strictEqual(posted.filter((m) => m.cmd === 'notifyDesktop' && m.args.title.startsWith('app - ')).length, 1,
     'one popup per project every 5 seconds');
   global.document.hasFocus = () => true;
   window.__omnix.emit('focusPane', JSON.stringify({ paneKey: 'agent:claude:91' }));
@@ -2332,6 +2582,26 @@ require('./app.js');
 
   // ---- Orca tab keys: Alt+N picks a tab, Ctrl+Tab goes back ----
   const altPick = { key: '1', code: 'Digit1', altKey: true, preventDefault: noop };
+  const claudeButton = stripRow('Fix login').children[0];
+  stripRow('Codex review').tabRef.term.setTitle('\u280b Codex streaming');
+  claudeRow.tabRef.term.setTitle('\u280b Claude streaming');
+  assert.strictEqual(stripRow('Fix login').children[0], claudeButton,
+    'two streaming titles leave a pending tab click on the same button');
+  assert.ok(byClass('tabstrip-tabs', 'strip-title').some((node) => node.textContent === 'Claude streaming'));
+  claudeRow.tabRef.term.setTitle('Claude frame 2');
+  claudeRow.tabRef.term.setTitle('Claude frame 3');
+  await new Promise(resolve => setTimeout(resolve, 125));
+  assert.strictEqual(claudeRow.titleNode.textContent, 'Claude frame 3', 'the newest streaming title is not lost');
+  claudeButton.handlers.click();
+  assert.strictEqual(claudeButton.attrs['aria-current'], 'page', 'the pending click activates the tab');
+  claudeButton.handlers.dblclick();
+  const rename = byClass('tabstrip-tabs', 'strip-rename')[0];
+  rename.value = 'Review login';
+  stripRow('Codex review').tabRef.term.setTitle('\u280b Another frame');
+  assert.strictEqual(byClass('tabstrip-tabs', 'strip-rename')[0], rename,
+    'background output cannot knock out the rename field');
+  rename.handlers.keydown({ key: 'Escape', preventDefault: noop, stopPropagation: noop });
+  assert.strictEqual(byClass('tabstrip-tabs', 'strip-rename').length, 0, 'Escape cancels rename');
   docHandlers.keydown(altPick);
   await tick();
   const firstTitle = all(byId.get('tabstrip-tabs'), (n) => n.tabRef)[0].tabRef.title;
@@ -2355,11 +2625,11 @@ require('./app.js');
     'a project with tabs opens no new terminal');
 
   // ---- a handoff row with no log or pane still opens something, once ----
-  const beforeMem = posted.length;
+  // The periodic poll may already be pending; visibility joins that same request.
   docHandlers.visibilitychange();
   await tick();
-  const hsReq = posted.slice(beforeMem).find((r) => r.cmd === 'memory');
-  assert.ok(hsReq, 'memory refresh carries the handoff runs');
+  const hsReq = lastReq('memory');
+  assert.notStrictEqual(hsReq.id, memOpenReq.id, 'memory refresh carries the handoff runs');
   const wtPath = '/home/you/code/omnix/.omnix/worktrees/uji-foto';
   window.__omnix.reply(hsReq.id, true, JSON.stringify({
     available: true, pid: 1, app: { rss: 1, processes: 1 }, ai: { rss: 1, processes: 0 },
@@ -2383,6 +2653,24 @@ require('./app.js');
   await tick();
   assert.ok(!posted.slice(beforeH2).some((r) => r.cmd === 'ptySpawn'),
     'a second click returns to that terminal instead of opening another');
+
+  const nextMemory = async (headless) => {
+    docHandlers.visibilitychange();
+    await tick();
+    window.__omnix.reply(lastReq('memory').id, true, JSON.stringify({ headless }));
+    await tick();
+  };
+  const loggedRun = { paneKey: 'ho:long-name', handoff: 'a long handoff name', cwd: wtPath,
+    agent: 'codex:second-profile', model: 'long-model-name', status: 'working',
+    startedAtLocal: '2026-12-11 15:45 WIB', updatedAt: 2, log: '/tmp/test-long.log' };
+  await nextMemory([loggedRun]);
+  const logButton = byClass('workspace-list', 'headless-row')[0].children[2];
+  await nextMemory([{ ...loggedRun, updatedAt: 3 }]);
+  assert.strictEqual(byClass('workspace-list', 'headless-row')[0].children[2], logButton,
+    'a heartbeat cannot replace the log button during a click');
+  logButton.handlers.click();
+  assert.deepStrictEqual(lastReq('openLog').args, { name: loggedRun.handoff });
+  window.__omnix.reply(lastReq('openLog').id, true, '{}');
 
   // ---- team: one lead, picked separately from the members' specialties ----
   const teamBtn = byClass('workspace-list', 'proj-team')[0];
@@ -2454,6 +2742,30 @@ require('./app.js');
   assert.ok(/is-lead/.test(teamRows[1].className), 'changing the lead model keeps the same lead');
   assert.match(leadPicker.textContent, /Codex.*gpt-5/, 'the selected lead reflects the new model');
   byId.get('team-task').value = 'fix the login';
+  const failedTeam = posted.length;
+  byId.get('team-start').handlers.click(noop());
+  await tick();
+  const failedSave = lastReq('teamSave');
+  window.__omnix.reply(failedSave.id, true, JSON.stringify({ team: failedSave.args.team }));
+  await tick();
+  window.__omnix.reply(lastReq('teamStart').id, true, JSON.stringify({ members: [
+    { name: 'team-bad-worker', agent: 'claude', cwd: '/w/bad', prompt: 'work', parent: 'team-bad-lead' },
+    { name: 'team-bad-lead', agent: 'codex', cwd: '/w/lead', prompt: 'lead', orchestrator: true }
+  ] }));
+  await tick();
+  window.__omnix.reply(lastReq('ptySpawn').id, false, JSON.stringify({ message: 'spawn failed' }));
+  await tick();
+  for (const name of ['team-bad-worker', 'team-bad-lead']) {
+    const close = lastReq('handoffClose');
+    assert.strictEqual(close.args.name, name, 'unstarted handoff is closed');
+    window.__omnix.reply(close.id, true, '{}');
+    await tick();
+  }
+  assert.strictEqual(posted.slice(failedTeam).filter((r) => r.cmd === 'ptySpawn').length, 1,
+    'a failed worker does not launch an orphaned lead');
+  assert.strictEqual(byId.get('team-modal').hidden, false);
+  assert.strictEqual(byId.get('team-start').disabled, false);
+  assert.match(byId.get('team-error').textContent, /team-bad-worker/);
   const beforeTeam = posted.length;
   byId.get('team-start').handlers.click(noop());
   await tick();
@@ -2468,13 +2780,27 @@ require('./app.js');
   assert.strictEqual(startReq.args.task, 'fix the login');
   window.__omnix.reply(startReq.id, true, JSON.stringify({ project: '/home/you/code/omnix', members: [
     { name: 'team-1-claude', agent: 'claude', cwd: '/w/1', prompt: 'work', orchestrator: false, parent: 'team-2-codex' },
-    { name: 'team-2-codex', agent: 'codex', cwd: '/w/2', prompt: 'lead', orchestrator: true }
+    { name: 'team-2-codex', agent: 'codex', model: 'gpt-5', cwd: '/w/2', prompt: 'lead', orchestrator: true }
   ] }));
-  await new Promise((r) => setTimeout(r, 2700));
+  await tick();
+  const workerSpawn = lastReq('ptySpawn');
+  assert.strictEqual(workerSpawn.args.parent, 'team-2-codex');
+  assert.strictEqual(workerSpawn.args.prompt, 'work');
+  assert.strictEqual(byId.get('team-start').disabled, true);
+  byId.get('team-start').handlers.click(noop());
+  assert.strictEqual(posted.slice(beforeTeam).filter((r) => r.cmd === 'teamSave').length, 1);
+  window.__omnix.reply(workerSpawn.id, true, JSON.stringify({ paneKey: workerSpawn.args.paneKey, pid: 300 }));
+  await tick();
   const teamSpawns = posted.slice(beforeTeam).filter((r) => r.cmd === 'ptySpawn');
   assert.strictEqual(teamSpawns.length, 2, 'one pane per member');
   assert.deepStrictEqual(teamSpawns.map((r) => r.args.paneKey), ['team:team-1-claude', 'team:team-2-codex']);
   assert.strictEqual(teamSpawns[1].args.cwd, '/w/2', 'each member runs in its own worktree');
+  assert.strictEqual(teamSpawns[1].args.orchestrator, true);
+  assert.strictEqual(teamSpawns[1].args.model, 'gpt-5');
+  assert.strictEqual(teamSpawns[1].args.prompt, 'lead');
+  assert.strictEqual(byId.get('team-modal').hidden, false, 'the lead has not started yet');
+  window.__omnix.reply(teamSpawns[1].id, true, JSON.stringify({ paneKey: teamSpawns[1].args.paneKey, pid: 301 }));
+  await tick();
   assert.strictEqual(byId.get('team-modal').hidden, true, 'the modal closes once started');
 
   // ---- quick commands: the Command button runs the saved command ----
@@ -2484,10 +2810,6 @@ require('./app.js');
   ]));
   const beforeQc = posted.length;
   byId.get('strip-command').handlers.click(noop());
-  await tick();
-  // the active team pane has not started yet: the command waits, then goes in
-  teamSpawns.forEach((r, i) => window.__omnix.reply(r.id, true,
-    JSON.stringify({ paneKey: r.args.paneKey, pid: 300 + i })));
   await tick();
   let qcReqs = posted.slice(beforeQc);
   const qcSpawn = qcReqs.find((r) => r.cmd === 'ptySpawn');
@@ -2575,7 +2897,7 @@ require('./app.js');
   const project = () => byClass('workspace-list', 'proj').find((row) =>
     row.children[0].attrs['aria-label'].endsWith(root));
   const archived = () => all(project(), (n) => n.className === 'saved-sessions-toggle')[0];
-  const sessionRows = () => all(project(), (n) => n.className === 'sess-row');
+  const sessionRows = () => all(project(), (n) => n.classList && n.classList.contains('sess-row'));
   archived().handlers.click();
   assert.strictEqual(archived().textContent, '▸Saved sessions1', 'OpenCode aliases share a single saved entry');
   const archivedRow = sessionRows().find((n) => n.title.endsWith('ses_continued'));

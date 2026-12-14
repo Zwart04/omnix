@@ -174,6 +174,7 @@ pub fn binary() -> String {
     env::var("OMNIX_LIGHTPANDA").unwrap_or_else(|_| "lightpanda".into())
 }
 
+#[cfg(feature = "gui")]
 /// Persistent native-browser profile: cookies/localStorage for the human tab.
 /// The agent session never reads this directory directly.
 pub fn native_data_dir() -> PathBuf {
@@ -219,41 +220,43 @@ fn check_dump(dump: &str) -> Result<()> {
     Ok(())
 }
 
-/// Only web pages go to Lightpanda: a stray `file://` or bare path should not
-/// turn a fetch into a local file read.
+/// Parse without sending a request. Reject malformed slashes and whitespace
+/// before the URL parser can silently repair them into a different address.
 pub(crate) fn check_url(url: &str) -> Result<()> {
-    let ok = url
-        .split_once("://")
-        .map(|(scheme, rest)| {
-            matches!(scheme, "http" | "https") && !rest.is_empty() && !rest.starts_with('/')
-        })
-        .unwrap_or(false);
-    if !ok {
-        bail!("browser URL must start with http:// or https://");
+    let web = url.split_once("://").is_some_and(|(scheme, rest)| {
+        (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+            && !rest.starts_with('/')
+    });
+    if !web
+        || url.contains(|c: char| c == '\\' || c.is_whitespace() || c.is_control())
+        || ureq::get(url).request_url().is_err()
+    {
+        bail!("browser URL must be a valid http:// or https:// address");
     }
     Ok(())
 }
 
 /// Fetch a page and return its text. Used by the GUI text pane.
+#[cfg(feature = "gui")]
 pub fn fetch_text(url: &str, dump: &str) -> Result<String> {
     check_dump(dump)?;
     check_url(url)?;
-    let out = crate::syscmd::command(binary())
-        .args(["fetch", url, "--dump", dump])
-        .output()
-        .with_context(|| {
-            format!(
-                "could not run '{}'. Install Lightpanda or set OMNIX_LIGHTPANDA",
-                binary()
-            )
-        })?;
-    if !out.status.success() {
-        bail!(
-            "lightpanda fetch failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+    let binary = binary();
+    let child =
+        crate::syscmd::spawn(crate::syscmd::command(&binary).args(["fetch", url, "--dump", dump]))
+            .with_context(|| {
+                format!("could not run '{binary}'. Install Lightpanda or set OMNIX_LIGHTPANDA")
+            })?;
+    let output = crate::syscmd::capture(
+        child,
+        std::time::Duration::from_secs(12),
+        2 * 1024 * 1024,
+        None,
+    )?;
+    if !matches!(output.end, crate::syscmd::End::Exited(status) if status.success()) {
+        return Err(output.failure("Lightpanda fetch"));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 pub fn fetch(url: &str, engine: Engine, dump: &str) -> Result<()> {
@@ -268,8 +271,7 @@ pub fn fetch(url: &str, engine: Engine, dump: &str) -> Result<()> {
             Ok(())
         }
         Engine::Native => bail!(
-            "the native engine is the app's embedded WebView. The CLI cannot draw it.\n\
-             Wire the harness in docs/browser.md, or use --engine lightpanda for headless runs."
+            "use `omnix browser open <url>` to browse in the desktop app, or --engine lightpanda for headless fetches"
         ),
     }
 }
@@ -633,6 +635,11 @@ mod tests {
         assert!(check_url("file:///etc/passwd").is_err());
         assert!(check_url("javascript:alert(1)").is_err());
         assert!(check_url("https:///etc/passwd").is_err());
+        assert!(check_url("https://?query").is_err());
+        assert!(check_url("http://localhost:65536").is_err());
+        assert!(check_url("https://host\nname").is_err());
+        assert!(check_url("https://\\\\host").is_err());
+        assert!(check_url("HTTP://[::1]:9000/a%20b").is_ok());
         assert!(check_url("example.com").is_err());
         assert!(check_url("").is_err());
     }

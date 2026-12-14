@@ -5,14 +5,21 @@
 //! people upgrading from an older Omnix are not interrupted.
 
 use anyhow::{Context, Result};
+#[cfg(any(feature = "gui", test))]
 use serde::{Deserialize, Serialize};
+#[cfg(any(feature = "gui", test))]
 use serde_json::{Value, json};
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(any(feature = "gui", test))]
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
+#[cfg(any(feature = "gui", test))]
 pub const SUPPORT_URL: &str = "https://tako.id/Zwart04/gift";
 
+#[cfg(feature = "gui")]
 /// Open the fixed support page in the user's default browser. The URL is a
 /// constant, so this RPC cannot be turned into an arbitrary launcher.
 pub fn open_support() -> Result<()> {
@@ -38,6 +45,7 @@ pub fn open_support() -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(feature = "gui", target_os = "macos"))]
 /// Open a web link in the user's default browser (the OS handler), e.g. a
 /// login page an agent prints. Windows uses `url.dll` rather than `cmd start`,
 /// which would cut an OAuth URL at its first `&`.
@@ -79,6 +87,7 @@ pub fn open_url(url: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "gui")]
 /// Open a local file or folder in the desktop's default handler. Callers pass
 /// paths that came from the history index or a session's working directory.
 pub fn open_path(path: &Path) -> Result<()> {
@@ -105,6 +114,7 @@ pub fn open_path(path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(feature = "gui", test))]
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct State {
     #[serde(default)]
@@ -113,10 +123,12 @@ pub struct State {
     pub version: String,
 }
 
+#[cfg(any(feature = "gui", test))]
 pub fn store_path(root: &Path) -> PathBuf {
     root.join(".omnix").join("setup.json")
 }
 
+#[cfg(any(feature = "gui", test))]
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -124,6 +136,7 @@ fn now() -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(any(feature = "gui", test))]
 pub fn load(root: &Path) -> State {
     fs::read(store_path(root))
         .ok()
@@ -131,12 +144,14 @@ pub fn load(root: &Path) -> State {
         .unwrap_or_default()
 }
 
+#[cfg(any(feature = "gui", test))]
 /// Show the wizard only on a genuinely new workspace. A saved project means
 /// the person already chose where they work, even if this file is missing.
 pub fn needed(root: &Path) -> bool {
     !store_path(root).exists() && crate::projects::load(root).is_ok_and(|p| p.is_empty())
 }
 
+#[cfg(any(feature = "gui", test))]
 pub fn payload(root: &Path) -> Value {
     let state = load(root);
     json!({
@@ -149,6 +164,7 @@ pub fn payload(root: &Path) -> Value {
     })
 }
 
+#[cfg(any(feature = "gui", test))]
 pub fn complete(root: &Path) -> Result<State> {
     let path = store_path(root);
     if let Some(dir) = path.parent() {
@@ -163,6 +179,7 @@ pub fn complete(root: &Path) -> Result<State> {
     Ok(state)
 }
 
+#[cfg(any(feature = "gui", test))]
 pub fn reset(root: &Path) -> Result<()> {
     match fs::remove_file(store_path(root)) {
         Ok(()) => Ok(()),

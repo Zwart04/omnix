@@ -588,6 +588,7 @@ pub fn stop_all(root: &Path, include_keep: bool) -> Vec<String> {
 
 /// Remove state for a process that died on its own, so `preview list` stays
 /// honest without a background monitor.
+#[cfg(feature = "gui")]
 pub fn prune(root: &Path, dry: bool) -> Vec<String> {
     let mut actions = Vec::new();
     for (path, state) in read_all_states(root) {

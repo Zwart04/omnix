@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "gui")]
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -76,6 +77,7 @@ pub fn remove(root: &Path, agent: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "gui")]
 /// Candidate agents for the UI picker: the configured fallback first, then
 /// installed CLIs that are not the exhausted one.
 pub fn candidates(root: &Path, exhausted: &str) -> Vec<Value> {

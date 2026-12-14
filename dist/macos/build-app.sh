@@ -123,9 +123,9 @@ cat >"$APP/Contents/Info.plist" <<EOF
     <key>CFBundleIconFile</key>
     <string>Omnix</string>
     <key>CFBundleShortVersionString</key>
-    <string>$VERSION</string>
+    <string>${VERSION%-beta}</string>
     <key>CFBundleVersion</key>
-    <string>$VERSION</string>
+    <string>$(printf '%s' "$VERSION" | sed 's/-beta$/b1/')</string>
     <key>LSMinimumSystemVersion</key>
     <string>11.0</string>
     <key>NSHighResolutionCapable</key>

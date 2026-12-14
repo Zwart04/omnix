@@ -37,10 +37,12 @@ impl Table {
         }
     }
 
+    #[cfg(feature = "gui")]
     pub fn is_empty(&self) -> bool {
         self.procs.is_empty()
     }
 
+    #[cfg(any(feature = "gui", test))]
     /// Busiest descendant names under `root`, heaviest first. The pane row
     /// uses these as a compact "what is actually running" label.
     pub fn top_names(&self, root: u32, limit: usize) -> Vec<String> {
@@ -48,28 +50,28 @@ impl Table {
             return Vec::new();
         }
         let mut stack = vec![root];
-        let mut seen: HashSet<u32> = HashSet::new();
-        let mut found: Vec<(u64, String)> = Vec::new();
+        let mut seen = HashSet::from([root]);
+        let mut found = Vec::new();
         while let Some(pid) = stack.pop() {
-            if !seen.insert(pid) {
-                continue;
-            }
             if let Some(kids) = self.children.get(&pid) {
                 for &index in kids {
                     let child = &self.procs[index];
+                    if !seen.insert(child.pid) {
+                        continue;
+                    }
                     if !child.name.is_empty() {
-                        found.push((child.rss, child.name.clone()));
+                        found.push(child);
                     }
                     stack.push(child.pid);
                 }
             }
         }
-        found.sort_by_key(|row| std::cmp::Reverse(row.0));
+        found.sort_by_key(|row| std::cmp::Reverse(row.rss));
         let mut names = Vec::new();
-        for (_, name) in found {
-            let leaf = name.rsplit('/').next().unwrap_or(&name).to_string();
-            if !names.contains(&leaf) {
-                names.push(leaf);
+        for child in found {
+            let leaf = child.name.rsplit('/').next().unwrap_or_default();
+            if !names.iter().any(|name| name == leaf) {
+                names.push(leaf.to_owned());
                 if names.len() >= limit {
                     break;
                 }
@@ -135,12 +137,16 @@ impl Table {
     /// of only itself. Paths and a Windows `.exe` suffix are ignored.
     pub fn ancestor_named(&self, pid: u32, name: &str) -> Option<u32> {
         let mut cursor = self.procs.get(*self.index.get(&pid)?)?.ppid;
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::from([pid]);
         while cursor != 0 && seen.insert(cursor) {
             let proc = &self.procs[*self.index.get(&cursor)?];
-            let leaf = proc.name.rsplit('/').next().unwrap_or(&proc.name);
-            let leaf = leaf.strip_suffix(".exe").unwrap_or(leaf);
-            if leaf == name {
+            let leaf = proc.name.rsplit('/').next().unwrap_or_default();
+            let windows_exe = leaf.rsplit('\\').next().and_then(|s| s.rsplit_once('.'));
+            if leaf == name
+                || windows_exe.is_some_and(|(stem, ext)| {
+                    ext.eq_ignore_ascii_case("exe") && stem.eq_ignore_ascii_case(name)
+                })
+            {
                 return Some(cursor);
             }
             cursor = proc.ppid;
@@ -153,19 +159,39 @@ pub fn snapshot() -> Table {
     Table::new(imp::snapshot())
 }
 
+#[cfg(target_os = "linux")]
+fn stat_fields(stat: &[u8]) -> Option<std::str::SplitAsciiWhitespace<'_>> {
+    // comm may contain ')' and arbitrary bytes, including truncated UTF-8.
+    let end = stat.iter().rposition(|&byte| byte == b')')?;
+    let fields = std::str::from_utf8(&stat[end + 1..]).ok()?;
+    Some(fields.split_ascii_whitespace())
+}
+
 /// Launch-time identity from `/proc/<pid>`: start ticks plus the full command
 /// line. `/proc/<pid>/cmdline` can read back empty for a moment right after
 /// `exec`, so it is retried before giving up. `None` when the process is gone
 /// or the platform has no `/proc`.
 #[cfg(target_os = "linux")]
 pub fn identity(pid: u32) -> Option<(u64, String)> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let rest = &stat[stat.rfind(')')? + 1..];
-    let started: u64 = rest.split_whitespace().nth(19)?.parse().ok()?;
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let mut fields = stat_fields(&stat)?;
+    if fields.next()? == "Z" {
+        return None;
+    }
+    let direct_child = fields.next()?.parse::<u32>().ok()? == std::process::id();
+    let started: u64 = fields.nth(17)?.parse().ok()?;
+    // During exec, procfs can still expose the parent's argv for a new child.
+    // Never save that transient identity as the command we may stop later.
+    static OWN_ARGS: std::sync::LazyLock<Vec<u8>> =
+        std::sync::LazyLock::new(|| std::fs::read("/proc/self/cmdline").unwrap_or_default());
     for _ in 0..20 {
         let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
             return None;
         };
+        if direct_child && raw == *OWN_ARGS {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            continue;
+        }
         let cmdline = raw
             .split(|byte| *byte == 0)
             .filter(|part| !part.is_empty())
@@ -187,9 +213,8 @@ pub fn identity(_pid: u32) -> Option<(u64, String)> {
 
 #[cfg(target_os = "linux")]
 fn state_of(pid: u32) -> Option<char> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let rest = &stat[stat.rfind(')')? + 1..];
-    rest.split_whitespace().next()?.chars().next()
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    stat_fields(&stat)?.next()?.chars().next()
 }
 
 /// Liveness, with a zombie on Linux already counted as gone.
@@ -203,14 +228,12 @@ pub fn alive(pid: u32) -> bool {
     }
     #[cfg(all(unix, not(target_os = "linux")))]
     {
-        crate::syscmd::command("kill")
-            .args(["-0", &pid.to_string()])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: signal zero checks existence without delivering a signal.
+        let status = unsafe { libc::kill(pid, 0) };
+        status == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
     #[cfg(windows)]
     {
@@ -240,8 +263,8 @@ pub fn identity_matches(pid: u32, started: Option<u64>, exe: Option<&str>) -> bo
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn identity_matches(_pid: u32, started: Option<u64>, _exe: Option<&str>) -> bool {
-    started.is_none()
+pub fn identity_matches(_pid: u32, started: Option<u64>, exe: Option<&str>) -> bool {
+    started.is_none() && exe.is_none()
 }
 
 /// Alive *and* still the recorded process.
@@ -263,11 +286,20 @@ fn wait_gone(pid: u32, ms: u64) -> bool {
     }
 }
 
+#[cfg(any(unix, windows))]
+fn can_stop(pid: u32, started: Option<u64>, exe: Option<&str>) -> bool {
+    // On Unix kill(-1, ...) broadcasts and a negative PID selects a group.
+    pid > 1
+        && pid != std::process::id()
+        && (!cfg!(unix) || i32::try_from(pid).is_ok())
+        && identity_matches(pid, started, exe)
+}
+
 /// TERM, wait, then KILL — but only when the process still matches its launch
 /// identity. Returns true when it is gone.
 #[cfg(unix)]
 pub fn stop(pid: u32, started: Option<u64>, exe: Option<&str>) -> bool {
-    if pid == 0 || pid == std::process::id() || !identity_matches(pid, started, exe) {
+    if !can_stop(pid, started, exe) {
         return false;
     }
     // SAFETY: identity was just proven, so this signals the recorded process.
@@ -286,10 +318,19 @@ pub fn stop(pid: u32, started: Option<u64>, exe: Option<&str>) -> bool {
 
 #[cfg(windows)]
 pub fn stop(pid: u32, started: Option<u64>, exe: Option<&str>) -> bool {
-    if pid == 0 || !identity_matches(pid, started, exe) {
+    taskkill(pid, started, exe, false)
+}
+
+#[cfg(windows)]
+fn taskkill(pid: u32, started: Option<u64>, exe: Option<&str>, tree: bool) -> bool {
+    if !can_stop(pid, started, exe) {
         return false;
     }
-    crate::syscmd::command("taskkill")
+    let mut command = crate::syscmd::command("taskkill");
+    if tree {
+        command.arg("/T");
+    }
+    command
         .args(["/PID", &pid.to_string(), "/F"])
         .status()
         .map(|status| status.success())
@@ -305,7 +346,7 @@ pub fn stop(_pid: u32, _started: Option<u64>, _exe: Option<&str>) -> bool {
 /// start the server in its own group so npm/node children leave with it.
 #[cfg(unix)]
 pub fn stop_group(pid: u32, started: Option<u64>, exe: Option<&str>) -> bool {
-    if pid == 0 || !identity_matches(pid, started, exe) {
+    if !can_stop(pid, started, exe) {
         return false;
     }
     let group = -(pid as i32);
@@ -322,7 +363,12 @@ pub fn stop_group(pid: u32, started: Option<u64>, exe: Option<&str>) -> bool {
     wait_gone(pid, 1000)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn stop_group(pid: u32, started: Option<u64>, exe: Option<&str>) -> bool {
+    taskkill(pid, started, exe, true)
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn stop_group(pid: u32, started: Option<u64>, exe: Option<&str>) -> bool {
     stop(pid, started, exe)
 }
@@ -342,13 +388,13 @@ mod imp {
             let Some(pid) = name.to_str().and_then(|s| s.parse::<u32>().ok()) else {
                 continue;
             };
-            let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) else {
+            let Ok(status) = fs::read(format!("/proc/{pid}/status")) else {
                 continue;
             };
             let mut ppid = 0;
             let mut rss = 0;
             let mut comm = String::new();
-            for line in status.lines() {
+            for line in String::from_utf8_lossy(&status).lines() {
                 if let Some(value) = line.strip_prefix("Name:") {
                     comm = value.trim().to_string();
                 } else if let Some(value) = line.strip_prefix("PPid:") {
@@ -422,16 +468,13 @@ mod imp {
 #[cfg(target_os = "windows")]
 mod imp {
     use super::Proc;
-    use std::os::windows::process::CommandExt;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     pub fn snapshot() -> Vec<Proc> {
-        let script = "Get-CimInstance Win32_Process | ForEach-Object { \
+        let script = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); \
+                      Get-CimInstance Win32_Process | ForEach-Object { \
                       \"$($_.ProcessId)|$($_.ParentProcessId)|$($_.WorkingSetSize)|$($_.Name)\" }";
         let Ok(out) = crate::syscmd::command("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .creation_flags(CREATE_NO_WINDOW)
             .output()
         else {
             return Vec::new();
@@ -550,6 +593,30 @@ mod tests {
     }
 
     #[test]
+    fn a_cycle_does_not_make_a_pane_its_own_ancestor_or_child() {
+        let table = Table::new(vec![proc(3, 4, 20, "omnix"), proc(4, 3, 10, "sh")]);
+        assert_eq!(table.top_names(3, 2), ["sh"]);
+        assert_eq!(table.ancestor_named(3, "omnix"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn proc_stat_reads_state_and_ticks_after_a_non_utf8_name() {
+        let stat = b"42 (a)\xff) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 987";
+        assert_eq!(stat_fields(stat).unwrap().next(), Some("S"));
+        assert_eq!(stat_fields(stat).unwrap().nth(19), Some("987"));
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[test]
+    fn pid_only_records_cannot_target_groups_or_all_processes() {
+        assert!(!can_stop(1, None, None));
+        assert!(!can_stop(u32::MAX, None, None));
+        assert!(!can_stop(i32::MIN as u32, None, None));
+        assert!(!can_stop(std::process::id(), None, None));
+    }
+
+    #[test]
     fn finds_the_nearest_ancestor_by_executable_name() {
         let table = Table::new(vec![
             proc(1, 0, 10, "omnix"),
@@ -559,10 +626,13 @@ mod tests {
             proc(5, 0, 8, "omnix.exe"),
             proc(6, 4, 3, "bash"),
             proc(7, 5, 3, "bash"),
+            proc(8, 0, 8, r"C:\Program Files\Omnix\Omnix.EXE"),
+            proc(9, 8, 3, "cmd.exe"),
         ]);
         assert_eq!(table.ancestor_named(3, "omnix"), Some(1));
         assert_eq!(table.ancestor_named(6, "omnix"), Some(4));
         assert_eq!(table.ancestor_named(7, "omnix"), Some(5));
+        assert_eq!(table.ancestor_named(9, "omnix"), Some(8));
         assert_eq!(table.ancestor_named(4, "omnix"), None);
         assert_eq!(table.ancestor_named(5, "omnix"), None);
         assert_eq!(table.ancestor_named(2, "omnix"), Some(1));

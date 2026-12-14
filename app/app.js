@@ -83,10 +83,10 @@
   };
 
   var PLATFORM = 'linux';
-  var TRACE_KEYS = false;
+  var TRACE_UI = false;
 
   function traceLine(obj) {
-    if (!TRACE_KEYS) return;
+    if (!TRACE_UI) return;
     try {
       obj.ts = Date.now();
       call('uiTrace', { line: JSON.stringify(obj) }, { quiet: true });
@@ -148,8 +148,7 @@
   }
 
   function chromeDrag(target) {
-    return !(target && target.closest &&
-      target.closest('button, a, input, textarea, select, [role="button"]'));
+    return !target.closest('button, .strip-tab, .qc, .win-controls, .menu');
   }
 
   function guard(fn) {
@@ -341,6 +340,7 @@
     "Omnix is licensed under GPL-3.0-or-later.": "Omnix berlisensi GPL-3.0-or-later.",
     "Skip setup": "Lewati setup",
     "Back": "Kembali",
+    "Forward": "Maju",
     "Continue": "Lanjut",
     "Start Omnix": "Mulai Omnix",
     "Set up Omnix": "Siapkan Omnix",
@@ -488,6 +488,7 @@
     "Minimize window": "Perkecil jendela",
     "Maximize or restore": "Perbesar atau pulihkan",
     "Maximize or restore window": "Perbesar atau pulihkan jendela",
+    "Open log": "Buka log",
     "Window": "Jendela",
     "Window controls": "Kontrol jendela",
     "Collapse sidebar": "Ciutkan sidebar",
@@ -603,6 +604,19 @@
     "failed": "gagal",
     "stalled": "macet",
     "queued": "antre",
+    "Queued · starts automatically": "Dalam antrean · mulai otomatis",
+    "Worker slots": "Slot agent",
+    "After": "Setelah",
+    "Start time": "Waktu mulai",
+    "Free RAM": "RAM tersedia",
+    "File preview": "Pratinjau berkas",
+    "Close preview": "Tutup pratinjau",
+    "Open with Default App": "Buka dengan aplikasi bawaan",
+    "Loading preview…": "Memuat pratinjau…",
+    "First 128 KiB": "128 KiB pertama",
+    "Empty file": "Berkas kosong",
+    "Cannot display this image.": "Gambar tidak dapat ditampilkan.",
+    "Preview unavailable. Open externally to view.": "Pratinjau tidak tersedia. Buka di aplikasi lain.",
     "quota": "kuota habis",
     "working": "bekerja",
     "running": "berjalan",
@@ -686,7 +700,7 @@
     paintStaticLabels();
     syncLangControls();
     syncNotifyOptions();
-    renderTabStrip();
+    renderTabs();
     if (savedProjects.length) renderProjects(savedProjects);
     var setup = $('setup-modal');
     if (setup && !setup.hidden) setupRender();
@@ -828,9 +842,11 @@
     if (!document.body || !document.createElement || !document.addEventListener) return;
     var tip = null;
     var source = null;
+    var tipTimer = 0;
     function hideTip() {
+      clearTimeout(tipTimer);
       source = null;
-      if (tip) tip.hidden = true;
+      if (tip && !tip.hidden) tip.hidden = true;
     }
     function showTip(node) {
       var text = node.getAttribute('data-tip');
@@ -858,8 +874,10 @@
       var node = ev && ev.target && ev.target.closest ? ev.target.closest('[data-tip]') : null;
       if (!node) return hideTip();
       if (node !== source) {
+        hideTip();
         source = node;
-        showTip(node);
+        // Don't force layout while the pointer is crossing controls to click.
+        tipTimer = setTimeout(function () { if (node.isConnected) showTip(node); }, 350);
       }
     });
     document.addEventListener('mouseout', function (ev) {
@@ -870,12 +888,13 @@
     });
     document.addEventListener('focusin', function (ev) {
       var node = ev && ev.target && ev.target.closest ? ev.target.closest('[data-tip]') : null;
-      if (!node) return hideTip();
+      hideTip();
+      if (!node || !node.matches(':focus-visible')) return;
       source = node;
       showTip(node);
     });
     document.addEventListener('focusout', hideTip);
-    document.addEventListener('mousedown', hideTip, true);
+    document.addEventListener('pointerdown', hideTip, true);
     document.addEventListener('wheel', hideTip, true);
     window.addEventListener('scroll', hideTip, true);
   }
@@ -1082,6 +1101,8 @@
   var lastLaunchCwd = '';
   var paneSeq = 0;
   var activeTab = null;
+  var standby = null;
+  var softwareRendering = false;
   /* Tabs belong to the project that opened them, like Orca workspaces. The
      strip only renders the active scope. */
   var activeScope = '';
@@ -1114,13 +1135,13 @@
 
   function stripTabs() {
     var out = [];
-    var seen = [];
-    var list = scopedTabs();
-    for (var i = 0; i < list.length; i++) {
-      var t = list[i];
+    var seen = new Set();
+    for (var i = 0; i < tabs.length; i++) {
+      var t = tabs[i];
+      if (!tabInScope(t)) continue;
       if (t.kind === 'terminal' && t.group) {
-        if (seen.indexOf(t.group) >= 0) continue;
-        seen.push(t.group);
+        if (seen.has(t.group)) continue;
+        seen.add(t.group);
         out.push(groupLead(t.group) || t);
       } else {
         out.push(t);
@@ -1137,11 +1158,10 @@
 
   var PANEL_TITLE = { browser: 'Browser', search: 'Search', docs: 'Docs', settings: 'Settings' };
 
+  // PTY output arrives per frame; lookup must not scan the tab strip.
+  var panesByKey = new Map();
   function byPaneKey(key) {
-    for (var i = 0; i < tabs.length; i++) {
-      if (tabs[i].paneKey === key) return tabs[i];
-    }
-    return null;
+    return panesByKey.get(key) || null;
   }
 
   function tabByKind(kind) {
@@ -1151,79 +1171,108 @@
     return null;
   }
 
+  var stripRows = new Map();
+
   function renderTabs() {
-    renderTabStrip();
-    var empty = $('pane-empty');
-    if (empty) empty.hidden = scopedTabs().length > 0;
+    var box = $('tabstrip-tabs');
+    var list = stripTabs();
+    var visible = new Set();
+    for (var i = 0; i < list.length; i++) visible.add(list[i].group || list[i]);
+    stripRows.forEach(function (row, key) {
+      if (visible.has(key)) return;
+      if (row.cancelRename) row.cancelRename();
+      box.removeChild(row);
+      stripRows.delete(key);
+    });
+    for (var j = 0; j < list.length; j++) {
+      var tab = list[j];
+      var key = tab.group || tab;
+      var row = stripRows.get(key);
+      if (!row) {
+        row = makeStripRow(tab);
+        stripRows.set(key, row);
+      }
+      if (row.tabRef !== tab && row.cancelRename) row.cancelRename();
+      if (!row.tabRef || row.tabRef.agent !== tab.agent) {
+        if (row.badge) row.main.removeChild(row.badge);
+        row.badge = profileBadge(tab.agent, 'strip-profile');
+        if (row.badge) row.main.insertBefore(row.badge, row.titleNode);
+      }
+      row.tabRef = tab;
+      selectStripRow(row, tab === activeTab);
+      if (row.count) {
+        var count = tab.group.panes.length;
+        row.count.textContent = String(count);
+        row.count.title = count + ' split panes';
+      }
+      paintStripTitle(row);
+      paintTabStatus(tab);
+      if (box.children[j] !== row) box.insertBefore(row, box.children[j] || null);
+    }
+    $('pane-empty').hidden = list.length > 0;
   }
 
-  function renderTabStrip() {
-    var box = $('tabstrip-tabs');
-    if (!box) return;
-    box.textContent = '';
-    for (var k = 0; k < tabs.length; k++) tabs[k].statusNode = null;
-    var list = stripTabs();
-    for (var i = 0; i < list.length; i++) {
-      (function (tab) {
-        var block = tabBlock(tab);
-        var current = block.indexOf(activeTab) >= 0;
-        var unread = block.some(function (t) { return t.unread; });
-        var row = el('div', 'strip-tab' + (current ? ' active' : '') +
-          (unread ? ' is-unread' : '') + (block.length > 1 ? ' is-split' : ''));
-        row.tabRef = tab;
-        var main = el('button', 'strip-main');
-        main.type = 'button';
-        if (current) main.setAttribute('aria-current', 'page');
-        if (tab.kind === 'terminal') {
-          var mark = el('span', null);
-          tab.statusNode = mark;
-          paintTabStatus(tab);
-          main.appendChild(mark);
-        } else {
-          tab.statusNode = null;
-        }
-        var title = el('span', 'strip-title', tabLabel(tab));
-        title.title = (tab.cwd ? tab.title + ' · ' + tab.cwd : tab.title) +
-          (block.length > 1 ? ' · ' + block.length + ' panes' : '');
-        var badge = profileBadge(tab.agent, 'strip-profile');
-        if (badge) main.appendChild(badge);
-        main.appendChild(title);
-        if (block.length > 1) {
-          var count = el('span', 'strip-panes', String(block.length));
-          count.title = block.length + ' split panes';
-          main.appendChild(count);
-        }
-        main.addEventListener('click', guard(function () {
-          if (row.suppressClick) { row.suppressClick = false; return; }
-          activate(tab);
-        }));
-        main.addEventListener('dblclick', guard(function () { startRename(tab, title); }));
-        /* Middle click closes, as in every tabbed app and in Orca. */
-        row.addEventListener('auxclick', guard(function (ev) {
-          if (ev.button !== 1 || tab.renaming) return;
-          ev.preventDefault();
-          closeStripTabAsk(tab);
-        }));
-        row.addEventListener('mousedown', function (ev) {
-          if (ev.button === 1) ev.preventDefault();
-        });
-        wireTabDrag(row, tab);
-        main.addEventListener('pointerdown', guard(function () {
-          if (tab.kind === 'terminal') focusTerm(tab);
-        }));
+  function selectStripRow(row, current) {
+    row.classList.toggle('active', current);
+    if (current) row.main.setAttribute('aria-current', 'page');
+    else row.main.removeAttribute('aria-current');
+  }
 
-        var close = el('button', 'strip-close', '\u00d7');
-        close.type = 'button';
-        close.setAttribute('aria-label', 'Close ' + tab.title);
-        close.addEventListener('click', function (ev) {
-          if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
-          guard(function () { closeStripTabAsk(tab); })(ev);
-        });
+  function makeStripRow(tab) {
+    var row = el('div', 'strip-tab');
+    row.main = button('', 'strip-main', function (ev) {
+      if (row.suppressClick && ev && ev.detail > 0) return;
+      if (row.tabRef === activeTab && row.tabRef.kind === 'terminal') focusTerm(row.tabRef);
+      else activate(row.tabRef);
+    });
+    if (tab.kind === 'terminal') {
+      row.mark = el('span');
+      row.mark.setAttribute('role', 'status');
+      row.main.appendChild(row.mark);
+    }
+    row.titleNode = el('span', 'strip-title');
+    row.main.appendChild(row.titleNode);
+    if (tab.group) {
+      row.count = el('span', 'strip-panes');
+      row.main.appendChild(row.count);
+    }
+    row.main.addEventListener('dblclick', guard(function () { startRename(row); }));
+    row.close = button('\u00d7', 'strip-close', function () { return closeStripTabAsk(row.tabRef); });
+    row.appendChild(row.main);
+    row.appendChild(row.close);
+    /* Middle click closes, as in every tabbed app and in Orca. */
+    row.addEventListener('auxclick', guard(function (ev) {
+      if (ev.button !== 1 || row.cancelRename) return;
+      ev.preventDefault();
+      return closeStripTabAsk(row.tabRef);
+    }));
+    row.addEventListener('mousedown', function (ev) { if (ev.button === 1) ev.preventDefault(); });
+    wireTabDrag(row);
+    return row;
+  }
 
-        row.appendChild(main);
-        row.appendChild(close);
-        box.appendChild(row);
-      })(list[i]);
+  function paintStripTitle(row) {
+    var tab = row.tabRef;
+    var label = tabLabel(tab);
+    if (row.titleNode.textContent !== label) {
+      row.titleNode.textContent = label;
+      row.main.setAttribute('aria-label', label);
+      row.close.setAttribute('aria-label', 'Close ' + label);
+    }
+    var tip = (tab.cwd ? label + ' · ' + tab.cwd : label) +
+      (tab.group ? ' · ' + tab.group.panes.length + ' panes' : '');
+    if (row.main.title !== tip) row.main.title = tip;
+  }
+
+  function paintPaneTitle(tab) {
+    var row = stripRows.get(tab.group || tab);
+    if (row && row.tabRef === tab) paintStripTitle(row);
+    if (tab.sideTitle) {
+      var label = tabLabel(tab);
+      if (tab.sideTitle.textContent !== label) {
+        tab.sideTitle.textContent = label;
+        tab.sideClose.setAttribute('aria-label', 'Close pane: ' + label);
+      }
     }
   }
 
@@ -1244,7 +1293,10 @@
     if (!group || !group.el || !group.el.parentNode) return;
     var wrap = group.el;
     var survivor = group.panes.length === 1 ? group.panes[0] : null;
-    if (survivor && survivor.el) wrap.parentNode.insertBefore(survivor.el, wrap);
+    if (survivor && survivor.el) {
+      survivor.el.hidden = wrap.hidden;
+      wrap.parentNode.insertBefore(survivor.el, wrap);
+    }
     wrap.parentNode.removeChild(wrap);
     if (survivor) {
       survivor.group = null;
@@ -1254,55 +1306,71 @@
     group.panes = [];
   }
 
-  function activate(tab) {
+  function activate(tab, pointerPress) {
     if (!tab || !tab.el) return;
     var prev = activeTab;
-    if (prev && prev !== tab && prev.kind === 'browser') {
-      /* keep the page alive: hide the native view instead of destroying it */
-      hideBrowser();
-    }
+    if (prev && prev !== tab && prev.kind === 'browser') syncBrowserBounds(null);
+    var sameFolder = prev && prev.kind === 'terminal' && tab.kind === 'terminal' &&
+      prev.scope === tab.scope && prev.cwd === tab.cwd;
     var scopeChanged = !!(tab.scope && tab.scope !== activeScope);
     if (scopeChanged) {
       activeScope = tab.scope;
     }
     activeTab = tab;
-    syncHistoryProject();
-    if (scopeChanged || (filesVisible() && fxRoot() !== fx.root)) fxScopeSoon();
-    var activeGroup = tab.kind === 'terminal' ? tab.group : null;
-    for (var i = 0; i < tabs.length; i++) {
-      var t = tabs[i];
-      if (!t.el) continue;
-      if (!tabInScope(t)) {
-        t.el.hidden = true;
-        if (t.kind === 'terminal' && t.group) t.group.el.hidden = true;
-        continue;
-      }
-      if (t.kind === 'terminal') {
-        if (t.group) {
-          t.el.hidden = false;
-          t.group.el.hidden = t.group !== activeGroup;
-        } else {
-          t.el.hidden = !(tab.kind === 'terminal' && !activeGroup && t === tab);
-        }
-      } else {
-        t.el.hidden = t !== tab;
-      }
+    if (scopeChanged || !sameFolder) {
+      syncHistoryProject();
+      if (scopeChanged || (filesVisible() && fxRoot() !== fx.root)) fxScopeSoon();
     }
     if (tab.kind === 'terminal') rememberActive(tab);
-    if (tab.kind === 'terminal' && tab.group) tab.group.lastActive = tab;
-    renderTabs();
-    markRail();
+    if (tab.group) tab.group.lastActive = tab;
+    if (prev !== tab) {
+      if (standby) standby.el.inert = false;
+      standby = !scopeChanged && prev && prev.kind === 'terminal' && !prev.group &&
+        tab.kind === 'terminal' && !tab.group && prev.scope === tab.scope && 'inert' in prev.el ? prev : null;
+      if (standby) standby.el.inert = true;
+    }
+    var row = stripRows.get(tab.group || tab);
+    var oldRow = prev && stripRows.get(prev.group || prev);
+    // Existing terminals in the same strip: only the two visible blocks change.
+    // New tabs, changed split leads and scope changes still reconcile the strip.
+    if (!scopeChanged && tab.kind === 'terminal' && prev && prev.kind === 'terminal' &&
+        row && row.tabRef === tab && oldRow && oldRow.tabRef === prev) {
+      if (prev !== tab) {
+        (prev.group || prev).el.hidden = true;
+        (tab.group || tab).el.hidden = false;
+        selectStripRow(oldRow, false);
+        selectStripRow(row, true);
+      }
+    } else {
+      for (var i = 0; i < tabs.length; i++) {
+        var t = tabs[i];
+        if (!t.el) continue;
+        if (t.group) {
+          t.el.hidden = !tabInScope(t);
+          t.group.el.hidden = t.group !== tab.group;
+        } else {
+          t.el.hidden = t !== tab;
+        }
+      }
+      renderTabs();
+      row = stripRows.get(tab.group || tab);
+      markRail();
+    }
+    if (tab !== prev && !pointerPress && row && row.scrollIntoView) {
+      row.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
     if (scopeChanged && savedProjects.length) renderProjects(savedProjects);
     readOnScreen();
     if (tab.kind === 'terminal') {
-      var panes = tab.group ? tab.group.panes : [tab];
-      for (var p = 0; p < panes.length; p++) scheduleFit(panes[p]);
+      // ResizeObserver already reports a hidden host becoming visible.
+      if (!tab.ro || tab.needsFit) {
+        var panes = tab.group ? tab.group.panes : [tab];
+        for (var p = 0; p < panes.length; p++) scheduleFit(panes[p]);
+      }
       focusTerm(tab);
     } else if (tab.kind === 'browser') {
-      if (browser.engine === 'native' && browser.url) {
-        if (browser.open) syncBrowserBounds(true);
-        else openBrowserNative();
-      }
+      syncBrowser();
+      if (!browser.url) $('browser-url').focus();
     } else if (tab.kind === 'docs') {
       ensureDocs();
     } else if (tab.kind === 'settings') {
@@ -1420,92 +1488,103 @@
     createTerminal({ title: last.title, cwd: last.cwd, scope: last.scope });
   }
 
-  function startRename(tab, titleNode) {
-    if (!tab || !titleNode || tab.renaming) return;
-    tab.renaming = true;
+  function startRename(row) {
+    if (row.cancelRename) return;
+    var tab = row.tabRef;
     var input = el('input', 'strip-rename');
     input.type = 'text';
-    input.value = tab.title || '';
+    input.value = tabLabel(tab);
     input.setAttribute('aria-label', 'Tab title');
-    titleNode.replaceWith(input);
-    var done = false;
+    row.insertBefore(input, row.main);
+    row.cancelRename = function () { finish(false); };
     function finish(commit) {
-      if (done) return;
-      done = true;
-      tab.renaming = false;
-      if (commit) {
-        var value = input.value.trim();
-        if (!tab.autoTitle) tab.autoTitle = tab.title;
-        /* An empty title goes back to the automatic one. */
-        tab.title = value || tab.autoTitle || tab.title;
-        tab.customTitle = value ? value : null;
-        if (tab.kind === 'terminal') publishPane(tab);
-      }
-      renderTabs();
-      if (tab.kind === 'terminal' && tab === activeTab) focusTerm(tab);
+      if (!row.cancelRename) return;
+      row.cancelRename = null;
+      row.removeChild(input);
+      row.main.hidden = false;
+      if (!commit) return;
+      var value = input.value.trim();
+      if (!tab.autoTitle) tab.autoTitle = tab.title;
+      tab.title = value || tab.autoTitle;
+      tab.customTitle = value || null;
+      paintPaneTitle(tab);
+      if (tab.kind === 'terminal') publishPane(tab);
     }
     input.addEventListener('keydown', function (ev) {
-      if (ev.key === 'Enter') { ev.preventDefault(); finish(true); }
-      else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(false); }
+      if (ev.key !== 'Enter' && ev.key !== 'Escape') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      finish(ev.key === 'Enter');
+      if (tab.kind === 'terminal' && tab === activeTab) focusTerm(tab);
+      else row.main.focus();
     });
     input.addEventListener('blur', function () { finish(true); });
-    requestAnimationFrame(function () {
-      input.focus();
-      input.select();
-    });
+    row.main.hidden = true;
+    input.focus();
+    input.select();
   }
 
   /* Drag to reorder, starting after 12 px of travel like Orca's dnd-kit
      setup, so a click never turns into a drag. */
-  function wireTabDrag(row, tab) {
-    row.addEventListener('pointerdown', function (ev) {
-      if (ev.button !== 0 || tab.renaming) return;
+  function wireTabDrag(row) {
+    row.main.addEventListener('pointerdown', function (ev) {
+      if (ev.button !== 0 || !ev.isPrimary) return;
+      row.suppressClick = false;
+      var tab = row.tabRef;
+      // Mouse tabs select on press. Touch still needs a click after horizontal scrolling.
+      if (ev.pointerType === 'mouse' && tab.kind === 'terminal') {
+        ev.preventDefault();
+        row.suppressClick = true;
+        var started = TRACE_UI && performance.now();
+        if (tab !== activeTab) activate(tab, true);
+        else focusTerm(tab);
+        if (TRACE_UI) traceLine({ kind: 'tabPress', durationMs: performance.now() - started });
+      }
       var startX = ev.clientX;
       var dragging = false;
       var target = null;
       var after = false;
-      function clearMarks() {
-        var marked = document.querySelectorAll('.strip-tab.drop-before, .strip-tab.drop-after');
-        for (var i = 0; i < marked.length; i++) marked[i].classList.remove('drop-before', 'drop-after');
-      }
       function move(e) {
+        if (e.pointerId !== ev.pointerId) return;
         if (!dragging) {
           if (Math.abs(e.clientX - startX) < 12) return;
           dragging = true;
           row.classList.add('is-dragging');
         }
-        clearMarks();
+        if (target) target.classList.remove('drop-before', 'drop-after');
         target = null;
-        var rows = document.querySelectorAll('#tabstrip-tabs .strip-tab');
+        if (!row.parentNode) return;
+        var rows = row.parentNode.children;
         for (var i = 0; i < rows.length; i++) {
+          if (rows[i] === row) continue;
           var r = rows[i].getBoundingClientRect();
-          if (e.clientX >= r.left && e.clientX <= r.right && rows[i] !== row) {
+          if (e.clientX >= r.left && e.clientX <= r.right &&
+              e.clientY >= r.top && e.clientY <= r.bottom) {
             target = rows[i];
             after = e.clientX > r.left + r.width / 2;
             target.classList.add(after ? 'drop-after' : 'drop-before');
+            break;
           }
         }
       }
-      function stop() {
+      function stop(e) {
+        if (e.pointerId !== ev.pointerId) return;
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', stop);
         window.removeEventListener('pointercancel', stop);
+        if (!dragging) return;
         row.classList.remove('is-dragging');
-        clearMarks();
-        if (!dragging || !target || !target.tabRef) return;
+        row.suppressClick = true;
+        if (target) target.classList.remove('drop-before', 'drop-after');
+        if (e.type !== 'pointerup' || !target || !row.parentNode || !target.parentNode) return;
         var moving = tabBlock(tab);
         var dest = tabBlock(target.tabRef);
-        if (dest.indexOf(tab) >= 0) return;
-        var from = tabs.indexOf(moving[0]);
-        if (from < 0) return;
         var rest = tabs.filter(function (t) { return moving.indexOf(t) < 0; });
-        var anchor = after ? dest[dest.length - 1] : dest[0];
-        var to = rest.indexOf(anchor);
+        var to = rest.indexOf(after ? dest[dest.length - 1] : dest[0]);
         if (to < 0) return;
         tabs.length = 0;
         Array.prototype.push.apply(tabs, rest);
         Array.prototype.splice.apply(tabs, [after ? to + 1 : to, 0].concat(moving));
-        row.suppressClick = true;
         renderTabs();
       }
       window.addEventListener('pointermove', move);
@@ -1584,9 +1663,12 @@
   }
 
   function tabLabel(tab) {
-    if (tab.customTitle) return tab.customTitle;
-    if (tab.handoff || !tab.liveTitle) return tab.title;
-    return tab.liveTitle;
+    var label = tab.customTitle || (!tab.handoff && tab.liveTitle) || tab.title;
+    if (!tab.customTitle && !tab.readOnly && tab.agent && tab.handoff) {
+      var member = /^team-\d{13}-(\d+)-/.exec(tab.handoff);
+      if (member) label = (tab.orchestrator ? translateUi('Lead') : '#' + member[1]) + ' · ' + agentLabel(tab.agent);
+    }
+    return tab.exited ? label + ' (exited)' : label;
   }
 
   function markRail() {
@@ -1629,18 +1711,19 @@
     return tab;
   }
 
-  function closeTab(tab) {
-    if (!tab) return;
+  function closeTab(tab, fromHost) {
+    if (!tab || tab.closed) return;
+    if (standby === tab) standby = null;
     var siblingHeir = null;
-    if (tab.kind === 'browser' && activeTab === tab) {
-      closeBrowser({ quiet: true });
+    if (tab.kind === 'browser') {
+      closeBrowser();
     }
     if (tab.kind === 'terminal') {
-      if (tab.settleTimer) {
-        clearTimeout(tab.settleTimer);
-        tab.settleTimer = 0;
-      }
+      clearTimeout(tab.settleTimer);
+      clearTimeout(tab.titleIdleTimer);
+      clearTimeout(tab.titleTimer);
       clearTimeout(tab.openCodeTimer);
+      clearTimeout(tab.handoffTimer);
       tab.handoffSend = null;
       tab.onHandoffSent = null;
       var group = tab.group;
@@ -1665,6 +1748,7 @@
         }
       }
       tab.closed = true;
+      panesByKey.delete(tab.paneKey);
       if (tab.ro) {
         try { tab.ro.disconnect(); } catch (err) { /* ignore */ }
       }
@@ -1672,7 +1756,7 @@
         try { tab.term.dispose(); } catch (err) { /* ignore */ }
       }
       /* a pty that is still spawning is killed once its reply lands */
-      if (tab.spawned || tab.exited) {
+      if (!fromHost && (tab.spawned || tab.exited)) {
         tab.spawned = false;
         call('ptyKill', { paneKey: tab.paneKey }, { quiet: true }).then(function (res) {
           if (!res || !res.trackedSession) return;
@@ -1680,7 +1764,7 @@
           updateWorkingMarks();
         });
       }
-      renderWorkers();
+      if (isWorkerTab(tab)) renderWorkers();
     }
     if (tab.kind === 'terminal' && tab.el && tab.el.parentNode) {
       tab.el.parentNode.removeChild(tab.el);
@@ -1712,8 +1796,7 @@
     updateWorkingMarks();
   }
 
-  /* Splits the active terminal into the same group. Orca keeps every pane on
-     screen and treats them as one tab; four panes is the practical ceiling. */
+  /* Split panes share one tab and stay visible together. */
   function splitActive() {
     var t = activeTab;
     if (!t || t.kind !== 'terminal') {
@@ -1833,7 +1916,7 @@
 
   function spawnArgs(opts, paneKey, label) {
     var args = { paneKey: paneKey };
-    if (label) args.label = label;
+    if (label) args.title = args.label = label;
     if (opts.cwd) args.cwd = opts.cwd;
     if (opts.shell) args.shell = opts.shell;
     if (opts.agent) args.agent = opts.agent;
@@ -1975,6 +2058,7 @@
       role.setAttribute('aria-pressed', tab.orchestrator ? 'true' : 'false');
       role.classList.toggle('is-on', !!tab.orchestrator);
       role.title = tab.orchestrator ? 'Orchestrator pane (click to unmark)' : 'Mark as orchestrator';
+      paintPaneTitle(tab);
       publishPane(tab);
       renderWorkers();
     });
@@ -2080,11 +2164,9 @@
         : anchor && anchor.scope ? anchor.scope
           : opts.cwd ? normScope(projectForPath(opts.cwd, opts.attach ? null : activeScope))
             : normScope(activeScope),
-      lastOutput: 0,
-      status: opts.agent && (!isOpenCode(opts.agent) || opts.prompt) ? 'working' : 'idle',
+      status: opts.status || (opts.agent && (!isOpenCode(opts.agent) || opts.prompt) ? 'working' : 'idle'),
       oscState: '',
       readOnly: !!opts.readOnly,
-      statusNode: null,
       tailText: '',
       settleTimer: 0,
       agent: opts.agent || null,
@@ -2101,7 +2183,6 @@
       handoff: opts.handoff || null,
       parent: opts.parent || null,
       orchestrator: !!opts.orchestrator,
-      exitedCode: null,
       group: anchor ? anchor.group : null,
       splitCtl: null
     };
@@ -2120,6 +2201,7 @@
     }
     if (slot >= 0) tabs.splice(slot + 1, 0, tab);
     else tabs.push(tab);
+    panesByKey.set(paneKey, tab);
     /* Clicking into a split pane makes it the active one, so the tab title,
        quick commands and shortcuts follow the pane the user is typing in. */
     var claim = function () {
@@ -2202,7 +2284,7 @@
     /* WebGL draws glyphs at the pixel grid instead of laying out DOM spans, so
        text stays crisp at fractional scale factors. Falls back to xterm's DOM
        renderer when the context is unavailable (software GL, Xvfb, old driver). */
-    if (window.WebglAddon && typeof window.WebglAddon.WebglAddon === 'function') {
+    if (!softwareRendering && window.WebglAddon && typeof window.WebglAddon.WebglAddon === 'function') {
       try {
         var gl = new window.WebglAddon.WebglAddon();
         term.loadAddon(gl);
@@ -2218,11 +2300,7 @@
       }
     }
 
-    /* xterm mounts its hidden textarea asynchronously; focus it a few times */
     focusTerm(tab);
-    setTimeout(function () { focusTerm(tab); }, 0);
-    setTimeout(function () { focusTerm(tab); }, 80);
-    setTimeout(function () { focusTerm(tab); }, 300);
 
     /* Orca: the tab shows the terminal's own title (OSC 0/2), minus the
        status glyphs agents put in front, which the status icon already says.
@@ -2231,18 +2309,31 @@
        finds the pane. */
     if (typeof term.onTitleChange === 'function') {
       term.onTitleChange(function (raw) {
+        if (tab.closed || tab.exited) return;
         applyTitleStatus(tab, raw);
         var text = stripTitleGlyphs(raw);
         if (text === (tab.liveTitle || '')) return;
         tab.liveTitle = text;
-        if (!tab.customTitle && !tab.handoff) renderTabStrip();
+        if (tab.customTitle || tab.handoff || tab.titleTimer) return;
+        // Apply status immediately, but don't re-layout the strip for every
+        // frame of a changing title. Always paint the latest title on trailing edge.
+        var delay = (tab.titlePaintedAt || 0) + 100 - Date.now();
+        if (delay <= 0) {
+          tab.titlePaintedAt = Date.now();
+          paintPaneTitle(tab);
+        } else {
+          tab.titleTimer = setTimeout(function () {
+            tab.titleTimer = 0;
+            tab.titlePaintedAt = Date.now();
+            paintPaneTitle(tab);
+          }, delay);
+        }
       });
     }
 
     term.onData(function (data) {
-      traceLine({ kind: 'ptyData', len: data.length, pane: paneKey });
       /* typing can beat the spawn reply; hold keystrokes until the pty exists */
-      if (tab.exited || tab.readOnly) return;
+      if (tab.exited || tab.readOnly || tab.status === 'queued') return;
       /* Typing in the composer is not a turn. Only Enter (or answering a
          permission prompt) starts one; a hooked agent reports it itself. */
       if (!tab.hooked && (/[\r\n]/.test(data) || tab.status === 'approval')) {
@@ -2264,7 +2355,10 @@
 
     if (typeof ResizeObserver === 'function') {
       try {
-        tab.ro = new ResizeObserver(function () { scheduleFit(tab); });
+        tab.ro = new ResizeObserver(function () {
+          if (paneOnScreen(tab)) scheduleFit(tab);
+          else tab.needsFit = true;
+        });
         tab.ro.observe(host);
       } catch (err) {
         tab.ro = null;
@@ -2279,20 +2373,20 @@
       tab.spawned = true;
       pushResize(tab);
       renderWorkers();
-      focusTerm(tab);
       noteCheckout(tab.cwd);
       return tab;
     }
 
-    call('ptySpawn', spawnArgs(opts, paneKey, title)).then(function (res) {
+    var spawning = call('ptySpawn', spawnArgs(opts, paneKey, title)).then(function (res) {
       if (tab.closed) {
         if (res) call('ptyKill', { paneKey: paneKey }, { quiet: true });
         return;
       }
-      if (!res) {
+      if (!res || (opts.teamLaunch && res.paneKey !== paneKey)) {
         closeTab(tab);
         return;
       }
+      if (tab.exited) return;
       tab.spawned = true;
       /* The host names a fresh Claude session up front; keep its id so
          handoff, copy, and resume work before any lookup. */
@@ -2308,7 +2402,6 @@
         tab.pendingWrites = '';
         call('ptyWrite', { paneKey: paneKey, data: queued }, { quiet: true });
       }
-      focusTerm(tab);
       if (tab.handoffBrief && tab.term) {
         tab.term.write('\x1b[38;5;244m[omnix] handoff brief: ' +
           tab.handoffBrief + '\x1b[0m\r\n');
@@ -2319,6 +2412,7 @@
       renderWorkers();
       noteCheckout(tab.cwd);
     });
+    if (opts.teamLaunch) tab.spawning = spawning;
 
     return tab;
   }
@@ -2351,34 +2445,30 @@
      Bracketed paste keeps the transcript lines from submitting one by one. */
   function queueHandoffPrompt(tab) {
     if (!tab || !tab.handoffPrompt) return;
-    var done = false;
-    var fallback = setTimeout(send, 3500);
+    tab.handoffTimer = setTimeout(send, 3500);
 
     function send() {
-      if (done || tab.closed || tab.exited || !tab.handoffPrompt) return;
-      done = true;
-      clearTimeout(fallback);
+      if (tab.closed || tab.exited || !tab.handoffPrompt) return;
+      clearTimeout(tab.handoffTimer);
       tab.handoffSend = null;
       var text = tab.handoffPrompt;
       var onSent = tab.onHandoffSent;
       tab.handoffPrompt = null;
       tab.onHandoffSent = null;
       var paste = '\x1b[200~' + text + '\x1b[201~';
-      call('ptyWrite', { paneKey: tab.paneKey, data: paste }, { quiet: true })
-        .then(function () {
-          noteInput(tab);
-          toast('ok', 'Handoff prompt sent to ' + tab.title);
-          setLast('Handoff prompt sent \u00b7 ' + tab.title);
-          /* The TUI needs a moment to ingest the bracketed paste before it
-             treats Enter as "submit" instead of part of the paste. */
-          setTimeout(function () {
-            if (tab.closed || tab.exited) return;
-            call('ptyWrite', { paneKey: tab.paneKey, data: '\r' }, { quiet: true })
-              .then(function () {
-                if (typeof onSent === 'function') onSent();
-              });
-          }, 1200);
-        });
+      call('ptyWrite', { paneKey: tab.paneKey, data: paste }).then(function (res) {
+        if (!res || tab.closed || tab.exited) return;
+        /* A strict TUI needs a separate Enter after its bracketed paste. */
+        tab.handoffTimer = setTimeout(function () {
+          if (tab.closed || tab.exited) return;
+          call('ptyWrite', { paneKey: tab.paneKey, data: '\r' }).then(function (submitted) {
+            if (!submitted || tab.closed || tab.exited) return;
+            noteInput(tab);
+            toast('ok', 'Handoff prompt submitted to ' + tab.title);
+            if (typeof onSent === 'function') onSent();
+          });
+        }, 1200);
+      });
     }
 
     tab.handoffSend = send;
@@ -2396,7 +2486,12 @@
     tab.fitQueued = true;
     var run = function () {
       tab.fitQueued = false;
-      if (tab.closed || tab.kind !== 'terminal' || !tab.term) return;
+      if (tab.closed || !tab.term) return;
+      if (!paneOnScreen(tab)) {
+        tab.needsFit = true;
+        return;
+      }
+      tab.needsFit = false;
       if (tab.fit) {
         try { tab.fit.fit(); } catch (err) { /* container not measurable yet */ }
       }
@@ -2408,7 +2503,7 @@
 
   function pushResize(tab) {
     if (!tab || !tab.term || tab.closed) return;
-    if (!tab.spawned) return;
+    if (!tab.spawned || tab.status === 'queued') return;
     var cols = tab.term.cols;
     var rows = tab.term.rows;
     if (!cols || !rows) return;
@@ -2421,6 +2516,7 @@
   function b64ToBytes(value) {
     if (typeof value !== 'string' || value === '') return null;
     try {
+      if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(value);
       var bin = window.atob(value);
       var out = new Uint8Array(bin.length);
       for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
@@ -2431,104 +2527,98 @@
     }
   }
 
-  /* Approval prompts are plain ASCII, so a streaming decoder is enough. The
-     browser test stub has no TextDecoder and gets an empty string. */
-  var ptyDecoder = null;
-
-  function bytesText(bytes) {
-    if (!bytes || typeof window.TextDecoder !== 'function') return '';
-    if (!ptyDecoder) ptyDecoder = new window.TextDecoder();
-    try {
-      return ptyDecoder.decode(bytes, { stream: true });
-    } catch (err) {
-      return '';
-    }
-  }
-
   /* ---------- browser ---------- */
 
   var browser = {
-    open: false,
-    visible: false,
+    loadedUrl: '',
+    pending: null,
+    fetchSeq: 0,
     url: '',
     engine: 'native',
     lastRect: null
   };
 
-  function browserRect() {
-    var node = $('browser-native');
-    if (!node) return { x: 0, y: 0, width: 0, height: 0 };
-    var r = node.getBoundingClientRect();
+  function browserSlot() {
+    if (browser.engine !== 'native' || !activeTab || activeTab.kind !== 'browser') return null;
+    var r = $('browser-native').getBoundingClientRect();
+    if (r.width < 8 || r.height < 8) return null;
     return {
-      x: Math.round(r.x),
-      y: Math.round(r.y),
-      width: Math.round(r.width),
-      height: Math.round(r.height)
+      x: Math.round(r.x), y: Math.round(r.y),
+      width: Math.round(r.width), height: Math.round(r.height)
     };
   }
 
   function normalizeUrl(raw) {
     var value = String(raw == null ? '' : raw).trim();
     if (!value) return null;
-    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value)) value = 'https://' + value;
-    var colon = value.indexOf(':');
-    var scheme = value.slice(0, colon).toLowerCase();
-    if (scheme !== 'http' && scheme !== 'https') {
-      toast('error', 'Only http and https URLs are allowed.');
+    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value) || /^(localhost|[\w.-]+\.[\w.-]+):\d+(?:[/?#]|$)/i.test(value)) {
+      value = 'https://' + value;
+    }
+    if (!/^https?:\/\/[^/]/i.test(value) || /[\s\\\x00-\x1f\x7f]/.test(value)) return null;
+    try {
+      return new URL(value).hostname ? value : null;
+    } catch (_) {
       return null;
     }
-    return value;
   }
 
-  function openBrowserNative() {
-    if (!browser.url) {
-      toast('warn', 'Open a URL first.');
-      return Promise.resolve(null);
-    }
-    var rect = browserRect();
-    if (rect.width < 8 || rect.height < 8) {
-      toast('warn', 'Browser area is not ready yet.');
-      return Promise.resolve(null);
-    }
-    return call('browserOpen', { url: browser.url, rect: rect }).then(function (res) {
-      if (!res) return null;
-      browser.open = true;
-      browser.visible = true;
-      browser.lastRect = rect;
-      setLast('Browser: ' + (res.url || browser.url));
-      return res;
-    });
+  function browserControls(state) {
+    $('browser-back').disabled = !state || !state.back;
+    $('browser-forward').disabled = !state || !state.forward;
+    $('browser-reload').disabled = !browser.loadedUrl;
   }
 
-  function closeBrowser(opts) {
-    if (!browser.open) return;
-    browser.open = false;
-    browser.visible = false;
+  function openBrowserNative(rect) {
+    var url = browser.url;
+    if (browser.pending && browser.pending.url === url) return browser.pending.done;
+    var request = { url: url };
+    browser.pending = request;
+    browser.loadedUrl = '';
+    browserControls(null);
     browser.lastRect = null;
-    call('browserClose', {}, opts);
+    /* Never show a native child until its open reply still matches the tab. */
+    request.done = rpc('browserOpen', { url: url, rect: rect, visible: false }).then(function (res) {
+      if (!res.url) throw new Error(res.message || 'Browser open failed');
+      if (browser.pending !== request) return null;
+      browser.pending = null;
+      browser.loadedUrl = url;
+      browserControls(null);
+      var slot = browserSlot();
+      syncBrowserBounds(slot);
+      if (slot) setLast('Browser: ' + url);
+      return res;
+    }).catch(function (err) {
+      if (browser.pending !== request) return null;
+      closeBrowser();
+      browser.url = ''; // Keep input for manual retry, not every resize.
+      toast('error', 'Browser: ' + message(err));
+      return null;
+    });
+    return request.done;
   }
 
-  function hideBrowser() {
-    if (!browser.open || !browser.visible) return;
-    syncBrowserBounds(false);
+  function closeBrowser() {
+    if (browser.loadedUrl || browser.pending) call('browserClose', {}, { quiet: true });
+    browser.pending = null;
+    browser.loadedUrl = '';
+    browserControls(null);
+    browser.lastRect = null;
+    browser.fetchSeq++;
   }
 
-  function syncBrowserBounds(visible) {
-    if (!browser.open) return;
-    var show = visible !== false;
-    /* never paint the native view over a different tab */
-    if (show && (!activeTab || activeTab.kind !== 'browser' || activeTab.el.hidden)) show = false;
-    var rect = browserRect();
-    /* a hidden pane measures 0x0; keep the last good rect */
-    if (rect.width < 8 || rect.height < 8) rect = browser.lastRect || rect;
+  function syncBrowserBounds(rect) {
+    if (!browser.loadedUrl) return;
     var prev = browser.lastRect;
-    if (browser.visible === show && prev && prev.x === rect.x && prev.y === rect.y &&
-        prev.width === rect.width && prev.height === rect.height) {
-      return;
-    }
-    browser.visible = show;
+    if (prev === rect || (prev && rect && prev.x === rect.x && prev.y === rect.y &&
+        prev.width === rect.width && prev.height === rect.height)) return;
     browser.lastRect = rect;
-    call('browserBounds', { rect: rect, visible: show }, { quiet: true });
+    call('browserBounds', { rect: rect || prev, visible: !!rect }, { quiet: true });
+  }
+
+  function syncBrowser() {
+    var rect = browserSlot();
+    if (rect && browser.url && browser.url !== browser.loadedUrl) return openBrowserNative(rect);
+    syncBrowserBounds(rect);
   }
 
   function onBrowserOpen() {
@@ -2546,35 +2636,36 @@
       pre.hidden = false;
       pre.textContent = 'Fetching ' + url + '…';
       setLast('Fetching ' + url);
-      return call('browserFetch', { url: url, dump: 'markdown' }).then(function (res) {
-        if (!res) {
-          pre.textContent = 'Fetch failed: ' + url;
-          return null;
-        }
-        var text = typeof res.text === 'string' ? res.text : JSON.stringify(res, null, 2);
-        pre.textContent = text || '(empty document)';
+      var seq = ++browser.fetchSeq;
+      return rpc('browserFetch', { url: url, dump: 'markdown' }).then(function (res) {
+        if (seq !== browser.fetchSeq) return null;
+        if (typeof res.text !== 'string') throw new Error(res.message || 'Fetch returned no text');
+        pre.textContent = res.text || '(empty document)';
         setLast('Fetched ' + url);
         return res;
+      }).catch(function (err) {
+        if (seq !== browser.fetchSeq) return null;
+        pre.textContent = 'Fetch failed: ' + message(err);
+        return null;
       });
     }
 
-    return openBrowserNative();
+    var rect = browserSlot();
+    if (rect) return openBrowserNative(rect);
   }
 
   function onEngineChange() {
     var engine = $('browser-engine').value === 'lightpanda' ? 'lightpanda' : 'native';
     if (engine === browser.engine) return;
     browser.engine = engine;
-    if (browser.open) closeBrowser({ quiet: true });
+    closeBrowser();
     var pre = $('browser-text');
     if (pre) {
       pre.hidden = true;
       pre.textContent = '';
     }
     setLast('Engine: ' + engine);
-    if (engine === 'native' && activeTab && activeTab.kind === 'browser' && browser.url) {
-      openBrowserNative();
-    }
+    return syncBrowser();
   }
 
   /* ---------- first-run setup and support ---------- */
@@ -2765,23 +2856,13 @@
 
   function openSupport() {
     return call('supportOpen', {}).then(function (res) {
-      setLast('Support page opened');
+      if (res) setLast('Support page opened');
       return res;
-    }, function (failure) {
-      toast('error', 'Support: ' + message(failure));
     });
   }
 
   function openRepo() {
-    var tab = openStatic('browser');
-    var input = $('browser-url');
-    if (input) input.value = REPO_URL;
-    var engine = $('browser-engine');
-    if (engine) engine.value = 'native';
-    browser.url = REPO_URL;
-    browser.engine = 'native';
-    setLast('GitHub: Zwart04/omnix');
-    return tab && openBrowserNative();
+    EVENTS.browserNav({ url: REPO_URL, open: true });
   }
 
   function openSetupAgain() {
@@ -4575,7 +4656,7 @@
       return Promise.resolve(null);
     }
     if (err) err.textContent = '';
-    return call('fallbackSet', {
+    return rpc('fallbackSet', {
       agent: fallbackPrimary,
       target: agent,
       command: cmd || null,
@@ -4607,6 +4688,7 @@
       agent: agent,
       sourceAgent: handoffSource.agent,
       sessionId: handoffSource.sessionId,
+      rowId: handoffSource.rowId,
       context: handoffContext,
       cwd: handoffSource.cwd || appRoot
     }).then(function (res) {
@@ -4673,6 +4755,7 @@
       var version = info.version || '?';
       $('app-version').textContent = 'v' + version;
       applyPlatform(info.platform);
+      softwareRendering = !!info.softwareRendering;
       appRoot = info.root || '';
       if (!activeScope) {
         activeScope = normScope(appRoot);
@@ -4684,7 +4767,7 @@
       applyWorkspaceTitle();
       syncHistoryProject();
       fxScopeSoon();
-      TRACE_KEYS = !!info.traceKeys;
+      TRACE_UI = !!info.traceUi;
       pluginCommands = Array.isArray(info.pluginCommands) ? info.pluginCommands : [];
       pluginPanels = Array.isArray(info.pluginPanels) ? info.pluginPanels : [];
       setAgents(info.agents);
@@ -6080,12 +6163,8 @@
   var TEAM_MODEL_HINTS = {
     claude: ['sonnet', 'opus', 'haiku'],
     codex: ['gpt-5-codex', 'gpt-5'],
-    gemini: ['gemini-2.5-pro', 'gemini-2.5-flash'],
-    cursor: ['auto'],
-    copilot: ['gpt-5'],
-    'qwen-code': ['qwen3-coder-plus'],
-    kimi: ['kimi-k2'],
-    grok: ['grok-4']
+    antigravity: [],
+    opencode: []
   };
 
   function teamAgentFamily(agent) {
@@ -6097,6 +6176,7 @@
   function teamModelsFor(member) {
     var agent = String((member && member.agent) || '').trim();
     var family = teamAgentFamily(agent);
+    if (!TEAM_MODEL_HINTS[family]) return [''];
     var out = [];
     var seen = Object.create(null);
     function add(value) {
@@ -6106,7 +6186,7 @@
       out.push(text);
     }
     add('');
-    (TEAM_MODEL_HINTS[family] || []).forEach(add);
+    TEAM_MODEL_HINTS[family].forEach(add);
     var sessions = hist && Array.isArray(hist.sessions) ? hist.sessions : [];
     for (var i = 0; i < sessions.length; i++) {
       var s = sessions[i] || {};
@@ -6521,6 +6601,7 @@
         });
       });
       modelField.value.textContent = teamModelLabel(member.model);
+      modelField.btn.disabled = !TEAM_MODEL_HINTS[teamAgentFamily(member.agent)];
       fields.appendChild(modelField.field);
       card.appendChild(fields);
       var extra = el('div', 'team-member-extra');
@@ -6656,6 +6737,10 @@
   }
 
   function openTeam(project) {
+    if (teamStarting) {
+      toast('warn', 'Starting the team...');
+      return Promise.resolve(null);
+    }
     var path = String(project || '').trim();
     if (!path) {
       toast('warn', 'This project has no folder path.');
@@ -6694,69 +6779,85 @@
     });
   }
 
-  function startTeam() {
-    if (teamStarting) return Promise.resolve(null);
-    var problem = teamValidate();
-    if (problem) {
-      teamError(problem);
-      return Promise.resolve(null);
-    }
+  async function startTeam() {
+    if (teamStarting) return;
     var taskNode = $('team-task');
     var task = taskNode ? String(taskNode.value || '').trim() : '';
     if (!task) {
       teamError('Describe the team task first.');
-      return Promise.resolve(null);
+      return;
     }
-    teamStarting = true;
+    var project = teamProjectPath;
     var save = $('team-save');
+    var members = [];
+    var opened = [];
+    teamStarting = true;
     if (save) save.disabled = true;
     updateTeamStart();
-    teamError('Starting the team...');
-    return saveTeam().then(function () {
-      return rpc('teamStart', { project: teamProjectPath, task: task }, 180000);
-    }).then(function (res) {
-      teamStarting = false;
-      if (save) save.disabled = false;
-      updateTeamStart();
-      var members = res && Array.isArray(res.members) ? res.members : [];
-      if (!members.length) {
-        teamError('The host did not return any team members.');
-        return null;
-      }
-      hideModal($('team-modal'));
-      /* Start one CLI at a time. Two opencode processes opening the same
-         fresh database at once race on its migration; spacing the launches
-         lets the first one finish before the next one connects. */
-      var delay = 0;
-      members.forEach(function (member) {
-        var launch = launchPrompt(member.agent, member.prompt || '');
-        var opts = {
+    try {
+      var saved = await saveTeam();
+      teamError('Starting the team...');
+      var res = await rpc('teamStart', { project: project, task: task, team: saved.team }, 180000);
+      members = res && Array.isArray(res.members) ? res.members : [];
+      var lead = members[members.length - 1];
+      if (!lead || !lead.orchestrator || members.length !== saved.team.members.length ||
+          members.some(function (member) {
+            return !member.name || !member.prompt || !member.cwd || !member.agent ||
+              (member !== lead && (member.orchestrator || member.parent !== lead.name));
+          })) throw new Error('Incomplete team launch from the host.');
+      // Only OpenCode instances share a first-run database migration. Never
+      // hold back unrelated agents or launch the lead after a failed worker.
+      var nextOpenCode = 0;
+      for (var member of members) {
+        if (isOpenCode(member.agent)) {
+          var wait = nextOpenCode - Date.now();
+          if (wait > 0) await new Promise(function (resolve) { setTimeout(resolve, wait); });
+          nextOpenCode = Date.now() + 2500;
+        }
+        if (opened.some(function (pane) { return pane.closed || pane.exited; })) {
+          throw new Error('A worker exited before the team was ready.');
+        }
+        var tab = createTerminal({
+          teamLaunch: true,
           paneKey: 'team:' + member.name,
           agent: member.agent,
           cwd: member.cwd,
           title: member.name,
           handoff: member.name,
           handoffBrief: member.brief,
-          handoffPrompt: launch.handoffPrompt,
-          prompt: launch.prompt,
-          model: member.model || null,
-          parent: member.parent || null,
+          prompt: member.prompt,
+          model: member.model,
+          parent: member.parent,
           orchestrator: !!member.orchestrator
-        };
-        if (delay === 0) createTerminal(opts);
-        else setTimeout(function () { createTerminal(opts); }, delay);
-        delay += 2500;
-      });
-      toast('ok', 'Team started \u00b7 ' + members.length + ' panes');
-      return res;
-    }, function (err) {
+        });
+        if (tab && tab.spawning) await tab.spawning;
+        if (!tab || !tab.spawning || !tab.spawned || tab.closed || tab.exited) {
+          if (tab && !tab.spawned && !tab.exited) closeTab(tab);
+          throw new Error('Could not open team pane: ' + member.name);
+        }
+        delete tab.spawning;
+        opened.push(tab);
+      }
+      if (opened.some(function (pane) { return pane.closed || pane.exited; })) {
+        throw new Error('A team pane exited during startup.');
+      }
+      hideModal($('team-modal'));
+      toast('ok', 'Team panes opened: ' + opened.length);
+    } catch (err) {
+      teamError(message(err));
+      toast('error', 'Team: ' + message(err));
+      // Leave live panes and their worktrees intact. Only close unstarted
+      // handoffs, without force, so a dirty checkout is never discarded.
+      for (var pending of members.slice(opened.length)) {
+        if (pending && pending.name && !byPaneKey('team:' + pending.name)) {
+          await call('handoffClose', { name: pending.name });
+        }
+      }
+    } finally {
       teamStarting = false;
       if (save) save.disabled = false;
       updateTeamStart();
-      teamError(message(err));
-      toast('error', 'Team: ' + message(err));
-      return null;
-    });
+    }
   }
 
   /* + Project asks the host for the platform's own folder chooser. */
@@ -6969,7 +7070,7 @@
   /* A pane is working while output flows, needs approval when the CLI asks a
      yes/no question, failed on a non-zero exit, and done once a turn goes
      quiet. A project row shows the most urgent state of its panes. */
-  var STATUS_RANK = { idle: 0, done: 1, working: 2, stalled: 3, failed: 4, approval: 5 };
+  var STATUS_RANK = { idle: 0, queued: 1, done: 2, working: 3, stalled: 4, failed: 5, quota: 5, approval: 6 };
 
   function statusRank(status) {
     return STATUS_RANK[status] || 0;
@@ -7040,6 +7141,7 @@
 
   function stripAnsi(text) {
     return String(text || '')
+      .replace(/\x1b\][^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|$)/g, '')
       .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, ' ')
       .replace(/\r/g, '\n');
   }
@@ -7061,8 +7163,7 @@
 
   function paneOnScreen(tab) {
     if (!tab || !activeTab) return false;
-    if (tab === activeTab) return true;
-    return !!(tab.group && activeTab.group === tab.group);
+    return tab === activeTab || !!(tab.group && activeTab.group === tab.group);
   }
 
   function noteAttention(tab, old) {
@@ -7072,16 +7173,14 @@
       (now === 'approval' && old !== 'approval') ||
       ((now === 'failed' || now === 'quota') && old === 'working');
     if (!ended) return;
-    if (!(paneOnScreen(tab) && windowFocused())) {
-      tab.unread = true;
-      refreshBusyDots();
-    }
+    if (paneOnScreen(tab) && windowFocused()) return;
+    tab.unread = true;
     scheduleAttentionNotify(tab, now);
   }
 
   function scheduleAttentionNotify(tab, state) {
     setTimeout(function () {
-      if (tab.closed || tab.status !== state || notifyMode() === 'off') return;
+      if (tab.closed || !tab.unread || tab.status !== state || notifyMode() === 'off') return;
       var focused = windowFocused();
       if (!(focused && paneOnScreen(tab))) playNotificationSound();
       if (focused && (tab.scope || '') === (activeScope || '')) return;
@@ -7118,13 +7217,10 @@
         changed = true;
       }
     }
-    if (changed) {
-      refreshBusyDots();
-      renderWorkers();
-    }
+    if (changed) refreshBusyDots();
   }
 
-  function setTabStatus(tab, status) {
+  function setTabStatus(tab, status, fromHost) {
     if (!tab || tab.kind !== 'terminal' || tab.closed) return;
     if (!status) status = 'idle';
     if (tab.status === status) return;
@@ -7133,50 +7229,39 @@
     noteAttention(tab, old);
     paintTabStatus(tab);
     refreshBusyDots();
-    publishPane(tab);
-    renderWorkers();
+    if (!fromHost) publishPane(tab);
+    if (isWorkerTab(tab)) renderWorkers();
   }
 
   /* The CLI's source of truth is the host registry, not the DOM. One call per
      transition; no timers and no polling. */
   function publishPane(tab) {
-    if (!tab || tab.kind !== 'terminal' || tab.closed || !tab.paneKey) return;
+    if (!tab || !tab.spawned || tab.closed || tab.readOnly || tab.status === 'queued') return;
     call('paneState', {
       paneKey: tab.paneKey,
       status: tab.status || 'idle',
-      handoff: tab.handoff || '',
-      parent: tab.parent || '',
       title: tab.title || '',
-      cwd: tab.cwd || '',
-      agent: tab.agent || '',
-      sessionId: tab.sessionId || '',
-      orchestrator: !!tab.orchestrator,
-      exitCode: tab.exitedCode
+      orchestrator: !!tab.orchestrator
     }, { quiet: true });
   }
 
   function paintTabStatus(tab) {
-    /* A split tab has one mark for all its panes: the loudest state wins, so
-       an agent working in an unfocused pane still shows. */
-    if (tab && !tab.statusNode && tab.group) {
-      tab = tab.group.panes.filter(function (p) { return p.statusNode; })[0] || tab;
-    }
-    if (!tab || !tab.statusNode) return;
-    var block = tab.group ? tab.group.panes : [tab];
-    var status = aggregateStatus(block) || 'idle';
-    var unread = block.some(function (p) { return p.unread; });
+    var row = stripRows.get(tab.group || tab);
+    if (!row || !row.mark) return;
+    /* A split has one mark: the loudest state of any pane wins. */
+    var block = tab.group && tab.group.panes;
+    var status = block ? aggregateStatus(block) : (tab.status || 'idle');
+    var unread = block ? anyUnread(block) : !!tab.unread;
     var label = statusLabel(status, 1);
-    /* Orca: an unread result shows a bell, unless the agent is busy again or
-       waiting for you, which say more. */
     var bell = unread && status !== 'working' && status !== 'approval';
-    tab.statusNode.className = 'tab-status is-' + (bell ? 'unread' : status);
-    if (bell) label = label + ' \u00b7 unread';
-    var row = tab.statusNode.parentNode && tab.statusNode.parentNode.parentNode;
-    if (row && row.classList) row.classList.toggle('is-unread', unread);
-    if (status !== 'working') tab.statusNode.style.transform = '';
-    tab.statusNode.setAttribute('role', 'status');
-    tab.statusNode.setAttribute('aria-label', label);
-    tab.statusNode.title = label;
+    row.classList.toggle('is-unread', unread);
+    row.mark.className = 'tab-status is-' + (bell ? 'unread' : status);
+    if (status !== 'working') row.mark.style.transform = '';
+    if (bell) label += ' \u00b7 unread';
+    if (row.mark.title !== label) {
+      row.mark.setAttribute('aria-label', label);
+      row.mark.title = label;
+    }
   }
 
   function trackBusy(node, tabsAt, kind) {
@@ -7257,14 +7342,17 @@
     setTabStatus(tab, 'working');
   }
 
-  function noteOutput(tab, text) {
-    if (!tab) return;
-    tab.lastOutput = Date.now();
-    if (text) tab.tailText = ((tab.tailText || '') + stripAnsi(text)).slice(-4000);
-    /* Real status wins over incidental terminal output. */
-    if (tab.hooked || (tab.oscState && tab.oscState !== 'working')) return;
-    if (tab.openCodeState) return;
-    if (!tab.agent && !tab.titleDriven) return;
+  function noteOutput(tab, bytes) {
+    /* Each PTY has its own UTF-8 stream. Hooked panes don't need heuristics. */
+    if (tab.readOnly || tab.hooked || tab.openCodeState || (!tab.agent && !tab.titleDriven) ||
+        (tab.oscState && tab.oscState !== 'working')) return;
+    var text = '';
+    if (typeof window.TextDecoder === 'function') {
+      if (!tab.ptyDecoder) tab.ptyDecoder = new window.TextDecoder();
+      text = stripAnsi(tab.ptyDecoder.decode(bytes, { stream: true }));
+      if (!text) return;
+      tab.tailText = (tab.tailText + text).slice(-4000);
+    }
     if (tab.titleDriven) {
       if (text && tab.status !== 'approval' && looksLikeApproval(tab.tailText)) {
         setTabStatus(tab, 'approval');
@@ -7442,6 +7530,9 @@
     if (!box) return;
     var rows = savedProjects.slice();
     busyMarks = [];
+    for (var t = 0; t < tabs.length; t++) {
+      tabs[t].sideTitle = tabs[t].sideClose = null;
+    }
     if (!rows.length) {
       box.textContent = '';
       box.appendChild(el('div', 'side-empty', translateUi('No projects yet. Add the folders you work in.')));
@@ -7453,6 +7544,7 @@
     }).map(sessionIdentity));
     var tracked = trackedByPath();
     var archives = savedByProject(tracked);
+    var runs = headlessByProject();
 
     /* Most recently used first, using the indexed timestamp when the path has
        history and the stored value otherwise. */
@@ -7483,7 +7575,7 @@
       let trees = Array.isArray(p.worktrees) ? p.worktrees : [];
       var live = liveTabsAt(p.path);
       var marks = statusTabsAt(p.path);
-      var headless = headlessAt(p.path);
+      var headless = runs.get(key) || [];
       var archive = archives.get(key);
       var saved = archive ? Array.from(archive.values()).filter(function (s) {
         return !liveSessions.has(sessionIdentity(s));
@@ -7494,7 +7586,7 @@
         ? !!projExpanded[key]
         : (live.length > 0 || headless.length > 0);
       var busyHeadless = headless.some(function (row) {
-        return row.state === 'working' || row.state === 'stalled';
+        return /^(working|stalled|approval|queued)$/.test(headlessStatus(row));
       });
       var wrap = el('div', 'proj' + ((live.length || busyHeadless) ? ' is-working' : '') +
         (key === activeScope ? ' is-active' : ''));
@@ -7606,7 +7698,7 @@
           place(live[s].cwd || p.path, agentLine(live[s], null), true);
         }
         for (var h = 0; h < headless.length; h++) {
-          var hs = headless[h].uiStatus || headless[h].state || 'working';
+          var hs = headlessStatus(headless[h]);
           place(headless[h].cwd || p.path, headlessRow(headless[h]),
             hs === 'working' || hs === 'stalled' || hs === 'approval' || hs === 'queued');
         }
@@ -7641,7 +7733,8 @@
         function () { return [tab]; }
       ));
       line.appendChild(iconNode(tab.agent || 'terminal'));
-      line.appendChild(el('span', 'inv-title', tabLabel(tab)));
+      tab.sideTitle = el('span', 'inv-title', tabLabel(tab));
+      line.appendChild(tab.sideTitle);
       line.addEventListener('click', guard(function () { activate(tab); }));
     } else {
       line.title = translateUi('Resume saved session') + ': ' + session.sessionId;
@@ -7666,6 +7759,7 @@
       });
     }));
     wrap.appendChild(action);
+    if (tab) tab.sideClose = action;
     return wrap;
   }
 
@@ -7675,10 +7769,13 @@
     row.setAttribute('aria-label', 'Open a terminal in ' + (tree.branch || baseName(tree.path)) +
       (tree.primary ? ' (primary checkout)' : '') + ' — ' + tree.path);
     row.appendChild(el('span', 'wt-dot'));
-    row.appendChild(el('span', 'wt-branch', tree.branch || baseName(tree.path)));
+    var branch = tree.branch || baseName(tree.path);
+    var compact = branch.replace(/(^|\/)team-\d{13}-(\d+)-/, '$1#$2 · ');
+    row.appendChild(el('span', 'wt-branch', compact));
+    if (compact !== branch) row.title = branch;
     if (tree.primary) {
       row.appendChild(el('span', 'wt-tag', 'primary'));
-    } else if (baseName(tree.path) !== tree.branch) {
+    } else if (compact === branch && baseName(tree.path) !== tree.branch) {
       row.appendChild(el('span', 'wt-folder', baseName(tree.path)));
     }
     row.addEventListener('click', guard(function () { return openWorktree(p, tree, name); }));
@@ -8193,14 +8290,14 @@
       'disk, so a later rescan can index it again.', 'Remove').then(function (ok) {
       if (!ok) return null;
       return call('historyDeleteSession', {
-        agent: s.agent,
-        sessionId: s.sessionId
+        rowId: s.rowId
       }, { quiet: true }).then(function (res) {
         if (!res) {
           toast('error', 'Could not remove the session.');
           return null;
         }
-        toast('ok', 'Session removed from history');
+        if (!res.removed) toast('warn', 'This session is no longer in history.');
+        else toast('ok', 'Session removed from history');
         return loadSessions(true);
       });
     });
@@ -8551,11 +8648,10 @@
     loading: Object.create(null),
     status: Object.create(null),
     dirty: Object.create(null),
-    ignored: [],
-    repo: false,
+    ignored: new Set(),
     query: '',
     seq: 0,
-    statusSeq: 0,
+    statusPending: null,
     selected: '',
     timer: null,
     poll: null
@@ -8574,6 +8670,7 @@
 
   function setRsPane(name, quiet) {
     var files = name === 'files';
+    if (!files) closeFilePreview();
     storeSet('omnix.rsPane', files ? 'files' : 'agents');
     var pairs = [['rs-tab-files', 'files-pane', files], ['rs-tab-agents', 'agents-pane', !files]];
     for (var i = 0; i < pairs.length; i++) {
@@ -8613,6 +8710,7 @@
   /* Called when the tab opens, the project changes, or Refresh is pressed. */
   function ensureFiles(force) {
     var root = fxRoot();
+    if (root !== fx.root || force) closeFilePreview();
     var label = $('files-root');
     if (label) {
       var parts = root.split(/[\\/]/);
@@ -8628,7 +8726,7 @@
         fx.open = Object.create(null);
         fx.status = Object.create(null);
         fx.dirty = Object.create(null);
-        fx.ignored = [];
+        fx.ignored = new Set();
         fx.selected = '';
       }
       fx.root = root;
@@ -8646,6 +8744,7 @@
   }
 
   function fxScopeSoon() {
+    if (previewRequest && previewRequest.root !== fxRoot()) closeFilePreview();
     setTimeout(function () {
       paintQuickCommands();
       if (filesVisible() && fxRoot() !== fx.root) ensureFiles(false);
@@ -8676,30 +8775,42 @@
   function fxLoadStatus() {
     var root = fx.root;
     if (!root) return null;
-    var seq = ++fx.statusSeq;
-    return call('fsStatus', { root: root }, { quiet: true }).then(function (res) {
-      if (!res || seq !== fx.statusSeq) return;
-      fx.repo = !!res.repo;
+    if (fx.statusPending && fx.statusPending.root === root) return fx.statusPending.done;
+    var request = { root: root };
+    fx.statusPending = request;
+    request.done = call('fsStatus', { root: root }, { quiet: true }).then(function (res) {
+      if (fx.statusPending !== request) return;
+      fx.statusPending = null;
+      if (!res || root !== fx.root) return;
+      var paths = Object.keys(res.status);
+      var ignored = res.ignored || [];
+      if (paths.length === Object.keys(fx.status).length &&
+          paths.every(function (path) { return res.status[path] === fx.status[path]; }) &&
+          ignored.length === fx.ignored.size && ignored.every(function (path) { return fx.ignored.has(path); })) return;
       fx.status = Object.assign(Object.create(null), res.status);
-      fx.ignored = res.ignored || [];
-      /* A folder shows the strongest change found under it. */
+      fx.ignored = new Set(ignored);
       var dirty = Object.create(null);
-      Object.keys(fx.status).forEach(function (path) {
-        var parts = path.split('/');
-        for (var i = 1; i < parts.length; i++) {
-          var dir = parts.slice(0, i).join('/');
-          dirty[dir] = dirty[dir] === 'U' || !dirty[dir] ? fx.status[path] : dirty[dir];
+      for (var i = 0; i < paths.length; i++) {
+        var path = paths[i];
+        for (var at = path.lastIndexOf('/'); at > 0; at = path.lastIndexOf('/', at - 1)) {
+          var dir = path.slice(0, at);
+          if (!dirty[dir] || dirty[dir] === 'U') dirty[dir] = fx.status[path];
         }
-      });
+      }
       fx.dirty = dirty;
-      renderFiles();
+      var rows = $('files-tree').querySelectorAll('.fx-row');
+      for (var j = 0; j < rows.length; j++) paintFileStatus(rows[j]);
     });
+    return request.done;
   }
 
   function fxIgnored(path) {
-    for (var i = 0; i < fx.ignored.length; i++) {
-      var ig = fx.ignored[i];
-      if (path === ig || path.indexOf(ig + '/') === 0) return true;
+    if (!fx.ignored.size) return false;
+    while (path) {
+      if (fx.ignored.has(path)) return true;
+      var at = path.lastIndexOf('/');
+      if (at < 0) break;
+      path = path.slice(0, at);
     }
     return false;
   }
@@ -8726,20 +8837,34 @@
     row.appendChild(icon);
     var name = el('span', 'fx-name', entry.name);
     row.appendChild(name);
-    var letter = entry.dir ? fx.dirty[entry.path] : fx.status[entry.path];
-    if (fxIgnored(entry.path)) {
-      row.classList.add('is-ignored');
-      var mark = el('span', 'fx-ignored', '⊘');
-      mark.title = 'Ignored by git';
-      row.appendChild(mark);
-    } else if (letter) {
-      row.classList.add('git-' + letter);
-      var badge = el('span', 'fx-git' + (entry.dir ? ' is-dot' : ''), entry.dir ? '' : letter);
-      badge.title = entry.dir ? 'Contains changes' : (FX_LETTER_NAME[letter] || letter);
-      row.appendChild(badge);
-    }
     row.title = entry.path;
+    paintFileStatus(row);
     return row;
+  }
+
+  function paintFileStatus(row) {
+    var path = row.dataset.path;
+    var dir = !!row.dataset.dir;
+    var letter = fx.status[path] || (dir && fx.dirty[path]);
+    var mark = fxIgnored(path) ? 'ignored' : letter || '';
+    if (row.gitMark === mark) return;
+    if (row.gitMark) {
+      row.classList.remove(row.gitMark === 'ignored' ? 'is-ignored' : 'git-' + row.gitMark);
+      row.removeChild(row.gitBadge);
+    }
+    row.gitMark = mark;
+    if (mark === 'ignored') {
+      row.classList.add('is-ignored');
+      row.gitBadge = el('span', 'fx-ignored', '⊘');
+      row.gitBadge.title = 'Ignored by git';
+    } else if (mark) {
+      row.classList.add('git-' + mark);
+      row.gitBadge = el('span', 'fx-git' + (dir ? ' is-dot' : ''), dir ? '' : mark);
+      row.gitBadge.title = dir && letter !== fx.status[path] ? 'Contains changes' : FX_LETTER_NAME[mark] || mark;
+    } else {
+      row.gitBadge = null;
+    }
+    if (row.gitBadge) row.appendChild(row.gitBadge);
   }
 
   function renderFiles() {
@@ -8807,6 +8932,55 @@
     return root + (root.endsWith(sep) ? '' : sep) + path.split('/').join(sep);
   }
 
+  var previewRequest = null;
+
+  function closeFilePreview() {
+    if (!previewRequest) return;
+    previewRequest = null;
+    $('files-preview').hidden = true;
+    $('preview-body').textContent = '';
+    $('preview-status').textContent = '';
+  }
+
+  function previewFile(path) {
+    if (!path || fx.root !== fxRoot() || !filesVisible()) return;
+    if (previewRequest && previewRequest.path === path && previewRequest.root === fx.root && previewRequest.loading) return;
+    var request = { root: fx.root, path: path };
+    previewRequest = request;
+    var body = $('preview-body');
+    var status = $('preview-status');
+    var name = $('preview-name');
+    name.textContent = path.split('/').pop();
+    name.title = path;
+    body.textContent = '';
+    body.scrollTop = 0;
+    status.textContent = translateUi('Loading preview…');
+    $('files-preview').hidden = false;
+    request.loading = true;
+    return call('fsPreview', { root: request.root, path: path }, { quiet: true }).then(function (res) {
+      if (previewRequest !== request || fxRoot() !== request.root) return;
+      request.loading = false;
+      if (!res) {
+        status.textContent = translateUi('Preview unavailable. Open externally to view.');
+      } else if (res.mime) {
+        var image = el('img');
+        image.alt = path;
+        image.decoding = 'async';
+        image.addEventListener('error', function () {
+          if (previewRequest !== request) return;
+          body.textContent = '';
+          status.textContent = translateUi('Cannot display this image.');
+        });
+        status.textContent = res.width + ' × ' + res.height;
+        image.src = 'data:' + res.mime + ';base64,' + res.data;
+        body.appendChild(image);
+      } else {
+        status.textContent = res.truncated ? translateUi('First 128 KiB') : res.text ? '' : translateUi('Empty file');
+        body.appendChild(el('pre', '', res.text));
+      }
+    });
+  }
+
   function fxOpenFile(path) {
     if (fx.root !== fxRoot()) return null;
     return call('fsOpen', { root: fx.root, path: path }).then(function (res) {
@@ -8821,7 +8995,7 @@
   function fxInsertPath(path, root) {
     if (root !== fxRoot()) return null;
     var tab = activeTab;
-    if (!tab || tab.kind !== 'terminal' || !tab.spawned || tab.readOnly || tab.exited) {
+    if (!tab || tab.kind !== 'terminal' || !tab.spawned || tab.readOnly || tab.exited || tab.status === 'queued') {
       toast('warn', 'Focus a running terminal first.');
       return null;
     }
@@ -8857,7 +9031,10 @@
     if (!row) return;
     var path = row.dataset.path;
     if (row.dataset.dir) fxToggle(path);
-    else fxFocus(path);
+    else {
+      fxFocus(path);
+      if (ev.detail !== 2) return previewFile(path);
+    }
   }
 
   function onFilesDblClick(ev) {
@@ -8895,6 +9072,8 @@
     } else if (ev.key === 'ArrowLeft') {
       if (isDir && fx.open[path]) fxToggle(path);
       else if (path.indexOf('/') > 0) fxFocus(path.split('/').slice(0, -1).join('/'));
+    } else if (ev.key === ' ' && !isDir) {
+      previewFile(path);
     } else if (ev.key === 'Enter') {
       if (isDir) fxToggle(path);
       else fxOpenFile(path);
@@ -8923,14 +9102,16 @@
     fx.query = input ? String(input.value || '').trim() : '';
     clearTimeout(fx.timer);
     fx.seq++;
-    if (!fx.query) {
-      renderFiles();
-      return;
-    }
+    renderFiles();
+    var results = $('files-results');
+    results.textContent = '';
+    if (!fx.query) return;
+    results.appendChild(el('div', 'fx-empty', 'Searching…'));
     fx.timer = setTimeout(fxSearch, fx.mode === 'contents' ? 300 : 150);
   }
 
   function fxSearch() {
+    clearTimeout(fx.timer);
     var results = $('files-results');
     var query = fx.query;
     var mode = fx.mode;
@@ -8944,11 +9125,11 @@
     }
     results.innerHTML = '';
     results.appendChild(el('div', 'fx-empty', 'Searching…'));
-    return call('fsSearch', { root: fx.root, query: query, mode: mode }, { quiet: true }).then(function (res) {
+    return rpc('fsSearch', { root: fx.root, query: query, mode: mode }).then(function (res) {
       if (seq !== fx.seq) return;
       results.innerHTML = '';
-      var rows = res && res.results ? res.results : [];
-      if (!rows.length) {
+      var rows = res.results || [];
+      if (!rows.length && !res.truncated) {
         results.appendChild(el('div', 'fx-empty', 'No ' + (mode === 'contents' ? 'matches' : 'files') + ' found.'));
         return;
       }
@@ -8992,15 +9173,23 @@
         }
         results.appendChild(row);
       }
-      if (res.total > rows.length) {
+      if (res.truncated) {
+        results.appendChild(el('div', 'fx-empty', 'Search limit reached. Refine the query for more results.'));
+      } else if (res.total > rows.length) {
         results.appendChild(el('div', 'fx-empty', 'Showing ' + rows.length + ' of ' + res.total + '.'));
       }
+    }, function (err) {
+      if (seq !== fx.seq) return;
+      results.textContent = '';
+      results.appendChild(el('div', 'fx-empty error', 'File search failed: ' + message(err)));
     });
   }
 
   function onResultsClick(ev) {
     var hit = ev.target && ev.target.closest ? ev.target.closest('[data-path]') : null;
-    if (hit) fxOpenFile(hit.dataset.path);
+    if (!hit) return;
+    if (ev.detail === 2) return fxOpenFile(hit.dataset.path);
+    return previewFile(hit.dataset.path);
   }
 
   function onResultsContext(ev) {
@@ -9017,9 +9206,33 @@
     };
     on('rs-tab-files', 'click', function () { setRsPane('files'); });
     on('rs-tab-agents', 'click', function () { setRsPane('agents'); });
+    ['files', 'agents'].forEach(function (pane) {
+      on('rs-tab-' + pane, 'keydown', function (ev) {
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) return;
+        ev.preventDefault();
+        var next = ev.key === 'Home' ? 'files' : ev.key === 'End' ? 'agents' : pane === 'files' ? 'agents' : 'files';
+        if (next !== pane) setRsPane(next);
+        $('rs-tab-' + next).focus();
+      });
+    });
     on('files-mode-names', 'click', function () { setFilesMode('names'); });
     on('files-mode-contents', 'click', function () { setFilesMode('contents'); });
     on('files-refresh', 'click', function () { return ensureFiles(true); });
+    on('preview-open', 'click', function () {
+      if (previewRequest && previewRequest.root === fxRoot()) return fxOpenFile(previewRequest.path);
+    });
+    function dismissPreview() {
+      closeFilePreview();
+      if (fx.query || !fx.selected) $('files-query').focus();
+      else fxFocus(fx.selected);
+    }
+    on('preview-close', 'click', dismissPreview);
+    on('files-pane', 'keydown', function (ev) {
+      if (ev.key === 'Escape' && previewRequest && !ev.defaultPrevented) {
+        ev.preventDefault();
+        dismissPreview();
+      }
+    });
     on('files-collapse', 'click', function () { fx.open = Object.create(null); renderFiles(); });
     on('files-query', 'input', onFilesQuery);
     on('files-query', 'keydown', function (ev) {
@@ -9043,6 +9256,11 @@
     on('files-tree', 'contextmenu', onFilesContext);
     on('files-tree', 'keydown', onFilesKey);
     on('files-results', 'click', onResultsClick);
+    on('files-results', 'keydown', function (ev) {
+      if (ev.key !== 'Enter' || !ev.target.dataset.path) return;
+      ev.preventDefault();
+      return fxOpenFile(ev.target.dataset.path);
+    });
     on('files-results', 'contextmenu', onResultsContext);
     document.addEventListener('visibilitychange', fxPollUpdate);
   }
@@ -9142,11 +9360,16 @@
     var data = c.appendEnter === false ? text : text + '\r';
     var tab = activeTab;
     if (tab && tab.kind === 'terminal' && tab.paneKey && !tab.readOnly && !tab.closed && !tab.exited && tabInScope(tab)) {
+      if (tab.status === 'queued') {
+        toast('warn', 'Focus a running terminal first.');
+        return null;
+      }
       if (!tab.spawned) {
         tab.pendingWrites = (tab.pendingWrites || '') + data;
         return tab;
       }
-      call('ptyWrite', { paneKey: tab.paneKey, data: data }, { quiet: true }).then(function () {
+      call('ptyWrite', { paneKey: tab.paneKey, data: data }).then(function (res) {
+        if (!res || tab.closed || tab.exited) return;
         noteInput(tab);
         focusTerm(tab);
       });
@@ -9832,7 +10055,8 @@
     paletteTimer = setTimeout(function () {
       call('fsSearch', { root: root, query: q, mode: 'names' }, { quiet: true }).then(function (res) {
         if (seq !== paletteSeq || root !== fxRoot() || !paletteVisible()) return;
-        var rows = res && res.results ? res.results.slice(0, 50) : [];
+        if (!res) return paletteShow([], [], 'File search failed.');
+        var rows = (res.results || []).slice(0, 50);
         var items = rows.map(function (hit) {
           var parts = String(hit.path).split('/');
           var base = parts.pop();
@@ -9849,7 +10073,7 @@
           };
         });
         var groups = items.length ? [{ title: 'Files', items: items }] : [];
-        if (res && res.total > items.length) {
+        if (res.truncated || res.total > items.length) {
           groups.push({ title: '', note: 'More matches may be available. Refine your search to narrow the results.', items: [] });
         }
         paletteShow(groups, paletteTokens(q), 'No matching files.');
@@ -10146,7 +10370,7 @@
 
   function panelLimit(kind) {
     var cfg = PANEL_CFG[kind];
-    var room = panelViewport() - (kind === 'side' ? 470 : 510);
+    var room = panelViewport() - (kind === 'side' ? 500 : currentPanelWidth('side') + 280);
     return Math.max(cfg.min, Math.min(cfg.max, room));
   }
 
@@ -10188,13 +10412,6 @@
   }
 
   function currentPanelWidth(kind) {
-    var app = $('app');
-    var inline = '';
-    if (app && app.style && typeof app.style.getPropertyValue === 'function') {
-      inline = app.style.getPropertyValue(PANEL_CFG[kind].varName);
-    }
-    var width = parseFloat(inline);
-    if (width > 0) return width;
     var node = kind === 'side' ? $('sidebar') : $('agents-panel');
     var rect = node && node.getBoundingClientRect ? node.getBoundingClientRect() : null;
     return (rect && rect.width) || PANEL_CFG[kind].def;
@@ -10207,6 +10424,7 @@
     var startX = 0;
     var startW = 0;
     var last = 0;
+    var next = 0;
     var frame = 0;
     var dragging = false;
 
@@ -10231,9 +10449,9 @@
     function move(ev) {
       if (!dragging) return;
       var delta = (Number(ev && ev.clientX) || 0) - startX;
-      var next = kind === 'side' ? startW + delta : startW - delta;
+      next = kind === 'side' ? startW + delta : startW - delta;
       if (typeof window.requestAnimationFrame === 'function') {
-        if (frame) window.cancelAnimationFrame(frame);
+        if (frame) return;
         frame = window.requestAnimationFrame(function () { frame = 0; paint(next); });
       } else {
         paint(next);
@@ -10246,6 +10464,7 @@
       if (frame) {
         if (typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(frame);
         frame = 0;
+        paint(next);
       }
       if (handle.classList) handle.classList.remove('dragging');
       if (document.body && document.body.classList) document.body.classList.remove('is-resizing');
@@ -10310,6 +10529,7 @@
   }
 
   function setHistoryCollapsed(collapsed) {
+    if (collapsed) closeFilePreview();
     var app = $('app');
     var panel = $('agents-panel');
     var btn = $('history-collapse');
@@ -10370,33 +10590,49 @@
   var workersQueued = [];
   var workerSendTarget = null;
   var headlessRuns = [];
-  var headlessSig = '';
 
-  function setHeadlessRuns(list) {
-    headlessRuns = Array.isArray(list) ? list : [];
-    var sig = headlessRuns.map(function (row) {
-      return [row.paneKey, row.status, row.state, row.updatedAt, row.log].join(':');
-    }).join('|');
-    if (sig === headlessSig) return;
-    headlessSig = sig;
-    if (savedProjects.length) renderProjects(savedProjects);
+  function headlessName(row) {
+    return row.handoff || row.title || row.label || '';
   }
 
-  function headlessAt(path) {
-    var owner = normPath(path);
-    var out = [];
+  function headlessStatus(row) {
+    return row.uiStatus || row.status || row.state || 'working';
+  }
+
+  function headlessStart(row) {
+    return row.startedAtLocal || row.startedAt || row.updatedAt || 0;
+  }
+
+  function setHeadlessRuns(list) {
+    var next = Array.isArray(list) ? list : [];
+    var changed = next.length !== headlessRuns.length || next.some(function (row, i) {
+      var old = headlessRuns[i];
+      return row.paneKey !== old.paneKey || row.cwd !== old.cwd || row.agent !== old.agent ||
+        row.model !== old.model || row.sessionId !== old.sessionId || row.log !== old.log ||
+        headlessName(row) !== headlessName(old) || headlessStatus(row) !== headlessStatus(old) ||
+        headlessStart(row) !== headlessStart(old);
+    });
+    headlessRuns = next;
+    if (changed && savedProjects.length) renderProjects(savedProjects);
+  }
+
+  function headlessByProject() {
+    var projects = new Map();
     for (var i = 0; i < headlessRuns.length; i++) {
       var row = headlessRuns[i];
-      if (!row || !row.cwd) continue;
-      if (projectForPath(row.cwd) !== owner) continue;
-      out.push(row);
+      if (!row.cwd) continue;
+      var owner = projectForPath(row.cwd);
+      var rows = projects.get(owner);
+      if (!rows) projects.set(owner, rows = []);
+      rows.push(row);
     }
-    return out;
+    return projects;
   }
 
   function openHeadlessLog(row) {
-    if (!row || !row.name) return Promise.resolve(null);
-    return call('openLog', { name: row.name }).then(function (res) {
+    var name = headlessName(row);
+    if (!name) return Promise.resolve(null);
+    return call('openLog', { name: name }).then(function (res) {
       if (!res || !res.paneKey) return null;
       var tab = byPaneKey(res.paneKey);
       if (tab) {
@@ -10406,8 +10642,9 @@
       tab = createTerminal({
         paneKey: res.paneKey,
         attach: true,
-        title: res.title || ('log:' + row.name),
-        handoff: row.name,
+        title: res.title || ('log:' + name),
+        cwd: row.cwd,
+        handoff: name,
         readOnly: true
       });
       return tab;
@@ -10415,39 +10652,32 @@
   }
 
   function headlessRow(row) {
-    /* The host sends the handoff name as `handoff`/`title`, not `name`. */
-    if (!row.name) row.name = row.handoff || row.title || row.label || '';
-    var status = row.uiStatus || row.status || row.state || 'working';
-    var line = el('div', 'sess-row is-headless');
-    line.setAttribute('role', 'button');
-    line.tabIndex = 0;
-    line.title = (row.name || 'handoff') + ' \u00b7 ' + statusLabel(status, 1) +
-      (row.log ? ' \u00b7 ' + row.log : row.cwd ? ' \u00b7 ' + row.cwd : '');
+    var name = headlessName(row);
+    var status = headlessStatus(row);
+    var wrap = el('div', 'headless-row');
+    var line = button('', 'sess-row is-headless', openRow);
+    var summary = (name || 'handoff') + ' \u00b7 ' + statusLabel(status, 1);
+    line.setAttribute('aria-label', summary);
+    line.title = summary + (row.log ? ' \u00b7 ' + row.log : row.cwd ? ' \u00b7 ' + row.cwd : '');
     line.appendChild(iconNode(row.agent || 'terminal'));
-    line.appendChild(el('span', 'inv-title', row.name || 'handoff'));
-    var meta = el('span', 'worker-meta');
-    var badge = profileBadge(row.agent || '', 'worker-profile');
-    if (badge) meta.appendChild(badge);
-    meta.appendChild(document.createTextNode(
-      (row.agent || 'agent') + (row.model ? ':' + row.model : '')));
-    line.appendChild(meta);
+    line.appendChild(el('span', 'inv-title', name || 'handoff'));
     line.appendChild(workingGlyph(statusLabel(status, 1), status));
-    line.appendChild(el('span', 'proj-time',
-      row.startedAtLocal || relTime(row.startedAt || row.updatedAt || 0)));
+    wrap.appendChild(line);
+    var meta = workerAgentMeta(row.agent || 'agent', row.model);
+    meta.title = meta.textContent;
+    wrap.appendChild(meta);
     if (row.log) {
-      var open = el('button', 'worker-btn', 'Buka log');
-      open.type = 'button';
+      var label = translateUi('Open log');
+      var open = button(label, 'worker-btn', function () { return openHeadlessLog(row); });
+      open.setAttribute('aria-label', label + ': ' + name);
       open.title = row.log;
-      open.addEventListener('click', guard(function (ev) {
-        if (ev && ev.stopPropagation) ev.stopPropagation();
-        openHeadlessLog(row);
-      }));
-      line.appendChild(open);
+      wrap.appendChild(open);
     }
-    /* Orca: an agent row always does something. Its log if it has one,
-       else its session resumed, else a terminal in its worktree. */
-    function openRow(ev) {
-      if (ev && ev.stopPropagation) ev.stopPropagation();
+    var start = headlessStart(row);
+    wrap.appendChild(el('span', 'proj-time', typeof start === 'string'
+      ? start.replace(/ (\S+)$/, '\u00a0$1') : relTime(start)));
+    /* Prefer the live pane, then its log or resumable session. */
+    function openRow() {
       var live = byPaneKey(row.paneKey);
       if (live && !live.closed) return activate(live);
       if (row.log) return openHeadlessLog(row);
@@ -10455,31 +10685,20 @@
         return resumeSession({ agent: row.agent, sessionId: row.sessionId, cwd: row.cwd,
           paneKey: 'h:' + row.agent + ':' + row.sessionId });
       }
-      if (row.cwd) {
-        /* A second click returns to the terminal it opened, not another. */
-        var same = tabs.filter(function (t) {
-          return t.kind === 'terminal' && !t.closed && t.cwd === row.cwd;
-        })[0];
-        if (same) return activate(same);
-        return createTerminal({ title: row.name || baseName(row.cwd), cwd: row.cwd });
-      }
-      return null;
+      if (!row.cwd) return null;
+      var same = tabs.find(function (t) {
+        return t.kind === 'terminal' && !t.closed && t.cwd === row.cwd;
+      });
+      return same ? activate(same) : createTerminal({ title: name || baseName(row.cwd), cwd: row.cwd });
     }
-    line.addEventListener('click', guard(openRow));
-    line.addEventListener('keydown', guard(function (ev) {
-      if (ev.key === 'Enter' || ev.key === ' ') {
-        if (ev.preventDefault) ev.preventDefault();
-        openRow(ev);
-      }
-    }));
-    return line;
+    return wrap;
   }
 
-  function workerAgentMeta(agent) {
+  function workerAgentMeta(agent, model) {
     var node = el('span', 'worker-meta');
     var badge = profileBadge(agent, 'worker-profile');
     if (badge) node.appendChild(badge);
-    node.appendChild(document.createTextNode(agent || 'shell'));
+    node.appendChild(document.createTextNode((agent || 'shell') + (model ? ':' + model : '')));
     return node;
   }
 
@@ -10489,12 +10708,14 @@
     var dot = el('span');
     paintStatus(dot, tab.status || 'idle', statusLabel(tab.status || 'idle', 1));
     row.appendChild(dot);
-    var label = tab.handoff || tab.title || tab.paneKey;
+    var label = tabLabel(tab) || tab.paneKey;
     if (tab.parent) label = '\u21b3 ' + label;
     var name = el('span', 'worker-name', label);
-    name.title = label;
+    name.title = tab.handoff || label;
     row.appendChild(name);
-    row.appendChild(workerAgentMeta(tab.agent || 'shell'));
+    var agentMeta = workerAgentMeta(tab.agent || 'shell');
+    agentMeta.title = agentMeta.textContent;
+    row.appendChild(agentMeta);
     row.appendChild(el('span', 'worker-state', tab.orchestrator
       ? 'orchestrator'
       : statusLabel(tab.status || 'idle', 1)));
@@ -10505,7 +10726,7 @@
     open.addEventListener('click', guard(function () { activate(tab); }));
     row.appendChild(open);
 
-    if (tab.agent) {
+    if (tab.agent && !tab.readOnly && !tab.exited && tab.status !== 'queued') {
       var send = el('button', 'worker-btn', 'send');
       send.type = 'button';
       send.title = 'Send a message to this worker';
@@ -10515,7 +10736,7 @@
     var close = el('button', 'worker-btn', 'close');
     close.type = 'button';
     close.title = 'Close this pane';
-    close.addEventListener('click', guard(function () { closeTab(tab); }));
+    close.addEventListener('click', guard(function () { return closeTabAsk(tab); }));
     row.appendChild(close);
     return row;
   }
@@ -10524,13 +10745,13 @@
     var row = el('div', 'worker is-queued');
     row.setAttribute('role', 'listitem');
     var dot = el('span');
-    paintStatus(dot, 'idle', 'queued');
+    paintStatus(dot, 'queued', statusLabel('queued', 1));
     row.appendChild(dot);
     var name = el('span', 'worker-name', record.name || 'handoff');
     name.title = record.queued_reason || 'queued';
     row.appendChild(name);
     row.appendChild(workerAgentMeta(record.agent || ''));
-    row.appendChild(el('span', 'worker-state', 'queued'));
+    row.appendChild(el('span', 'worker-state', statusLabel('queued', 1)));
     var close = el('button', 'worker-btn', 'close');
     close.type = 'button';
     close.title = 'Close this handoff';
@@ -10546,6 +10767,10 @@
     return row;
   }
 
+  function isWorkerTab(tab) {
+    return tab.handoff || tab.orchestrator || tab.parent;
+  }
+
   function renderWorkers() {
     var section = $('workers');
     var box = $('workers-list');
@@ -10555,7 +10780,7 @@
     for (var i = 0; i < tabs.length; i++) {
       var tab = tabs[i];
       if (tab.kind !== 'terminal' || tab.closed) continue;
-      if (!tab.handoff && !tab.orchestrator && !tab.parent) continue;
+      if (!isWorkerTab(tab)) continue;
       rows.push(tab);
     }
     rows.sort(function (a, b) {
@@ -10571,7 +10796,7 @@
     return call('handoffList', {}, { quiet: true }).then(function (res) {
       var list = res && Array.isArray(res.handoffs) ? res.handoffs : [];
       workersQueued = list.filter(function (record) {
-        return !record.closed && record.outcome === 'queued';
+        return !record.closed && record.outcome === 'queued' && !byPaneKey(record.pane_key || 'ho:' + record.name);
       });
       renderWorkers();
       return list;
@@ -10644,53 +10869,39 @@
   /* Backend-authoritative state (OSC 7501, stall timer, exit). This handler
      only paints; it never publishes back, so it cannot ping-pong. */
   EVENTS.paneState = function (payload) {
-    if (!payload || !payload.paneKey) return;
     var tab = byPaneKey(payload.paneKey);
-    if (!tab || tab.kind !== 'terminal' || tab.closed) return;
+    if (!tab || tab.closed || tab.exited) return;
+    var wasQueued = tab.status === 'queued';
     tab.oscState = payload.status || '';
     if (payload.hooked) tab.hooked = true;
-    if (tab.settleTimer) {
-      clearTimeout(tab.settleTimer);
-      tab.settleTimer = 0;
+    clearTimeout(tab.settleTimer);
+    tab.settleTimer = 0;
+    setTabStatus(tab, payload.status, true);
+    if (wasQueued && tab.status !== 'queued') {
+      if (tab.queueNote) {
+        tab.el.removeChild(tab.queueNote);
+        tab.queueNote = null;
+      }
+      if (tab.status === 'working') pushResize(tab);
     }
-    if (tab.status === payload.status) return;
-    var old = tab.status || '';
-    tab.status = payload.status || 'idle';
-    noteAttention(tab, old);
-    paintTabStatus(tab);
-    refreshBusyDots();
-    renderWorkers();
   };
-
-  var pendingPaneData = Object.create(null);
 
   EVENTS.ptyData = function (payload) {
     var tab = byPaneKey(payload.paneKey);
-    if (!tab) {
-      /* The host may emit the first frame before the paneOpen event is
-         handled. Hold it by pane key instead of dropping the TUI's first
-         screen. */
-      var key = payload.paneKey;
-      var held = pendingPaneData[key] || [];
-      held.push(payload.dataBase64);
-      if (held.length > 128) held.shift();
-      pendingPaneData[key] = held;
-      if (held.length === 1) {
-        setTimeout(function () {
-          if (!byPaneKey(key)) delete pendingPaneData[key];
-        }, 15000);
-      }
-      return;
-    }
+    if (!tab || tab.closed || tab.exited || !tab.term) return;
     var bytes = b64ToBytes(payload.dataBase64);
     if (!bytes) return;
-    noteOutput(tab, bytesText(bytes));
+    if (tab.status === 'queued') {
+      tab.term.write(bytes);
+      return;
+    }
+    noteOutput(tab, bytes);
     if (tab.handoffSend) {
       var send = tab.handoffSend;
       tab.handoffSend = null;
-      setTimeout(send, 400);
+      clearTimeout(tab.handoffTimer);
+      tab.handoffTimer = setTimeout(send, 400);
     }
-    if (!tab.term) return;
     if (isOpenCode(tab.agent)) {
       tab.term.write(bytes, function () { sampleOpenCodeStatus(tab); });
     } else {
@@ -10702,8 +10913,11 @@
     var tab = byPaneKey(payload.paneKey);
     if (!tab || tab.exited) return;
     tab.exited = true;
-    tab.exitedCode = payload.code == null ? null : payload.code;
     tab.spawned = false;
+    clearTimeout(tab.titleIdleTimer);
+    clearTimeout(tab.titleTimer);
+    clearTimeout(tab.openCodeTimer);
+    clearTimeout(tab.handoffTimer);
     tab.handoffSend = null;
     tab.onHandoffSent = null;
     if (tab.settleTimer) {
@@ -10714,17 +10928,22 @@
     if (tab.term) {
       tab.term.write('\r\n\x1b[38;5;244m[pty exit ' + code + ']\x1b[0m\r\n');
     }
-    tab.title = tab.title + ' (exited)';
-    setTabStatus(tab, code === 0 ? 'done' : 'failed');
-    renderTabs();
+    setTabStatus(tab, code === 0 ? 'done' : 'failed', true);
+    paintPaneTitle(tab);
     updateWorkingMarks();
     setLast('Terminal exited (code ' + code + ')');
   };
 
   EVENTS.paneOpen = function (payload) {
     if (!payload || !payload.paneKey || byPaneKey(payload.paneKey)) return;
+    if (payload.handoff && workersQueued.length) {
+      workersQueued = workersQueued.filter(function (record) {
+        return (record.pane_key || 'ho:' + record.name) !== payload.paneKey;
+      });
+    }
     var tab = createTerminal({
       paneKey: payload.paneKey,
+      status: payload.status || 'idle',
       attach: true,
       title: payload.title || payload.handoff || payload.label || payload.agent,
       agent: payload.agent || null,
@@ -10736,22 +10955,19 @@
       readOnly: !!payload.readOnly
     });
     if (!tab) return;
-    tab.status = payload.status || 'idle';
+    if (tab.status === 'queued') {
+      var labels = { workers: 'Worker slots', after: 'After', at: 'Start time', ram: 'Free RAM' };
+      var reason = String(payload.queueReason || '').replace(/\b(workers|after|at|ram):/g,
+        function (_, key) { return translateUi(labels[key]) + ': '; }).replace(/MB</g, ' MB < ');
+      tab.queueNote = el('div', 'queue-note', translateUi('Queued · starts automatically') + (reason ? '\n' + reason : ''));
+      tab.queueNote.setAttribute('role', 'status');
+      tab.el.appendChild(tab.queueNote);
+    }
     tab.hooked = !!payload.hooked;
     /* paneOpen is a registry snapshot, not an OSC status frame. */
     paintTabStatus(tab);
     updateWorkingMarks();
-    /* The host already owns this pane's registry entry; publishing it back
-       would turn a spawn-time "working" into a started turn. */
-    var held = pendingPaneData[payload.paneKey];
-    if (held) {
-      delete pendingPaneData[payload.paneKey];
-      for (var h = 0; h < held.length; h++) {
-        EVENTS.ptyData({ paneKey: payload.paneKey, dataBase64: held[h] });
-      }
-    }
     renderWorkers();
-    toast('ok', 'Worker pane opened: ' + (payload.handoff || payload.title || payload.paneKey));
   };
 
   /* Codex, OpenCode, OMP, and Antigravity pick their own session id; the
@@ -10772,6 +10988,7 @@
      the cursor moves and repaints of the raw PTY stream. */
   window.__omnixReadPane = function (paneKey, lines) {
     var tab = byPaneKey(String(paneKey || ''));
+    if (tab && tab.queueNote) return { text: tab.queueNote.textContent };
     if (!tab || !tab.term || !tab.term.buffer || !tab.term.buffer.active) return null;
     var buf = tab.term.buffer.active;
     var want = Math.max(1, Math.min(Number(lines) || 80, 2000));
@@ -10785,6 +11002,23 @@
     return { text: out.slice(-want).join('\n') };
   };
 
+  EVENTS.showFile = function (payload) {
+    var tab = byPaneKey(payload.paneKey);
+    if (!tab || tab.closed || tab.exited || !payload.path) return;
+    activate(tab);
+    setRsPane('files', true);
+    setHistoryCollapsed(false);
+    // An agent may run in a subdirectory of the displayed checkout.
+    var cwd = normPath(tab.cwd);
+    if (!pathMatches(cwd, fx.root)) return;
+    // Case folding can change the number of UTF-16 units on Windows.
+    var prefix = pathKey(cwd).slice(pathKey(fx.root).length).replace(/^\//, '');
+    if (prefix && PLATFORM === 'windows') {
+      prefix = cwd.split('\\').slice(-prefix.split('/').length).join('/');
+    }
+    previewFile((prefix ? prefix + '/' : '') + payload.path);
+  };
+
   EVENTS.focusPane = function (payload) {
     var tab = payload && byPaneKey(payload.paneKey);
     if (!tab || tab.closed) return;
@@ -10794,23 +11028,31 @@
   };
 
   EVENTS.paneClosed = function (payload) {
-    if (payload && payload.paneKey) delete pendingPaneData[payload.paneKey];
-    var tab = payload && byPaneKey(payload.paneKey);
-    if (tab && !tab.closed) closeTab(tab);
+    var tab = byPaneKey(payload.paneKey);
+    if (tab) closeTab(tab, true);
+  };
+
+  EVENTS.browserState = function (state) {
+    if (!browser.loadedUrl || browser.engine !== 'native' || browser.url !== browser.loadedUrl) return;
+    var url = normalizeUrl(state.url);
+    if (!url) return;
+    var input = $('browser-url');
+    if (document.activeElement !== input || input.value === browser.url) input.value = url;
+    browser.url = browser.loadedUrl = url;
+    browserControls(state);
   };
 
   EVENTS.browserNav = function (payload) {
-    if (payload.url) {
-      browser.url = String(payload.url);
-      var input = $('browser-url');
-      if (input) input.value = browser.url;
-    }
-    if (payload.open && browser.url) {
+    var url = normalizeUrl(payload.url);
+    if (payload.open && url) {
+      browser.url = $('browser-url').value = url;
       browser.engine = 'native';
       var engine = $('browser-engine');
       if (engine) engine.value = 'native';
+      var pre = $('browser-text');
+      if (pre) pre.hidden = true;
+      browser.fetchSeq++;
       openStatic('browser');
-      setTimeout(function () { openBrowserNative(); }, 40);
     }
     if (payload.title) setLast('Browser: ' + payload.title);
   };
@@ -11021,19 +11263,41 @@
       call('windowClose', {});
     }));
 
-    /* The tab strip is the window title bar: empty space drags the window,
-       double-click maximizes, and real controls keep their own clicks. */
+    /* Don't give the window manager the pointer until a drag actually starts.
+       A grab on the first press steals the release needed for dblclick. */
     var strip = $('tabstrip');
     if (strip) {
-      strip.addEventListener('mousedown', guard(function (ev) {
-        if (ev.button !== 0 || !chromeDrag(ev.target)) return;
-        call('windowDrag', {}, { quiet: true });
-      }));
+      strip.addEventListener('pointerdown', function (ev) {
+        if (PLATFORM === 'macos' || ev.button !== 0 || !ev.isPrimary || !chromeDrag(ev.target)) return;
+        function stop(e) {
+          if (e.pointerId !== ev.pointerId) return;
+          window.removeEventListener('pointermove', move);
+          window.removeEventListener('pointerup', stop);
+          window.removeEventListener('pointercancel', stop);
+        }
+        function move(e) {
+          if (e.pointerId !== ev.pointerId) return;
+          if (!(e.buttons & 1)) return stop(e);
+          if (Math.max(Math.abs(e.clientX - ev.clientX), Math.abs(e.clientY - ev.clientY)) < 4) return;
+          stop(e);
+          call('windowDrag', {}, { quiet: true });
+        }
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', stop);
+        window.addEventListener('pointercancel', stop);
+      });
       strip.addEventListener('dblclick', guard(function (ev) {
-        if (!chromeDrag(ev.target)) return;
-        call('windowMaximize', {}, { quiet: true });
+        if (ev.button === 0 && chromeDrag(ev.target)) return call('windowMaximize', {});
       }));
     }
+
+    var stripTabsBox = $('tabstrip-scroll');
+    if (stripTabsBox) stripTabsBox.addEventListener('wheel', function (ev) {
+      if (ev.ctrlKey || ev.deltaX || !ev.deltaY || stripTabsBox.scrollWidth <= stripTabsBox.clientWidth) return;
+      var delta = ev.deltaY * (ev.deltaMode === 1 ? 24 : ev.deltaMode === 2 ? stripTabsBox.clientWidth : 1);
+      stripTabsBox.scrollLeft += delta;
+      ev.preventDefault();
+    }, { passive: false });
 
     var edges = document.querySelectorAll ? document.querySelectorAll('#resize-edges .rz') : [];
     for (var edge = 0; edge < edges.length; edge++) {
@@ -11329,10 +11593,20 @@
     bindQuickCommands();
 
 
+    ['back', 'forward', 'reload'].forEach(function (action) {
+      var button = $('browser-' + action);
+      button.addEventListener('click', guard(function () {
+        if (!button.disabled && browser.loadedUrl && browserSlot()) {
+          $('browser-url').value = browser.url;
+          return call('browserNavigate', { action: action });
+        }
+      }));
+    });
     $('browser-open').addEventListener('click', guard(onBrowserOpen));
     $('browser-engine').addEventListener('change', guard(onEngineChange));
     $('browser-url').addEventListener('keydown', guard(function (ev) {
       if (ev.key === 'Enter') onBrowserOpen();
+      if (ev.key === 'Escape') $('browser-url').value = browser.url;
     }));
 
     $('search-form').addEventListener('submit', guard(runSearch));
@@ -11457,7 +11731,7 @@
     }));
 
     window.addEventListener('focus', function () {
-      if (activeTab && activeTab.kind === 'terminal') focusTerm(activeTab);
+      if (document.activeElement === document.body) focusTerm(activeTab);
       readOnScreen();
     });
     document.addEventListener('visibilitychange', function () {
@@ -11467,29 +11741,9 @@
     /* WebKitGTK sometimes keeps DOM focus on the body after a tab switch.
        Any plain typing then goes nowhere, so pull focus back to the pty. */
     document.addEventListener('keydown', function (ev) {
-      traceLine({
-        kind: 'keydown',
-        key: ev.key,
-        code: ev.code,
-        target: (ev.target && (ev.target.tagName + '#' + (ev.target.id || ev.target.className || ''))) || 'none',
-        active: activeTab ? activeTab.kind : 'none',
-        defaultPrevented: ev.defaultPrevented
-      });
-      if (!activeTab || activeTab.kind !== 'terminal') return;
-      if ($('palette') && !$('palette').hidden) return;
-      /* WebKitGTK can dispatch a keydown with the body as target even while a
-         modal input has focus, so check the focused element too. Without this
-         the pty stole every keystroke typed into a dialog. */
-      var owned = [ev.target, document.activeElement];
-      for (var oi = 0; oi < owned.length; oi++) {
-        var node = owned[oi];
-        if (!node) continue;
-        var tag = (node.tagName || '').toLowerCase();
-        if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
-        if (node.closest &&
-            node.closest('[role="menu"], [role="listbox"], .modal, .menu, .picker-menu')) return;
-      }
-      if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+      if (ev.target !== document.body || document.activeElement !== document.body ||
+          ev.metaKey || ev.ctrlKey || ev.altKey || ev.key.length !== 1 ||
+          !activeTab || activeTab.kind !== 'terminal' || paletteVisible() || anyModalOpen()) return;
       focusTerm(activeTab);
     }, true);
 
@@ -11544,19 +11798,15 @@
     document.addEventListener('keydown', guard(onGlobalKey), true);
 
     window.addEventListener('resize', guard(function () {
-      for (var j = 0; j < tabs.length; j++) {
-        if (tabs[j].kind === 'terminal') scheduleFit(tabs[j]);
+      if (activeTab && activeTab.kind === 'terminal') {
+        var panes = activeTab.group ? activeTab.group.panes : [activeTab];
+        for (var j = 0; j < panes.length; j++) scheduleFit(panes[j]);
       }
-      syncBrowserBounds(true);
+      syncBrowser();
     }));
 
-    /* panel collapse/resize changes layout without a window resize event */
     if (typeof ResizeObserver === 'function') {
-      try {
-        var mainRo = new ResizeObserver(guard(function () { syncBrowserBounds(true); }));
-        var main = $('main');
-        if (main) mainRo.observe(main);
-      } catch (err) { /* layout observer is optional */ }
+      new ResizeObserver(guard(syncBrowser)).observe($('browser-native'));
     }
 
     if (window.matchMedia) {

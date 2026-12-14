@@ -73,8 +73,12 @@ if [ "$MODE" = system ]; then
 else
     [ -n "${HOME:-}" ] || die "HOME is not set"
     BINDIR=$HOME/.local/bin
-    APPDIR=$HOME/.local/share/applications
-    ICONDIR=$HOME/.local/share/icons/hicolor/scalable/apps
+    case ${XDG_DATA_HOME:-} in
+        /*) DATADIR=$XDG_DATA_HOME ;;
+        *) DATADIR=$HOME/.local/share ;;
+    esac
+    APPDIR=$DATADIR/applications
+    ICONDIR=$DATADIR/icons/hicolor/scalable/apps
     run() {
         "$@"
     }

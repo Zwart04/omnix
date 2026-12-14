@@ -5,6 +5,17 @@ Notable changes to Omnix. Release notes for every tag are also on the
 
 ## [Unreleased]
 
+## [1.0.0-beta] - 2026-12-14
+
+First Beta after the 0.9.x Alpha series. This is a pre-release, not a stable update.
+
+- Switch between streaming terminals on mouse press, close background splits without covering the active tab, and double-click empty window-bar space to maximize or restore.
+- Auto teams open workers before the lead, report startup failures, and use shorter tab labels. Workers can send and read messages across separate worktrees.
+- Preview text and images in Files. From a managed pane, run `omnix agent show result.png` or `omnix browser open http://localhost:3000` to show local results.
+- Browser navigation now includes back, forward, reload and redirect tracking. History indexing and file searches run outside the UI thread.
+- Workspace files can no longer enable keystroke logging. Optional `OMNIX_TRACE_UI=1` prints tab timing and renderer diagnostics to stderr without typed keys.
+- Windows installer is unsigned. macOS universal DMG is ad-hoc signed, not Apple notarized. Download only from this project's GitHub release.
+
 ## [0.9.9] - 2026-12-10
 
 - Usage opens by the status bar control. Hover, focus, or tap an account for its quota windows and reported credits. The dashboard ranks providers by the chosen metric, distinguishes missing cost from zero, and shows per-day chart details.

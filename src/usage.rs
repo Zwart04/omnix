@@ -27,6 +27,7 @@ fn codex_window_label(kind: &str, minutes: i64) -> &'static str {
 }
 
 /// Pull one `payload.rate_limits` object out of a Codex rollout line.
+#[cfg(test)]
 pub fn parse_codex_line(line: &str) -> Option<(Vec<Window>, Option<String>)> {
     let value: Value = serde_json::from_str(line).ok()?;
     parse_codex_limits(value.pointer("/payload/rate_limits")?)
@@ -265,6 +266,19 @@ pub fn strip_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
+        // Window titles, links and agent status frames are not terminal output.
+        if ch == '\x1b' && chars.peek() == Some(&']') {
+            chars.next();
+            while let Some(next) = chars.next() {
+                if next == '\x07'
+                    || next == '\u{9c}'
+                    || (next == '\x1b' && chars.next_if_eq(&'\\').is_some())
+                {
+                    break;
+                }
+            }
+            continue;
+        }
         if ch == '\u{1b}' && chars.peek() == Some(&'[') {
             chars.next();
             for next in chars.by_ref() {
@@ -305,8 +319,30 @@ pub fn detect_stalled_output(text: &str) -> Option<String> {
 /// Scan the tail of a pane. The caller passes the last few KiB, so this stays
 /// cheap and cannot match a quota phrase from an old turn.
 pub fn detect_exhaustion(text: &str) -> Option<Exhaustion> {
-    let plain = strip_ansi(text);
-    let lower = plain.to_ascii_lowercase();
+    let mut lower = if text.contains('\x1b') {
+        std::borrow::Cow::Owned(strip_ansi(text))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    };
+    if lower.bytes().any(|b| b.is_ascii_uppercase()) {
+        lower.to_mut().make_ascii_lowercase();
+    }
+    // Skip the full phrase scan for ordinary PTY frames. Every provider
+    // pattern below contains at least one of these words or the HTTP code.
+    if ![
+        "limit",
+        "quota",
+        "credit",
+        "exhausted",
+        "error",
+        "requests",
+        "429",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
+    {
+        return None;
+    }
     let strong = [
         "usage limit reached",
         "usage limit has been reached",
@@ -341,7 +377,6 @@ pub fn detect_exhaustion(text: &str) -> Option<Exhaustion> {
         "status 429",
         "agy_error",
     ];
-    let retryable = parse_retryable(&lower);
     let confidence = if strong.iter().any(|needle| lower.contains(needle)) {
         "high"
     } else if medium.iter().any(|needle| lower.contains(needle))
@@ -354,6 +389,8 @@ pub fn detect_exhaustion(text: &str) -> Option<Exhaustion> {
     } else {
         return None;
     };
+    // Preserve the original spelling of provider reset text on an actual hit.
+    let plain = strip_ansi(text);
     let (reset_at, reset_text) = parse_reset(&plain)
         .map(|(at, text)| (Some(at), Some(text)))
         .unwrap_or((None, None));
@@ -364,7 +401,7 @@ pub fn detect_exhaustion(text: &str) -> Option<Exhaustion> {
         reset_at,
         reset_local,
         reset_text,
-        retryable,
+        retryable: parse_retryable(&lower),
         confidence,
     })
 }
@@ -654,6 +691,7 @@ struct AgyEntry {
     at: Option<Instant>,
     value: Option<Value>,
     good_at: Option<Instant>,
+    #[cfg(feature = "gui")]
     running: bool,
 }
 
@@ -696,6 +734,7 @@ fn agy_store(entry: &mut AgyEntry, fresh: Option<Value>) {
 
 /// Cached quota for one login; a stale or missing entry starts a background
 /// read and returns what is known now.
+#[cfg(feature = "gui")]
 pub fn antigravity_quota_for(home: &Path, login: &AgyLogin) -> Option<Value> {
     let entry = agy_entry(&login.key);
     let fresh = entry.at.is_some_and(|at| at.elapsed() < AGY_TTL);
@@ -727,6 +766,7 @@ pub fn antigravity_quota_sync_for(home: &Path, login: &AgyLogin) -> Option<Value
     out
 }
 
+#[cfg(feature = "gui")]
 fn agy_running(key: &str) -> bool {
     agy_entry(key).running
 }
@@ -1224,9 +1264,9 @@ pub fn snapshot_for(root: &Path, home: &Path) -> Value {
     json!({ "ram": ram(), "agents": agents, "unknown": unknown })
 }
 
-/// Used only by `omnix usage` and the Usage modal. The first read returns what
-/// is cached; the worker fills it in for the next explicit read. Profiles are
-/// read only once they have proved they are signed in.
+/// The Usage modal reads the cache first. A worker refreshes it for the next
+/// explicit read, querying only profiles that have proved they are signed in.
+#[cfg(feature = "gui")]
 pub fn snapshot_live_for(root: &Path, home: &Path) -> Value {
     let mut value = snapshot_for(root, home);
     for login in agy_logins(root, home) {
@@ -1267,6 +1307,7 @@ pub fn agy_login_signed_in(home: &Path, login: &AgyLogin) -> bool {
 /// For the status bar at startup and on its timer: Codex/Claude from local
 /// files, and each Antigravity login from the background `agy` read (started
 /// only for a login that has proved it is signed in, never blocking the UI).
+#[cfg(feature = "gui")]
 pub fn snapshot_local_for(root: &Path, home: &Path) -> Value {
     let mut value = snapshot_for(root, home);
     let mut pending = false;
@@ -1551,6 +1592,7 @@ pub fn check_quota(
 
 /// Ceiling for terminal and agent memory when `OMNIX_AI_RAM_MB` is unset:
 /// a quarter of system RAM, so the status chip warns before the machine swaps.
+#[cfg(feature = "gui")]
 pub fn default_budget() -> Option<u64> {
     ram()
         .and_then(|value| value.get("totalBytes").and_then(Value::as_u64))
@@ -1720,6 +1762,34 @@ mod tests {
         let iso =
             detect_exhaustion("usage limit reached, resets at 2099-01-01T00:00:00Z").expect("iso");
         assert_eq!(iso.reset_at, Some(4_070_908_800));
+    }
+
+    #[test]
+    fn terminal_titles_are_not_quota_errors() {
+        for end in ["\x07", "\x1b\\", "\u{9c}", ""] {
+            let title = format!("\x1b]0;codex status 429{end}");
+            assert!(detect_exhaustion(&title).is_none());
+            if !end.is_empty() {
+                assert_eq!(strip_ansi(&format!("{title}event 00429")), "event 00429");
+                assert!(detect_exhaustion(&format!("{title}HTTP 429")).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn provider_signals_survive_the_plain_output_fast_path() {
+        for signal in [
+            "Rate limit",
+            "QUOTA exceeded",
+            "Out of credits",
+            "RESOURCE_EXHAUSTED",
+            "overloaded_error",
+            "Too many requests",
+            "HTTP 429",
+        ] {
+            assert!(detect_exhaustion(signal).is_some(), "{signal}");
+        }
+        assert!(detect_exhaustion("\x1b]0;HTTP 429\x07\x1b[32mframe 00429\x1b[0m").is_none());
     }
 
     #[test]

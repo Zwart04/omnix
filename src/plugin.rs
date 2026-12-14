@@ -25,6 +25,7 @@ pub const MAX_TIMEOUT_MS: u64 = 120_000;
 pub const DEFAULT_RAM_MB: u64 = 256;
 const MAX_MANIFEST: u64 = 256 * 1024;
 const MAX_RESPONSE: u64 = 4 * 1024 * 1024;
+#[cfg(feature = "gui")]
 const MAX_FILE: u64 = 8 * 1024 * 1024;
 const PUBLIC_CATALOG: &str =
     "https://raw.githubusercontent.com/Zwart04/omnix-plugins/main/index.json";
@@ -363,6 +364,7 @@ impl Manifest {
             .collect()
     }
 
+    #[cfg(any(feature = "gui", test))]
     pub fn panels(&self) -> Vec<(&str, &str, &str)> {
         self.contributions
             .iter()
@@ -1398,6 +1400,7 @@ pub fn run_command(name: &str, args: &[String]) -> Result<Value> {
     )
 }
 
+#[cfg(feature = "gui")]
 pub fn command_names() -> Vec<(String, String)> {
     entries()
         .into_iter()
@@ -1592,7 +1595,9 @@ pub fn agent_bin(name: &str) -> Option<String> {
 #[derive(Debug, Clone, Default)]
 pub struct PluginAgent {
     pub bin: String,
+    #[cfg(feature = "gui")]
     pub args: Vec<String>,
+    #[cfg(feature = "gui")]
     pub env: BTreeMap<String, String>,
     pub resume: Vec<String>,
     pub dir: PathBuf,
@@ -1605,15 +1610,20 @@ pub fn agent_profile(name: &str) -> Option<PluginAgent> {
             if let Contribution::Agent {
                 name: agent,
                 bin,
+                #[cfg(feature = "gui")]
                 args,
+                #[cfg(feature = "gui")]
                 env,
                 resume,
+                ..
             } = contribution
             {
                 if agent == name {
                     return Some(PluginAgent {
                         bin: bin.clone(),
+                        #[cfg(feature = "gui")]
                         args: args.clone(),
+                        #[cfg(feature = "gui")]
                         env: env.clone(),
                         resume: resume.clone(),
                         dir: entry.path.clone(),
@@ -1632,6 +1642,7 @@ pub fn is_agent(name: &str) -> bool {
 /// Rows for Settings / Agents. A plugin agent is shown only while the plugin is
 /// enabled and its permissions are intact; the launch path is validated again
 /// when the pane actually opens.
+#[cfg(feature = "gui")]
 pub fn agent_rows() -> Vec<Value> {
     let mut rows = Vec::new();
     for entry in entries() {
@@ -1685,6 +1696,7 @@ pub fn resume_args(name: &str, session: &str) -> Option<Vec<String>> {
     )
 }
 
+#[cfg(feature = "gui")]
 pub fn panel_list() -> Vec<Value> {
     let mut rows = Vec::new();
     for entry in entries() {
@@ -1702,6 +1714,7 @@ pub fn panel_list() -> Vec<Value> {
     rows
 }
 
+#[cfg(feature = "gui")]
 pub fn panel_info(plugin: &str, panel: Option<&str>) -> Result<Value> {
     let entry =
         entry(plugin).ok_or_else(|| anyhow::anyhow!("plugin '{plugin}' is not installed"))?;
@@ -1727,6 +1740,7 @@ pub fn panel_info(plugin: &str, panel: Option<&str>) -> Result<Value> {
 
 /// Resolve a file requested by a panel. The result must stay under the plugin
 /// folder; symlinks are refused.
+#[cfg(feature = "gui")]
 pub fn panel_file(plugin: &str, rel: &str) -> Result<(PathBuf, String)> {
     let entry =
         entry(plugin).ok_or_else(|| anyhow::anyhow!("plugin '{plugin}' is not installed"))?;

@@ -1486,7 +1486,7 @@ dependencies = [
 
 [[package]]
 name = "omnix"
-version = "0.9.9"
+version = "1.0.0-beta"
 dependencies = [
  "anyhow",
  "fs2",

@@ -1,6 +1,6 @@
 [package]
 name = "omnix"
-version = "0.9.9"
+version = "1.0.0-beta"
 edition = "2024"
 description = "A light Rust desktop workbench for terminals, worktrees, agent sessions, and a swappable browser."
 license = "GPL-3.0-or-later"
@@ -9,7 +9,7 @@ rust-version = "1.85"
 
 [features]
 default = ["gui"]
-gui = ["dep:wry", "dep:tao", "dep:portable-pty", "dep:gtk", "dep:webkit2gtk", "dep:soup3"]
+gui = ["dep:wry", "dep:tao", "dep:portable-pty", "dep:gtk", "dep:webkit2gtk", "dep:soup3", "dep:unicode-normalization"]
 
 [dependencies]
 anyhow = "1"
@@ -24,7 +24,7 @@ ureq = { version = "2.12", default-features = false, features = ["tls"] }
 wry = { version = "0.57", optional = true }
 tao = { version = "0.37", optional = true }
 portable-pty = { version = "0.9", optional = true }
-unicode-normalization = "0.1.26"
+unicode-normalization = { version = "0.1.26", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = { version = "0.18", optional = true }

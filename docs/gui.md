@@ -107,13 +107,15 @@ Error: `{"code":"...","message":"..."}` dengan code salah satu
 | `historyScan` | `{}` | `{files,messages,skipped,unchanged,agents:[{agent,sessions,messages}],roots:[{agent,path}],db}` |
 | `historyProjects` | `{limit?}` | `{root,projects:[{path,name,sessions,messages,updatedAt,agents}]}` |
 | `historySessions` | `{scope:"workspace"\|"project"\|"all",agent?,query?,limit?}` | `{scope,root,sessions:[sessionRow]}` |
+| `historyDeleteSession` | `{rowId}` | `{removed}` |
+| `handoffAgent` | `{agent,sourceAgent,sessionId,rowId?,context?,cwd?}` | `{agent,cwd,brief,messages,prompt}` |
 | `historySearch` | `{query,agent?,conversation?,newest?,limit?}` | `{hits:[hit]}` |
 | `ptySpawn` | `{paneKey,cwd?,shell?,agent?,sessionId?,command?,label?}` | `{paneKey,pid}` |
 | `ptyWrite` | `{paneKey,data}` | `{ok}` |
 | `ptyResize` | `{paneKey,cols,rows}` | `{ok}` |
 | `ptyKill` | `{paneKey}` | `{ok}` |
 | `memory` | `{}` | `{available,pid,app:{rss,processes},ai:{rss,processes},other:{rss,processes},budget:{limitBytes,over},panes:[{key,label,cwd,pid,rss,processes,top:[name]}]}` |
-| `browserOpen` | `{url,rect:{x,y,width,height}}` | `{url}` |
+| `browserOpen` | `{url,rect:{x,y,width,height},visible?}` | `{url}` |
 | `browserBounds` | `{rect,visible}` | `{ok}` |
 | `browserClose` | `{}` | `{ok}` |
 | `browserStop` | `{}` | `{ok}` |
@@ -127,10 +129,11 @@ Error: `{"code":"...","message":"..."}` dengan code salah satu
 | `updateInstall` | `{}` | `{ok,quit,message}` |
 
 `hit` = `{agent,sessionId,title,cwd,updatedAt,score,snippet,resumeCommand}`.
-`sessionRow` = `{agent,sessionId,title,cwd,updatedAt,messageCount,resumeCommand,preview}`.
+`sessionRow` = `{rowId,agent,sessionId,title,cwd,updatedAt,messageCount,resumeCommand,preview}`.
 `historyScan` indexes the transcripts already on disk: `~/.codex/sessions/**/*.jsonl`
 (`CODEX_HOME`), `~/.claude/projects/**/*.jsonl` without `subagents/`
 (`CLAUDE_CONFIG_DIR`), OMP `~/.omp/agent/sessions/<project>/*.jsonl` (`PI_CODING_AGENT_DIR` and configured OMP profiles), and the read-only OpenCode database `~/.local/share/opencode/opencode.db` (`XDG_DATA_HOME`). OMP sessions use the project path from their session header; nested worker logs are excluded. Unchanged transcripts are skipped on rescan.
+Rescan tidak menghapus impor manual yang berada di luar sumber yang dipindai.
 `session` = `{paneKey,agent,sessionId,cwd,resumeCommand,savedAt}`.
 
 `memory.app` adalah seluruh process tree Omnix; `memory.ai` menjumlahkan tree
@@ -143,12 +146,15 @@ memakai flag itu untuk mewarnai chip dan memberi satu toast per pelanggaran,
 bukan untuk menghentikan proses.
 `browserStop` menghentikan daemon Lightpanda bersama dari `.omnix/browser.json`
 dan menghapus state-nya. `browserClose` hanya menutup WebView konten.
+`browserFetch` tidak menahan jendela saat jaringan lambat. Pengambilan teks
+berhenti setelah 12 detik atau saat keluaran melampaui 2 MiB.
 `windowMinimize`/`windowMaximize` bekerja pada jendela native; `windowClose`
 menjalankan shutdown yang sama dengan tombol close OS (PTY dimatikan).
-`windowDrag` dan `windowResize` hanya dipakai di Linux/Windows: jendela tidak
-memakai frame native, jadi tab strip menjadi title bar dan delapan zona tepi
-memanggil `windowResize` saat ditarik. macOS tetap memakai traffic lights
-native dan menyembunyikan tombol custom.
+Linux/Windows memakai topbar Omnix sebagai title bar. Tarik area kosong untuk
+memindahkan jendela, klik dua kali untuk memperbesar atau memulihkan, dan tarik
+tepi jendela untuk mengubah ukurannya. Tab dan tombol tetap bisa diklik.
+Jika tab tidak muat, gulir roda mouse di baris tab untuk menjangkau tab lain.
+macOS tetap memakai traffic lights native dan menyembunyikan tombol custom.
 `updateCheck` dan `updateInstall` berjalan di thread latar supaya jaringan
 tidak membekukan event loop; balasan tetap lewat `Msg::Reply`. `quit: true`
 berarti UI harus menutup jendela setelah balasan (Windows dan Linux).

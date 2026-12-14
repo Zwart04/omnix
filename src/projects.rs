@@ -147,6 +147,7 @@ fn canonical(path: &str) -> Result<PathBuf> {
     Ok(real)
 }
 
+#[cfg(any(feature = "gui", test))]
 pub fn add(root: &Path, path: &str) -> Result<(String, Vec<Project>)> {
     add_with_kind(root, path, false)
 }
@@ -400,6 +401,7 @@ pub fn worktrees(project: &Path) -> Vec<Worktree> {
     out
 }
 
+#[cfg(any(feature = "gui", test))]
 /// Saved projects with their checkouts, for the sidebar.
 pub fn rows(list: &[Project]) -> Vec<serde_json::Value> {
     list.iter().map(row).collect()

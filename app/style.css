@@ -364,7 +364,11 @@ input[type="checkbox"] {
 #app {
   position: relative;
   display: grid;
-  grid-template-columns: var(--side-w) minmax(0, 1fr) var(--hist-w);
+  /* Saved widths can come from a larger screen. Reserve terminal space even
+     when both panels are open, without overwriting either saved preference. */
+  --side-used: min(var(--side-w), max(180px, 100vw - 500px));
+  --hist-used: min(var(--hist-w), max(220px, 100vw - var(--side-used) - 280px));
+  grid-template-columns: var(--side-used) minmax(0, 1fr) var(--hist-used);
   grid-template-rows: auto minmax(0, 1fr);
   height: calc(100vh - var(--status-h));
   min-height: 0;
@@ -379,7 +383,7 @@ input[type="checkbox"] {
 
 .panel-resizer {
   position: absolute;
-  top: 0;
+  top: var(--strip-h);
   bottom: 0;
   z-index: 8;
   width: 9px;
@@ -406,8 +410,8 @@ input[type="checkbox"] {
   outline-offset: -1px;
 }
 
-#side-resize { left: calc(var(--side-w) - 4px); }
-#hist-resize { right: calc(var(--hist-w) - 4px); }
+#side-resize { left: calc(var(--side-used) - 4px); }
+#hist-resize { right: calc(var(--hist-used) - 4px); }
 
 #app.side-collapsed #side-resize,
 #app.hist-collapsed #hist-resize { display: none; }
@@ -424,7 +428,7 @@ body.is-resizing * { cursor: col-resize !important; user-select: none !important
   align-items: center;
   gap: 6px;
   flex: none;
-  width: var(--side-w);
+  width: var(--side-used);
   height: 100%;
   padding: 0 8px 0 12px;
   border-right: 1px solid var(--line);
@@ -576,6 +580,7 @@ body.is-resizing * { cursor: col-resize !important; user-select: none !important
 .side-scroll {
   flex: 1 1 auto;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--scroll) transparent;
@@ -778,7 +783,7 @@ body.is-resizing * { cursor: col-resize !important; user-select: none !important
   border-left: 1px solid var(--line-soft);
 }
 
-.wt-agents .sess-row { height: 28px; }
+.wt-agents .sess-row:not(.is-headless) { height: 28px; }
 
 .proj-icon {
   display: grid;
@@ -1042,7 +1047,8 @@ body.is-resizing * { cursor: col-resize !important; user-select: none !important
 .strip-tab.drop-after { box-shadow: inset -2px 0 0 var(--accent); }
 
 .strip-rename {
-  width: 140px;
+  flex: 1;
+  margin-left: 6px;
   min-width: 0;
   height: 22px;
   padding: 0 4px;
@@ -1191,6 +1197,7 @@ button.tag:hover {
 }
 
 .sess-row .inv-title { flex: 1 1 auto; }
+.sidebar-session .inv-title { pointer-events: none; }
 
 .sess-row .icon { width: 14px; height: 14px; }
 
@@ -1203,13 +1210,18 @@ button.tag:hover {
 }
 
 .side-foot {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex: none;
   height: 28px;
-  padding: 0 12px;
+  padding: 0 8px;
   border-top: 1px solid var(--line-soft);
+}
+
+@container (max-width: 180px) {
+  .side-support span { display: none; }
 }
 
 .side-foot-label {
@@ -1223,12 +1235,14 @@ button.tag:hover {
   white-space: nowrap;
 }
 
+.side-foot-label > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+
 .side-foot-actions {
   display: flex;
   align-items: center;
   flex: none;
   gap: 4px;
-  margin-left: 8px;
+  margin-left: 4px;
 }
 
 /* The support link lives with the workspace status instead of the window
@@ -1301,30 +1315,33 @@ button.tag:hover {
   border-bottom: 1px solid var(--line-soft);
 }
 
+.strip-scroll {
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll) transparent;
+}
+
 .strip-tabs {
   display: flex;
   align-items: center;
   gap: 4px;
-  flex: 0 1 auto;
-  min-width: 0;
-  padding: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
+  width: max-content;
+  min-height: calc(var(--strip-h) - 8px);
 }
-
-.strip-tabs::-webkit-scrollbar { height: 0; }
 
 .strip-tab {
   position: relative;
   display: flex;
   align-items: center;
   flex: none;
-  max-width: 208px;
-  height: 32px;
+  /* A PTY title can change during a click. Keep the hitbox steady. */
+  width: clamp(104px, 14vw, 180px);
+  height: calc(var(--strip-h) - 10px);
   border: 1px solid transparent;
   border-radius: var(--r-ctl);
-  transition: background-color 120ms ease-out, border-color 120ms ease-out;
 }
 
 .strip-tab:hover { background: var(--hover); }
@@ -1352,6 +1369,7 @@ button.tag:hover {
 .strip-main {
   display: flex;
   align-items: center;
+  flex: 1;
   gap: 6px;
   min-width: 0;
   height: 100%;
@@ -1370,6 +1388,7 @@ button.tag:hover {
 .strip-tab.active .strip-main { color: var(--text); }
 
 .strip-title {
+  flex: 1;
   min-width: 0;
   font-size: 13px;
   font-weight: 500;
@@ -1377,6 +1396,9 @@ button.tag:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* WebKit can drop a click if a text node changes between press and release. */
+.strip-main > * { pointer-events: none; }
 
 .strip-close {
   display: grid;
@@ -1416,6 +1438,9 @@ button.tag:hover {
   background: var(--surface-2);
   color: var(--text);
 }
+
+.strip-drag { flex: 1 0 24px; align-self: stretch; user-select: none; }
+.titlebar-brand { user-select: none; }
 
 .strip-new {
   display: grid;
@@ -1663,6 +1688,31 @@ button.tag:hover {
 }
 
 .pane-term { position: relative; padding: 0; }
+
+/* The active terminal and its immediate predecessor share the same box.
+   Keep only these two surfaces ready; older tabs still use display:none. */
+#panes > .pane-term {
+  position: absolute;
+  inset: 0;
+  transform: translateZ(0);
+}
+#panes > .pane-term[inert][hidden] {
+  display: flex !important;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.queue-note {
+  position: absolute;
+  inset: 0;
+  padding: 48px 16px 16px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  background: var(--bg);
+  color: var(--text-2);
+  font: 13px/1.6 var(--sans);
+}
 
 /* Split lives in a small floating pill: quiet while idle, solid on hover,
    and draggable by its grip so it never has to cover terminal text. */
@@ -2529,6 +2579,7 @@ button.tag:hover {
 
 .browser-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   flex: none;
   gap: var(--s2);
@@ -2536,6 +2587,15 @@ button.tag:hover {
   padding: 6px var(--s3);
   background: var(--bg-side);
   border-bottom: 1px solid var(--line);
+}
+
+#browser-url { flex: 1 1 140px; min-width: 80px; }
+#browser-engine { width: auto; }
+.browser-bar .icon-btn:disabled { opacity: .4; cursor: default; background: none; }
+
+/* A native child is always above web content. Collapse its slot for overlays. */
+body:has(.modal:not([hidden]), .palette:not([hidden]), .menu:not([hidden])) .browser-rect {
+  display: none;
 }
 
 .browser-body {
@@ -3299,8 +3359,10 @@ button.tag:hover {
 
 .worker {
   display: flex;
+  flex: none;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 2px 6px;
   padding: 4px 6px;
   border-radius: 6px;
   background: transparent;
@@ -3310,7 +3372,7 @@ button.tag:hover {
 .worker:hover { background: var(--hover); border-color: var(--line-soft); }
 .worker.is-orchestrator { background: var(--select); border-color: var(--line); }
 .worker-name {
-  flex: 1 1 auto;
+  flex: 1 1 84px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3318,7 +3380,10 @@ button.tag:hover {
   font-size: 12px;
 }
 .worker-meta { font-size: 10px; color: var(--meta); white-space: nowrap; }
+.worker .worker-meta { min-width: 0; max-width: 42%; overflow: hidden; text-overflow: ellipsis; }
+.worker .worker-state { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .worker-btn {
+  min-height: 24px;
   border: 0;
   background: transparent;
   color: var(--meta);
@@ -3331,6 +3396,21 @@ button.tag:hover {
 .worker-btn:hover { color: var(--text); background: var(--hover); }
 .worker.is-queued { opacity: .85; }
 .worker-state { font-size: 10px; color: var(--meta); white-space: nowrap; }
+
+.headless-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0 4px;
+  padding: 0 4px 4px;
+  border-radius: var(--r-ctl);
+}
+
+.headless-row:hover, .headless-row:focus-within { background: var(--hover); }
+.headless-row .is-headless { grid-column: 1 / -1; height: 24px; padding: 0 2px; }
+.headless-row .worker-meta { align-self: center; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.headless-row .proj-time { grid-column: 1 / -1; font-size: 10px; white-space: normal; overflow-wrap: anywhere; }
+.headless-row .worker-btn { white-space: nowrap; }
 
 .gc-actions {
   margin: 8px 0 0;
@@ -4077,6 +4157,7 @@ button.tag:hover {
 }
 
 @media (max-width: 900px) {
+  .qc-label { display: none; }
   .usage-strip { gap: 8px; }
 }
 
@@ -4659,7 +4740,7 @@ button.tag:hover {
 
 /* ---------- surface pass: Orca density, Apple restraint ---------- */
 
-#qc { margin-left: auto; margin-right: 6px; }
+#qc { margin: 0 6px 0 0; }
 #qc #strip-command { margin: 0; }
 
 #rail-agents { width: 28px; height: 28px; margin-right: 8px; }
@@ -5363,6 +5444,23 @@ html[data-platform="macos"] #resize-edges { display: none; }
 }
 
 .files-pane[hidden] { display: none; }
+
+.files-preview {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 0 1 48%;
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+.files-preview header { display: flex; align-items: center; gap: 6px; padding: 6px 8px; }
+#preview-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
+#preview-open { height: 24px; padding: 0 6px; font-size: 11px; }
+#preview-status { padding: 0 10px 4px; color: var(--meta); font-size: 11px; overflow-wrap: anywhere; }
+#preview-status:empty { display: none; }
+#preview-body { flex: 1; min-height: 0; overflow: auto; padding: 6px 10px; outline-offset: -2px; }
+#preview-body pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; font: 12px/1.55 var(--mono); }
+#preview-body img { display: block; width: 100%; height: 100%; object-fit: contain; }
 
 .files-head {
   display: flex;

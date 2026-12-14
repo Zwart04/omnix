@@ -73,8 +73,8 @@
       </div>
 
       <div class="side-foot">
-        <span class="side-foot-label">
-          <span class="side-dot" aria-hidden="true"></span>Workspace
+        <span class="side-foot-label" title="Workspace">
+          <span class="side-dot" aria-hidden="true"></span><span>Workspace</span>
         </span>
         <div class="side-foot-actions">
           <button class="side-support" type="button" id="side-support"
@@ -115,9 +115,10 @@
           </svg>
         </button>
       </div>
-      <div id="tabstrip-tabs" class="strip-tabs"></div>
+      <div class="strip-scroll" id="tabstrip-scroll"><div id="tabstrip-tabs" class="strip-tabs"></div></div>
       <button class="strip-new" type="button" id="tab-new" title="New Tab" aria-label="New Tab"
               aria-haspopup="menu" aria-expanded="false">+</button>
+      <div class="strip-drag" aria-hidden="true"></div>
       <div class="qc" id="qc">
         <button class="strip-command" type="button" id="strip-command" title="Save a quick command for this repo"
                 aria-label="Add quick command">
@@ -180,6 +181,21 @@
 
         <section class="pane pane-browser" data-kind="browser" hidden aria-label="Browser">
           <div class="browser-bar">
+            <button class="icon-btn" id="browser-back" type="button" title="Back" aria-label="Back" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20 12H4m7-7-7 7 7 7" />
+              </svg>
+            </button>
+            <button class="icon-btn" id="browser-forward" type="button" title="Forward" aria-label="Forward" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 12h16m-7-7 7 7-7 7" />
+              </svg>
+            </button>
+            <button class="icon-btn" id="browser-reload" type="button" title="Reload" aria-label="Reload" disabled>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" />
+              </svg>
+            </button>
             <label class="sr-only" for="browser-url">URL</label>
             <input id="browser-url" class="input grow mono" type="text" placeholder="https://example.com"
                    spellcheck="false" autocomplete="off" />
@@ -494,6 +510,15 @@
         <p id="files-note" class="files-note" hidden></p>
         <div id="files-tree" class="files-tree" role="tree" aria-label="Project files"></div>
         <div id="files-results" class="files-results" role="list" aria-label="Search results" hidden></div>
+        <section id="files-preview" class="files-preview" aria-label="File preview" hidden>
+          <header>
+            <strong id="preview-name"></strong>
+            <button type="button" class="btn" id="preview-open" title="Open with Default App">Open</button>
+            <button type="button" class="icon-btn" id="preview-close" aria-label="Close preview" title="Close preview">×</button>
+          </header>
+          <div id="preview-status" role="status"></div>
+          <div id="preview-body" tabindex="0" role="region" aria-labelledby="preview-name"></div>
+        </section>
       </section>
 
       <div class="hist-body" id="agents-pane" role="tabpanel" aria-labelledby="rs-tab-agents">

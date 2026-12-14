@@ -77,35 +77,45 @@ impl KeepAwake {
         self.mode
     }
 
-    pub fn active(&self) -> bool {
-        self.hold.is_some()
+    fn check_helper(&mut self) {
+        if let Some(Hold::Helper(child)) = &mut self.hold {
+            if let Ok(Some(status)) = child.try_wait() {
+                self.hold = None;
+                self.error = Some(format!("keep-awake helper exited: {status}"));
+            }
+        }
     }
 
     pub fn set_mode(&mut self, mode: Mode, agent_working: bool) {
         self.mode = mode;
+        self.check_helper();
+        self.error = None;
         self.update(agent_working);
     }
 
     /// Cheap when nothing changes; called whenever pane states may have moved.
     pub fn update(&mut self, agent_working: bool) {
-        let want = wanted(self.mode, agent_working);
-        if want && self.hold.is_none() {
+        if !wanted(self.mode, agent_working) {
+            self.release();
+            self.error = None;
+            return;
+        }
+        self.check_helper();
+        // Do not retry a failed synchronous D-Bus call on every GUI tick.
+        // The next work period or an explicit mode selection retries it.
+        if self.hold.is_none() && self.error.is_none() {
             match acquire() {
-                Ok(hold) => {
-                    self.hold = Some(hold);
-                    self.error = None;
-                }
+                Ok(hold) => self.hold = Some(hold),
                 Err(err) => self.error = Some(err),
             }
-        } else if !want {
-            self.release();
         }
     }
 
-    pub fn status(&self) -> serde_json::Value {
+    pub fn status(&mut self) -> serde_json::Value {
+        self.check_helper();
         serde_json::json!({
             "mode": self.mode.as_str(),
-            "active": self.active(),
+            "active": self.hold.is_some(),
             "error": self.error,
         })
     }
@@ -172,8 +182,9 @@ fn acquire() -> Result<Hold, String> {
             "--who=Omnix",
             "--why=Keep computer awake",
             "--mode=block",
-            "sleep",
-            "infinity",
+            // EOF releases the inhibitor even if Omnix crashes. Killing only
+            // systemd-inhibit would otherwise leave `sleep infinity` behind.
+            "cat",
         ],
     )
 }
@@ -194,7 +205,11 @@ fn helper(program: &str, args: &[&str]) -> Result<Hold, String> {
     use std::process::Stdio;
     crate::syscmd::command(program)
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(if cfg!(target_os = "linux") {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -205,6 +220,23 @@ fn helper(program: &str, args: &[&str]) -> Result<Hold, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn exited_helper_is_inactive_and_off_clears_the_failure() {
+        let mut child = crate::syscmd::command("false").spawn().unwrap();
+        child.wait().unwrap();
+        let mut awake = KeepAwake {
+            mode: Mode::Agent,
+            hold: Some(Hold::Helper(child)),
+            error: None,
+        };
+        let status = awake.status();
+        assert_eq!(status["active"], false);
+        assert!(status["error"].is_string());
+        awake.set_mode(Mode::Off, false);
+        assert!(awake.status()["error"].is_null());
+    }
 
     #[test]
     fn modes_follow_the_agent_only_in_agent_mode() {

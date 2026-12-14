@@ -569,8 +569,10 @@ pub fn index_dir(
     Ok(report)
 }
 
+#[cfg(any(feature = "gui", test))]
 #[derive(Debug)]
 pub struct SessionRow {
+    pub row_id: i64,
     pub agent: String,
     pub session_id: String,
     pub title: String,
@@ -584,6 +586,7 @@ pub struct SessionRow {
 }
 
 /// Shared WHERE clause for the history panel's list and count queries.
+#[cfg(any(feature = "gui", test))]
 fn push_filters(
     sql: &mut String,
     params: &mut Vec<Box<dyn rusqlite::ToSql>>,
@@ -645,6 +648,7 @@ fn push_filters(
 }
 
 /// Session browser for the right-hand history panel.
+#[cfg(any(feature = "gui", test))]
 pub fn list(
     conn: &Connection,
     agent: Option<&str>,
@@ -660,7 +664,7 @@ pub fn list(
                 COALESCE((SELECT substr(f.user_text, 1, 220) FROM messages m
                           JOIN messages_fts f ON f.rowid = m.id
                           WHERE m.session_row_id = s.id AND m.role = 'user'
-                          ORDER BY m.id DESC LIMIT 1), '')
+                          ORDER BY m.id DESC LIMIT 1), ''), s.id
          FROM sessions s WHERE 1=1",
     );
     let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
@@ -677,6 +681,7 @@ pub fn list(
     let refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
     let rows = stmt.query_map(refs.as_slice(), |row| {
         Ok(SessionRow {
+            row_id: row.get(10)?,
             agent: row.get(0)?,
             session_id: row.get(1)?,
             title: row.get(2)?,
@@ -698,6 +703,7 @@ pub fn list(
 
 /// Total sessions matching the panel filters, so the summary reflects the
 /// active search and scope instead of the global scan totals.
+#[cfg(any(feature = "gui", test))]
 pub fn count(
     conn: &Connection,
     agent: Option<&str>,
@@ -718,18 +724,14 @@ pub fn count(
 
 /// Remove one session from the local index. The agent transcript on disk is
 /// left untouched; a later rescan can index it again.
-pub fn remove_session(conn: &Connection, agent: &str, session_id: &str) -> Result<bool> {
-    let row: Option<i64> = conn
-        .query_row(
-            "SELECT id FROM sessions WHERE agent = ?1 AND session_id = ?2",
-            params![agent, session_id],
-            |row| row.get(0),
-        )
-        .ok();
-    let Some(row_id) = row else {
-        return Ok(false);
-    };
+pub fn remove_session(conn: &Connection, row_id: i64) -> Result<bool> {
     let tx = conn.unchecked_transaction()?;
+    let removed = delete_session(&tx, row_id)?;
+    tx.commit()?;
+    Ok(removed)
+}
+
+fn delete_session(tx: &rusqlite::Transaction<'_>, row_id: i64) -> Result<bool> {
     tx.execute(
         "DELETE FROM messages_fts WHERE rowid IN (SELECT id FROM messages WHERE session_row_id = ?1)",
         params![row_id],
@@ -738,31 +740,37 @@ pub fn remove_session(conn: &Connection, agent: &str, session_id: &str) -> Resul
         "DELETE FROM messages WHERE session_row_id = ?1",
         params![row_id],
     )?;
-    tx.execute("DELETE FROM sessions WHERE id = ?1", params![row_id])?;
-    tx.commit()?;
-    Ok(true)
+    Ok(tx.execute("DELETE FROM sessions WHERE id = ?1", params![row_id])? != 0)
 }
 
 /// Drop indexed sessions that the source database no longer has, including
 /// child sessions and rows removed from OpenCode itself.
 pub fn prune_opencode(conn: &Connection, agent: &str, keep: &HashSet<String>) -> Result<usize> {
+    let prefix = format!("{agent}://");
     let mut stale = Vec::new();
     {
-        let mut stmt = conn.prepare("SELECT session_id FROM sessions WHERE agent = ?1")?;
-        let rows = stmt.query_map([agent], |row| row.get::<_, String>(0))?;
+        let mut stmt = conn.prepare("SELECT id, file_path FROM sessions WHERE agent = ?1")?;
+        let rows = stmt.query_map([agent], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
         for row in rows {
-            let session_id = row?;
-            if !keep.contains(&session_id) {
-                stale.push(session_id);
+            let (id, path) = row?;
+            if path
+                .strip_prefix(prefix.as_str())
+                .is_some_and(|key| !keep.contains(key))
+            {
+                stale.push(id);
             }
         }
     }
-    for session_id in &stale {
-        remove_session(conn, agent, session_id)?;
+    let mut removed = 0;
+    for id in stale {
+        removed += usize::from(remove_session(conn, id)?);
     }
-    Ok(stale.len())
+    Ok(removed)
 }
 
+#[cfg(feature = "gui")]
 #[derive(Debug)]
 pub struct ProjectRow {
     pub path: String,
@@ -773,6 +781,7 @@ pub struct ProjectRow {
 }
 
 /// Distinct working directories, the way the left project tree groups sessions.
+#[cfg(feature = "gui")]
 pub fn projects(conn: &Connection, limit: usize) -> Result<Vec<ProjectRow>> {
     let mut stmt = conn.prepare(
         "SELECT cwd, COUNT(*), COALESCE(SUM(message_count), 0), MAX(updated_at),
@@ -817,6 +826,7 @@ pub fn agent_counts(conn: &Connection) -> Result<Vec<AgentCount>> {
 /// Group whole indexed sessions by UTC day of last update and last known model.
 /// These are not per-turn dates/models. Cost is the sum of complete recorded USD
 /// estimates only; `pricedSessions` distinguishes partial coverage from zero cost.
+#[cfg(feature = "gui")]
 pub fn usage_analytics(conn: &Connection, days: u64) -> Result<serde_json::Value> {
     let now = std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)?
@@ -824,6 +834,7 @@ pub fn usage_analytics(conn: &Connection, days: u64) -> Result<serde_json::Value
     usage_analytics_at(conn, days, i64::try_from(now)?)
 }
 
+#[cfg(any(feature = "gui", test))]
 fn usage_analytics_at(conn: &Connection, days: u64, as_of: i64) -> Result<serde_json::Value> {
     anyhow::ensure!(
         matches!(days, 1 | 7 | 30 | 90),
@@ -1051,21 +1062,19 @@ pub fn search(
         } else {
             fts_query
         };
+        // Rank only IDs; fetch text and compute snippets only for winning matches.
         let sql = format!(
-            r#"SELECT s.agent, s.session_id, s.title, s.cwd, s.updated_at, s.resume_command,
-                      snippet(messages_fts, -1, '[', ']', '…', 12) AS snip,
-                      bm25(messages_fts, 1.0, 1.0, 0.35, 0.5) AS rank
+            r#"SELECT s.id, m.id, bm25(messages_fts, 1.0, 1.0, 0.35, 0.5) AS rank
                FROM messages_fts f
                JOIN messages m ON m.id = f.rowid
                JOIN sessions s ON s.id = m.session_row_id
                WHERE messages_fts MATCH ?1 AND m.role IN ('user','assistant')
                  AND (?2 IS NULL OR s.agent = ?2)
-               ORDER BY {}
-               LIMIT ?3"#,
+               ORDER BY {}"#,
             if newest_first {
-                "s.updated_at DESC, rank"
+                "s.updated_at DESC, rank, m.id"
             } else {
-                "rank ASC"
+                "rank ASC, m.id"
             }
         );
         let mut stmt = match conn.prepare(&sql) {
@@ -1075,29 +1084,39 @@ pub fn search(
                 continue;
             }
         };
-        let rows = stmt.query_map(params![scoped, agent, (limit * 8) as i64], |row| {
-            Ok(Hit {
-                agent: row.get(0)?,
-                session_id: row.get(1)?,
-                title: row.get(2)?,
-                cwd: row.get(3)?,
-                updated_at: row.get(4)?,
-                resume_command: row.get(5)?,
-                snippet: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
-                score: -row.get::<_, f64>(7)?,
-            })
-        });
+        let rows = stmt.query(params![scoped, agent]);
         let mut hits = Vec::new();
         let mut seen = HashSet::new();
         match rows {
-            Ok(rows) => {
-                for hit in rows {
-                    let hit = hit?;
-                    if seen.insert((hit.agent.clone(), hit.session_id.clone())) {
-                        hits.push(hit);
-                        if hits.len() >= limit {
-                            break;
-                        }
+            Ok(mut rows) => {
+                let mut details = conn.prepare(
+                    "SELECT s.agent, s.session_id, s.title, s.cwd, s.updated_at, s.resume_command,
+                            snippet(messages_fts, -1, '[', ']', '…', 12)
+                     FROM messages_fts f
+                     JOIN messages m ON m.id = f.rowid
+                     JOIN sessions s ON s.id = m.session_row_id
+                     WHERE messages_fts MATCH ?1 AND f.rowid = ?2",
+                )?;
+                while let Some(row) = rows.next()? {
+                    if !seen.insert(row.get::<_, i64>(0)?) {
+                        continue;
+                    }
+                    let message_id: i64 = row.get(1)?;
+                    let score: f64 = -row.get::<_, f64>(2)?;
+                    hits.push(details.query_row(params![scoped, message_id], |row| {
+                        Ok(Hit {
+                            agent: row.get(0)?,
+                            session_id: row.get(1)?,
+                            title: row.get(2)?,
+                            cwd: row.get(3)?,
+                            updated_at: row.get(4)?,
+                            resume_command: row.get(5)?,
+                            snippet: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                            score,
+                        })
+                    })?);
+                    if hits.len() == limit {
+                        break;
                     }
                 }
                 if hits.is_empty() {
@@ -1120,6 +1139,7 @@ pub fn search(
         .unwrap_or_else(|| anyhow::anyhow!("search failed")))
 }
 
+#[cfg(any(feature = "gui", test))]
 #[derive(Debug)]
 pub struct Transcript {
     pub title: String,
@@ -1130,20 +1150,30 @@ pub struct Transcript {
 
 /// Rebuild a session transcript from the index for agent-to-agent handoff.
 /// `focused` keeps only the tail (the stopping point), `full` keeps everything.
+#[cfg(any(feature = "gui", test))]
 pub fn transcript(
     conn: &Connection,
     agent: &str,
     session_id: &str,
+    row_id: Option<i64>,
     focused: bool,
 ) -> Result<Transcript> {
-    let (row_id, title, cwd): (i64, String, Option<String>) = conn
-        .query_row(
+    let session = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
+    let (row_id, title, cwd): (i64, String, Option<String>) = if let Some(id) = row_id {
+        conn.query_row(
+            "SELECT id, title, cwd FROM sessions WHERE id = ?1 AND agent = ?2 AND session_id = ?3",
+            params![id, agent, session_id],
+            session,
+        )
+    } else {
+        conn.query_row(
             "SELECT id, title, cwd FROM sessions WHERE agent = ?1 AND session_id = ?2
              ORDER BY updated_at DESC, id DESC LIMIT 1",
             params![agent, session_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            session,
         )
-        .with_context(|| format!("session {agent}/{session_id} is not indexed yet"))?;
+    }
+    .with_context(|| format!("session {agent}/{session_id} is not indexed yet"))?;
 
     let limit = if focused { 40i64 } else { -1 };
     let mut stmt = conn.prepare(
@@ -1187,34 +1217,30 @@ pub fn status(conn: &Connection, db_path: &Path) -> Result<(i64, i64, u64)> {
     Ok((sessions, messages, bytes))
 }
 
-/// Drop indexed sessions whose transcript file is gone. Only agents whose
-/// source root was walked are touched, and a folder we cannot read keeps its
-/// rows: a permission error must never look like a deleted transcript.
+/// Drop absent transcript files only from roots opened by this scan.
 pub fn prune_missing(
     conn: &mut Connection,
-    agents: &[&str],
+    roots: &[(&str, &Path)],
     keep: &HashSet<String>,
 ) -> Result<usize> {
     let mut stale = Vec::new();
-    for agent in agents {
+    for &(agent, root) in roots {
         let mut stmt = conn.prepare("SELECT id, file_path FROM sessions WHERE agent=?1")?;
         let rows = stmt.query_map([agent], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         })?;
         for row in rows {
-            let (id, path) = row?;
-            if keep.contains(&path) {
-                continue;
-            }
-            let parent = Path::new(&path).parent();
-            let gone = match parent {
-                Some(dir) => match fs::read_dir(dir) {
-                    Ok(_) => true,
-                    Err(_) => !dir.exists(),
-                },
-                None => false,
-            };
-            if gone {
+            let (id, key) = row?;
+            let path = Path::new(&key);
+            if !keep.contains(&key)
+                && path.strip_prefix(root).is_ok_and(|relative| {
+                    !relative
+                        .components()
+                        .any(|part| part == std::path::Component::ParentDir)
+                })
+                && fs::symlink_metadata(path)
+                    .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+            {
                 stale.push(id);
             }
         }
@@ -1223,19 +1249,12 @@ pub fn prune_missing(
         return Ok(0);
     }
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    for id in &stale {
-        tx.execute(
-            "DELETE FROM messages_fts WHERE rowid IN (SELECT id FROM messages WHERE session_row_id = ?1)",
-            params![id],
-        )?;
-        tx.execute(
-            "DELETE FROM messages WHERE session_row_id = ?1",
-            params![id],
-        )?;
-        tx.execute("DELETE FROM sessions WHERE id = ?1", params![id])?;
+    let mut removed = 0;
+    for id in stale {
+        removed += usize::from(delete_session(&tx, id)?);
     }
     tx.commit()?;
-    Ok(stale.len())
+    Ok(removed)
 }
 
 /// Post-scan housekeeping: truncate the WAL and vacuum only when free pages
@@ -1401,7 +1420,7 @@ mod tests {
                 .is_empty()
         );
         assert!(
-            !transcript(&conn, "codex", "s1", true)
+            !transcript(&conn, "codex", "s1", None, true)
                 .unwrap()
                 .text
                 .contains("legacyCredential")
@@ -1487,6 +1506,129 @@ mod tests {
     }
 
     #[test]
+    fn search_limits_sessions_after_ranking_messages() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch(
+            "INSERT INTO sessions(id,agent,session_id,file_path,title,updated_at,resume_command)
+             VALUES(1,'codex','duplicate','/older','older',1,''),
+                   (2,'codex','duplicate','/newer','newer',2,''),
+                   (3,'claude','other','/other','other',3,'');
+             WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i < 40)
+             INSERT INTO messages(id,session_row_id,role) SELECT i,1,'user' FROM ids;
+             INSERT INTO messages(id,session_row_id,role) VALUES (41,2,'assistant'),(42,3,'user');
+             INSERT INTO messages_fts(rowid,user_text) SELECT id,'needle' FROM messages WHERE id <= 40;
+             INSERT INTO messages_fts(rowid,assistant_text) VALUES (41,'lower score needle here');
+             INSERT INTO messages_fts(rowid,user_text) VALUES (42,'needle');",
+        )
+        .unwrap();
+
+        for (newest, expected) in [(false, ["older", "newer"]), (true, ["newer", "older"])] {
+            let hits = search(&conn, "needle", Some("codex"), true, newest, 2).unwrap();
+            assert_eq!(
+                hits.iter()
+                    .map(|hit| hit.title.as_str())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            assert!(hits.iter().all(|hit| hit.snippet.contains("[needle]")));
+        }
+    }
+
+    #[test]
+    fn transcript_and_delete_use_selected_row_among_duplicate_session_ids() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute_batch(
+            "INSERT INTO sessions(id,agent,session_id,file_path,title,updated_at,resume_command,
+                                  cwd,message_count,model)
+             VALUES(1,'codex','daily','/older','older',1,'resume old','/old',1,'first'),
+                   (2,'codex','daily','/newer','newer',2,'resume new','/new',1,'second');
+             INSERT INTO messages(id,session_row_id,role) VALUES (1,1,'user'),(2,2,'user');
+             INSERT INTO messages_fts(rowid,user_text) VALUES (1,'oldmessage'),(2,'newmessage');",
+        )
+        .unwrap();
+        let rows = list(&conn, None, None, None, 2, 0, false).unwrap();
+        let (newer, older) = (rows[0].row_id, rows[1].row_id);
+        assert_eq!(rows[1].agent, "codex");
+        assert_eq!(rows[1].cwd.as_deref(), Some("/old"));
+        assert_eq!(rows[1].updated_at, Some(1));
+        assert_eq!(rows[1].message_count, 1);
+        assert_eq!(rows[1].resume_command, "resume old");
+        assert_eq!(rows[1].model.as_deref(), Some("first"));
+        let exact = transcript(&conn, "codex", "daily", Some(older), false).unwrap();
+        assert_eq!(exact.title, "older");
+        assert!(exact.text.contains("oldmessage"));
+        assert_eq!(
+            transcript(&conn, "codex", "daily", None, false)
+                .unwrap()
+                .title,
+            "newer"
+        );
+        assert!(transcript(&conn, "codex", "different", Some(older), false).is_err());
+
+        assert!(remove_session(&conn, newer).unwrap());
+        assert!(!remove_session(&conn, newer).unwrap());
+        assert!(transcript(&conn, "codex", "daily", Some(newer), false).is_err());
+        assert!(
+            transcript(&conn, "codex", "daily", Some(older), false)
+                .unwrap()
+                .text
+                .contains("oldmessage")
+        );
+        assert!(
+            search(&conn, "newmessage", None, false, false, 1)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn file_prune_keeps_manual_imports_and_requires_confirmed_absence() {
+        let dir = temp_dir("file-prune");
+        let scanned = dir.join("sessions");
+        let manual = dir.join("sessions-imports");
+        let blocked = scanned.join("blocked");
+        for folder in [&scanned, &manual, &blocked] {
+            fs::create_dir(folder).unwrap();
+        }
+        let records = r#"{"role":"user","text":"searchable transcript"}"#;
+        let missing = scanned.join("missing.jsonl");
+        let outside = manual.join("outside.jsonl");
+        for path in [
+            missing.clone(),
+            outside.clone(),
+            scanned.join("present.jsonl"),
+            manual.join("manual.jsonl"),
+            blocked.join("unconfirmed.jsonl"),
+        ] {
+            fs::write(path, records).unwrap();
+        }
+        let mut conn = open(&dir.join("history.db")).unwrap();
+        for folder in [&scanned, &manual] {
+            index_dir(&mut conn, folder, Some("codex"), "/repo").unwrap();
+        }
+        fs::remove_file(missing).unwrap();
+        fs::remove_file(outside).unwrap();
+        fs::remove_dir_all(&blocked).unwrap();
+        fs::write(&blocked, "not a directory").unwrap();
+
+        let keep = HashSet::new();
+        assert_eq!(prune_missing(&mut conn, &[], &keep).unwrap(), 0);
+        assert_eq!(
+            prune_missing(&mut conn, &[("codex", &scanned)], &keep).unwrap(),
+            1
+        );
+        let mut ids: Vec<_> = search(&conn, "searchable", None, true, false, 10)
+            .unwrap()
+            .into_iter()
+            .map(|hit| hit.session_id)
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["manual", "outside", "present", "unconfirmed"]);
+    }
+
+    #[test]
     fn transcript_keeps_recent_messages_for_handoff() {
         let dir = temp_dir("transcript");
         let db = dir.join("history.sqlite");
@@ -1512,14 +1654,14 @@ mod tests {
             .unwrap();
         }
 
-        let focused = transcript(&conn, "codex", "s1", true).unwrap();
+        let focused = transcript(&conn, "codex", "s1", None, true).unwrap();
         assert_eq!(focused.title, "fix tabs");
         assert_eq!(focused.cwd.as_deref(), Some("/repo"));
         assert_eq!(focused.messages, 40, "focused keeps the last 40 messages");
         assert!(focused.text.contains("msg-45"), "newest message survives");
         assert!(!focused.text.contains("msg-1\n"), "focused drops the start");
 
-        let full = transcript(&conn, "codex", "s1", false).unwrap();
+        let full = transcript(&conn, "codex", "s1", None, false).unwrap();
         assert_eq!(full.messages, 45);
         assert!(
             full.text.contains("msg-1\n"),

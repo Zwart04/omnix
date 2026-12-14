@@ -135,6 +135,7 @@ pub fn track(
     Ok(record)
 }
 
+#[cfg(any(feature = "gui", test))]
 /// Forget the sidebar resume record only. OpenCode's two launchers share session IDs.
 pub fn forget(root: &Path, agent: &str, id: &str, cwd: &str) -> Result<()> {
     fn alias(name: &str) -> (&str, Option<&str>) {

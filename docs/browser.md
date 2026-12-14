@@ -22,6 +22,11 @@ Aturan praktis:
 
 Lightpanda menulis sendiri: *"Lightpanda does not render... `Page.captureScreenshot` returns a placeholder image, not a real render. Reach for a full browser when you need actual pixels."* (`lightpanda.io/docs/core-concepts/architecture-overview`).
 
+Dari terminal atau agent CLI, gunakan `omnix browser open http://localhost:3000`
+untuk menampilkan aplikasi lokal di tab Browser Omnix yang sedang berjalan.
+Ini bukan akses ke sesi login pengguna. Untuk membaca atau mengotomasi halaman,
+gunakan `browser fetch` atau `browser mcp` di bawah.
+
 ## 1. Lightpanda
 
 ### Instalasi

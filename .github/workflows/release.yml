@@ -39,13 +39,13 @@ jobs:
         shell: bash
         run: |
           version=$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' Cargo.toml)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta)?$ ]]
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             test "$GITHUB_REF_NAME" = "v$version"
           fi
           echo "OMNIX_VERSION=$version" >> "$GITHUB_ENV"
-          # Explicit v0.9.9 distribution policy, not a fallback on signing errors.
-          if [[ "$OMNIX_MACOS_MODE" == release && "$version" == 0.9.9 ]]; then
+          # Explicit Beta distribution policy, never a fallback on signing errors.
+          if [[ "$version" == 1.0.0-beta ]]; then
             echo 'OMNIX_MACOS_MODE=adhoc' >> "$GITHUB_ENV"
           fi
 
@@ -58,7 +58,16 @@ jobs:
             libwebkit2gtk-4.1-dev \
             libgtk-3-dev \
             libsoup-3.0-dev \
-            zstd
+            file zstd
+
+      - name: Test Beta release gates
+        if: runner.os == 'Linux'
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --no-default-features -- -D warnings
+          cargo test --locked
+          for platform in linux windows macos; do node app/selftest.cjs "$platform"; done
 
       - name: Check CLI-only build (Linux)
         if: runner.os == 'Linux'
@@ -85,13 +94,17 @@ jobs:
         run: |
           base="dist/linux/Omnix-$OMNIX_VERSION-Linux"
           deb="$base-Debian-Ubuntu-x64.deb"
-          test "$(dpkg-deb --field "$deb" Version)" = "$OMNIX_VERSION"
+          deb_version=$(printf '%s' "$OMNIX_VERSION" | sed 's/-beta$/~beta/')
+          test "$(dpkg-deb --field "$deb" Version)" = "$deb_version"
           test "$(dpkg-deb --field "$deb" Architecture)" = amd64
           sudo dpkg -i "$deb"
           test "$(/usr/bin/omnix --version)" = "omnix $OMNIX_VERSION"
           mkdir "$RUNNER_TEMP/omnix-arch"
           tar --zstd -xf "$base-Arch-x64.pkg.tar.zst" -C "$RUNNER_TEMP/omnix-arch"
-          grep -Fx "pkgver = $OMNIX_VERSION-1" "$RUNNER_TEMP/omnix-arch/.PKGINFO"
+          grep -Fx "pkgver = ${OMNIX_VERSION/-beta/beta}-1" "$RUNNER_TEMP/omnix-arch/.PKGINFO"
+          grep -Fx 'arch = x86_64' "$RUNNER_TEMP/omnix-arch/.PKGINFO"
+          cmp /usr/bin/omnix "$base-x64"
+          cmp "$RUNNER_TEMP/omnix-arch/usr/bin/omnix" "$base-x64"
           test "$("$RUNNER_TEMP/omnix-arch/usr/bin/omnix" --version)" = "omnix $OMNIX_VERSION"
           test "$("$base-x64" --version)" = "omnix $OMNIX_VERSION"
 
@@ -290,6 +303,13 @@ jobs:
             cp "docs/assets/releases/$tag.png" release-assets/release-preview.png
             files+=(release-assets/release-preview.png)
           fi
+          title="Omnix $version"
+          publish=(--latest)
+          if [[ "$version" == *-beta ]]; then
+            title="Omnix v${version%-beta} Beta"
+            args+=(--prerelease)
+            publish=(--prerelease --latest=false)
+          fi
           gh release create "$tag" "${files[@]}" "${args[@]}" --draft \
-            --title "Omnix $version" --notes-file release-notes.md
-          gh release edit "$tag" --draft=false --latest
+            --title "$title" --notes-file release-notes.md
+          gh release edit "$tag" --draft=false "${publish[@]}"

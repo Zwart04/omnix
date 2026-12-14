@@ -17,6 +17,7 @@ pub fn seed(root: &Path) {
     let body = "{\"role\":\"user\",\"text\":\"selftest needle\"}\n\
                 {\"role\":\"assistant\",\"text\":\"blank restore path\"}\n";
     let _ = fs::write(dir.join("selftest.jsonl"), body);
+    let _ = fs::write(dir.join("selftest.png"), include_bytes!("../app/logo.png"));
 }
 
 pub const JS: &str = r#"
@@ -50,6 +51,7 @@ pub const JS: &str = r#"
   });
 
   function safeParse(text) {
+    if (typeof text !== 'string') return text;
     try { return JSON.parse(text); } catch (e) { return null; }
   }
 
@@ -281,6 +283,17 @@ pub const JS: &str = r#"
     record('filesList', fsTop.ok && Array.isArray(fsTop.payload.entries), JSON.stringify(fsTop.payload).slice(0, 200));
     const fsOut = await ask('fsList', { root: fsRoot, path: '../' });
     record('filesStayInside', !fsOut.ok, JSON.stringify(fsOut.payload).slice(0, 200));
+    const sample = '.omnix/transcripts/codex/selftest.';
+    const source = await ask('fsPreview', { root: fsRoot, path: sample + 'jsonl' });
+    const outside = await ask('fsPreview', { root: fsRoot, path: '../' });
+    record('filePreview', source.ok && source.payload.text.includes('selftest needle') && !outside.ok, 'UTF-8 and project boundary');
+    const picture = await ask('fsPreview', { root: fsRoot, path: sample + 'png' });
+    const image = new Image();
+    if (picture.ok) {
+      image.src = 'data:' + picture.payload.mime + ';base64,' + picture.payload.data;
+      await image.decode();
+    }
+    record('imagePreview', picture.ok && image.naturalWidth > 0 && image.naturalWidth === picture.payload.width && image.naturalHeight === picture.payload.height, image.naturalWidth + 'x' + image.naturalHeight);
     const fsStatus = await ask('fsStatus', { root: fsRoot });
     record('filesStatus', fsStatus.ok && typeof fsStatus.payload.repo === 'boolean', JSON.stringify(fsStatus.payload).slice(0, 200));
     const fsFind = await ask('fsSearch', { root: fsRoot, query: 'x', mode: 'names' });

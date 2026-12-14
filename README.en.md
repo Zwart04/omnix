@@ -58,21 +58,21 @@ Search opens tabs, workspaces, actions, and old sessions without leaving the app
 ## Install
 
 Prebuilt packages are built by CI on `v*` tags and published on the
-[releases page](https://github.com/Zwart04/omnix/releases):
+[Omnix v1.0.0 Beta release page](https://github.com/Zwart04/omnix/releases/tag/v1.0.0-beta). This pre-release is not installed automatically through the stable channel:
 
 | Platform | File | Install |
 | --- | --- | --- |
-| Linux x86_64 (Debian/Ubuntu) | `Omnix-0.9.9-Linux-Debian-Ubuntu-x64.deb` | `sudo apt install ./Omnix-0.9.9-Linux-Debian-Ubuntu-x64.deb` |
-| Linux x86_64 (Arch) | `Omnix-0.9.9-Linux-Arch-x64.pkg.tar.zst` | `sudo pacman -U Omnix-0.9.9-Linux-Arch-x64.pkg.tar.zst` |
-| Linux x86_64 (portable) | `Omnix-0.9.9-Linux-x64` | `chmod +x`, then run it; this file also feeds auto-update |
-| Windows 10/11 x64 | `Omnix-0.9.9-Windows-x64-Setup.exe` | run the installer; WebView2 is installed automatically when missing |
-| macOS 11+ (Intel & Apple Silicon) | `Omnix-0.9.9-macOS-universal-adhoc.dmg` | open the DMG, drag `Omnix` to `/Applications`, then launch it there |
+| Linux x86_64 (Debian/Ubuntu) | `Omnix-1.0.0-beta-Linux-Debian-Ubuntu-x64.deb` | `sudo apt install ./Omnix-1.0.0-beta-Linux-Debian-Ubuntu-x64.deb` |
+| Linux x86_64 (Arch) | `Omnix-1.0.0-beta-Linux-Arch-x64.pkg.tar.zst` | `sudo pacman -U Omnix-1.0.0-beta-Linux-Arch-x64.pkg.tar.zst` |
+| Linux x86_64 (portable) | `Omnix-1.0.0-beta-Linux-x64` | `chmod +x`, then run it; this file also feeds auto-update |
+| Windows 10/11 x64 | `Omnix-1.0.0-beta-Windows-x64-Setup.exe` | run the installer; WebView2 is installed automatically when missing |
+| macOS 11+ (Intel & Apple Silicon) | `Omnix-1.0.0-beta-macOS-universal-adhoc.dmg` | open the DMG, drag `Omnix` to `/Applications`, then launch it there |
 
 Pick the one file that matches your OS and CPU (x64 for Intel/AMD, universal
 for macOS on either Intel or Apple Silicon). The `Source code` archives on the
 release page are only needed if you want to build Omnix yourself.
 
-The public v0.9.9 DMG is ad-hoc signed, without Developer ID or Apple notarization. If you trust the download, drag Omnix to Applications and try opening it there. If Apple cannot verify the developer, click Done, then go to System Settings → Privacy & Security → Open Anyway for Omnix and confirm. The button is available for about an hour after the opening attempt. This free exception applies only to Omnix; no Apple Developer account is needed. If macOS reports malware or damage, do not override the warning or re-sign the app. On a managed Mac, contact your administrator. [Apple’s instructions](https://support.apple.com/en-us/102445).
+The public v1.0.0-beta DMG is ad-hoc signed, without Developer ID or Apple notarization. If you trust the download, drag Omnix to Applications and try opening it there. If Apple cannot verify the developer, click Done, then go to System Settings → Privacy & Security → Open Anyway for Omnix and confirm. The button is available for about an hour after the opening attempt. This free exception applies only to Omnix; no Apple Developer account is needed. If macOS reports malware or damage, do not override the warning or re-sign the app. On a managed Mac, contact your administrator. [Apple’s instructions](https://support.apple.com/en-us/102445).
 
 For personal use without paid membership, build trusted source on a Mac with Rust and Xcode Command Line Tools: `cargo build --locked --release`, then `sh dist/macos/build-app.sh`. Open the DMG under `dist/macos/`. This local build is ad-hoc signed, not notarized. The Windows installer is unsigned, so SmartScreen may ask for **More info → Run anyway**.
 
@@ -388,6 +388,7 @@ cargo build --release
 ./target/release/omnix handoff fix-login --agent claude --prompt "Fix the login redirect"
 
 # 6. Browser
+./target/release/omnix browser open http://localhost:3000  # show in the running Omnix browser tab
 OMNIX_LIGHTPANDA=lightpanda ./target/release/omnix browser fetch https://example.com
 ./target/release/omnix browser serve --port 9222
 ./target/release/omnix browser mcp          # MCP stdio for an agent

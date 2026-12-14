@@ -9,13 +9,17 @@
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+#[cfg(any(feature = "gui", test))]
+use std::net::TcpListener;
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+#[cfg(any(feature = "gui", test))]
+use std::sync::Arc;
+use std::sync::OnceLock;
+#[cfg(any(feature = "gui", test))]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(test)]
@@ -279,6 +283,7 @@ pub fn control_file(dir: &Path) -> PathBuf {
     dir.join("control.json")
 }
 
+#[cfg(any(feature = "gui", test))]
 pub fn write_panes(dir: &Path, panes: &[Value]) -> Result<()> {
     fs::create_dir_all(dir)?;
     let path = panes_file(dir);
@@ -296,6 +301,7 @@ pub fn read_panes(dir: &Path) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+#[cfg(any(feature = "gui", test))]
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     fs::write(path, bytes)?;
     #[cfg(unix)]
@@ -306,6 +312,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(feature = "gui", test))]
 /// Machine names shared by the CLI and the GUI. The GUI keeps its short visual
 /// names; every exported row uses these.
 pub fn machine_state(status: &str, exit_code: Option<i64>) -> &'static str {
@@ -325,6 +332,7 @@ pub fn machine_state(status: &str, exit_code: Option<i64>) -> &'static str {
     }
 }
 
+#[cfg(any(feature = "gui", test))]
 /// One `OSC 7501` status frame written by an agent TUI (or a harness shim):
 /// `ESC ] 7501 ; state=working:app=codex ST`. Unknown fields are ignored so
 /// older TUIs keep working. The last frame in a read wins.
@@ -334,36 +342,46 @@ pub struct AgentSignal {
     pub app: String,
 }
 
+#[cfg(any(feature = "gui", test))]
 pub fn agent_signal(text: &str) -> Option<AgentSignal> {
-    let mut found = None;
-    let mut rest = text;
-    while let Some(start) = rest.find("\x1b]7501;") {
-        rest = &rest[start + "\x1b]7501;".len()..];
-        let end = rest
-            .find('\x07')
-            .or_else(|| rest.find("\x1b\\"))
-            .unwrap_or(rest.len());
-        let body = &rest[..end];
-        let mut state = String::new();
-        let mut app = String::new();
+    const PREFIX: &str = "\x1b]7501;";
+    let (mut rest, mut found) = (text, None);
+    while let Some(start) = rest.find(PREFIX) {
+        rest = &rest[start + PREFIX.len()..];
+        let Some(end) = rest.find(['\x07', '\x1b']) else {
+            break;
+        };
+        let (body, end_of_frame) = rest.split_at(end);
+        let Some(next) = end_of_frame
+            .strip_prefix('\x07')
+            .or_else(|| end_of_frame.strip_prefix("\x1b\\"))
+        else {
+            rest = end_of_frame;
+            continue;
+        };
+        let (mut state, mut app) = ("", "");
         for part in body.split(':') {
             if let Some(value) = part.strip_prefix("state=") {
-                state = value.trim().to_string();
+                state = value.trim();
             } else if let Some(value) = part.strip_prefix("app=") {
-                app = value.trim().to_string();
+                app = value.trim();
             }
         }
         if !state.is_empty() {
-            found = Some(AgentSignal { state, app });
+            found = Some((state, app));
         }
-        rest = &rest[end..];
+        rest = next;
     }
-    found
+    found.map(|(state, app)| AgentSignal {
+        state: state.to_owned(),
+        app: app.to_owned(),
+    })
 }
 
 /// True when the visible tail looks like an agent waiting for the next turn.
 /// Codex and Claude both draw `? for shortcuts`; the explicit signal is
 /// authoritative when present.
+#[cfg(any(feature = "gui", test))]
 pub fn agent_ready(text: &str) -> bool {
     if let Some(signal) = agent_signal(text) {
         return matches!(signal.state.as_str(), "idle" | "done");
@@ -377,12 +395,14 @@ pub fn agent_ready(text: &str) -> bool {
         || visible.contains("shift+tab")
 }
 
+#[cfg(any(feature = "gui", test))]
 /// Remove CSI/OSC sequences so an echo comparison sees text, not the terminal
 /// control frames a TUI or harness adds around it.
 pub fn strip_terminal_escapes(text: &str) -> String {
     strip_escapes(text, false)
 }
 
+#[cfg(any(feature = "gui", test))]
 fn strip_escapes(text: &str, escape_is_space: bool) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -427,10 +447,12 @@ fn strip_escapes(text: &str, escape_is_space: bool) -> String {
 /// Canonical-mode PTYs echo input even when the child never reads it. An echo
 /// (or a prefix/suffix of it split across reads) is not proof that a turn
 /// started; any byte beyond both the visible body and the raw paste wire is.
+#[cfg(any(feature = "gui", test))]
 pub fn output_beyond_echo(seen: &str, body: &str, wire: &str) -> bool {
     !seen.is_empty() && seen != body && seen != wire && !body.contains(seen) && !wire.contains(seen)
 }
 
+#[cfg(any(feature = "gui", test))]
 /// A folder-trust modal swallows a bracketed paste. Answer the default once,
 /// then wait for the composer before typing the brief.
 pub fn needs_trust_answer(text: &str) -> bool {
@@ -446,6 +468,7 @@ pub fn needs_trust_answer(text: &str) -> bool {
     MARKERS.iter().any(|marker| visible.contains(marker))
 }
 
+#[cfg(any(feature = "gui", test))]
 /// TUI redraws split one phrase across cursor moves and line breaks. Collapse
 /// all whitespace after removing escapes so marker matching sees the screen.
 fn visible_words(text: &str) -> String {
@@ -524,6 +547,7 @@ pub fn version_mismatch(cli: &str, app: Option<&str>) -> Option<String> {
     app.filter(|a| *a != cli).map(str::to_string)
 }
 
+#[cfg(any(feature = "gui", test))]
 /// One request/response per connection, newline-delimited JSON. The handler
 /// runs on the GUI event loop, so every answer reflects the live PTY map.
 pub struct Server {
@@ -533,6 +557,7 @@ pub struct Server {
     stop: Arc<AtomicBool>,
 }
 
+#[cfg(any(feature = "gui", test))]
 impl Drop for Server {
     fn drop(&mut self) {
         // One wake connection, not a poll: the accept loop checks `stop` after
@@ -547,6 +572,7 @@ impl Drop for Server {
     }
 }
 
+#[cfg(any(feature = "gui", test))]
 pub fn start<F>(dir: &Path, root: &Path, handler: F) -> Result<Server>
 where
     F: Fn(Value) -> Value + Send + Sync + 'static,
@@ -554,14 +580,14 @@ where
     fs::create_dir_all(dir)?;
     let listener = TcpListener::bind(("127.0.0.1", 0)).context("bind control socket")?;
     let port = listener.local_addr()?.port();
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let token = format!(
-        "{:x}",
-        Sha256::digest(format!("{stamp}:{}:{}", std::process::id(), root.display()).as_bytes())
-    );
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes)
+        .map_err(|err| anyhow::anyhow!("generate control token: {err}"))?;
+    let token = bytes.iter().fold(String::with_capacity(64), |mut s, byte| {
+        use std::fmt::Write;
+        write!(s, "{byte:02x}").unwrap();
+        s
+    });
     let info = json!({
         "port": port,
         "token": token,
@@ -600,16 +626,19 @@ where
     })
 }
 
+#[cfg(any(feature = "gui", test))]
 fn serve_one<F>(mut stream: TcpStream, expected: &str, handler: &F) -> Result<()>
 where
     F: Fn(Value) -> Value,
 {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
-    let mut reader = BufReader::new(stream.try_clone()?);
+    use std::io::Read;
+    const MAX_REQUEST: u64 = 2 * 1024 * 1024;
+    let mut reader = BufReader::new(stream.try_clone()?.take(MAX_REQUEST + 1));
     let mut line = String::new();
     reader.read_line(&mut line)?;
-    if line.len() > 2 * 1024 * 1024 {
+    if line.len() as u64 > MAX_REQUEST {
         bail!("control request is too large");
     }
     let request: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
@@ -702,6 +731,19 @@ mod tests {
         assert!(!agent_ready("\x1b]7501;state=working:app=codex\x07"));
         let last = "\x1b]7501;state=working:app=codex\x1b\\\x1b]7501;state=done:app=claude\x1b\\";
         assert_eq!(agent_signal(last).unwrap().state, "done");
+        let mixed = "\x1b]7501;state=idle:app=codex\x1b\\\x1b]7501;state=approval:app=claude\x07";
+        let signal = agent_signal(mixed).unwrap();
+        assert_eq!(
+            (signal.state.as_str(), signal.app.as_str()),
+            ("approval", "claude")
+        );
+        assert!(agent_signal("\x1b]7501;state=working:app=codex").is_none());
+        assert_eq!(
+            agent_signal(&format!("{idle}\x1b]7501;state=working"))
+                .unwrap()
+                .state,
+            "idle"
+        );
         assert!(needs_trust_answer(
             "Folder access\nTrust this folder?\n> 1. Trust"
         ));
@@ -804,6 +846,18 @@ mod tests {
         assert_eq!(reply["echo"], "ping");
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         let port = server.port;
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        client
+            .write_all(b"{\"cmd\":\"ping\",\"token\":\"wrong\"}\n")
+            .unwrap();
+        let mut reply = String::new();
+        BufReader::new(client).read_line(&mut reply).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&reply).unwrap()["ok"], false);
+        assert!(request(&dir, json!({"cmd": "x".repeat(2 * 1024 * 1024)})).is_err());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
         drop(server);
         assert!(
             read_control(&dir).is_none(),

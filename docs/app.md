@@ -158,9 +158,9 @@ konfirmasi.
 
 ### macOS
 
-Unduh `Omnix-0.9.9-macOS-universal-adhoc.dmg` dari [halaman rilis](https://github.com/Zwart04/omnix/releases/tag/v0.9.9). DMG berisi aplikasi siap pakai untuk Intel dan Apple Silicon; arsip `Source code` hanya untuk membangun sendiri.
+Unduh `Omnix-1.0.0-beta-macOS-universal-adhoc.dmg` dari [halaman rilis](https://github.com/Zwart04/omnix/releases/tag/v1.0.0-beta). DMG berisi aplikasi siap pakai untuk Intel dan Apple Silicon; arsip `Source code` hanya untuk membangun sendiri.
 
-DMG publik v0.9.9 bertanda tangan ad-hoc, tanpa Developer ID atau notarisasi Apple. Jika kamu percaya sumber unduhan, seret Omnix ke Aplikasi dan coba buka dari sana. Jika Apple tidak dapat memverifikasi pengembang, pilih Selesai, lalu buka Pengaturan Sistem → Privasi & Keamanan → Buka Saja (Open Anyway) untuk Omnix dan konfirmasi. Tombol tersedia sekitar satu jam setelah percobaan membuka aplikasi. Pengecualian gratis ini hanya berlaku untuk Omnix; tidak perlu akun Apple Developer. Jika macOS melaporkan malware atau aplikasi rusak, jangan abaikan peringatan atau tandatangani ulang aplikasi. [Panduan Apple](https://support.apple.com/en-us/102445).
+DMG publik v1.0.0-beta bertanda tangan ad-hoc, tanpa Developer ID atau notarisasi Apple. Jika kamu percaya sumber unduhan, seret Omnix ke Aplikasi dan coba buka dari sana. Jika Apple tidak dapat memverifikasi pengembang, pilih Selesai, lalu buka Pengaturan Sistem → Privasi & Keamanan → Buka Saja (Open Anyway) untuk Omnix dan konfirmasi. Tombol tersedia sekitar satu jam setelah percobaan membuka aplikasi. Pengecualian gratis ini hanya berlaku untuk Omnix; tidak perlu akun Apple Developer. Jika macOS melaporkan malware atau aplikasi rusak, jangan abaikan peringatan atau tandatangani ulang aplikasi. [Panduan Apple](https://support.apple.com/en-us/102445).
 
 **Build pengembangan** (di Mac dengan Rust dan Xcode Command Line Tools):
 
@@ -170,7 +170,7 @@ cargo build --release
 sh dist/macos/build-app.sh
 ```
 
-Hasil lokal: `dist/macos/build/Omnix.app` dan `dist/macos/Omnix-<versi>-macOS.dmg`.
+Hasil lokal: `dist/macos/build/Omnix.app` dan `dist/macos/Omnix-<versi>-macOS-local.dmg`.
 Build lokal ini bertanda tangan ad-hoc, bukan Developer ID.
 
 **Rilis universal dengan notarisasi (opsional).** Pengelola perlu keanggotaan Apple Developer Program aktif,
@@ -237,21 +237,26 @@ menampilkan chip `Update <versi>`; klik chip memanggil `updateInstall`.
 Pemeriksaan berjalan sekali saat start, tiap enam jam, dan saat versi di kiri
 bawah sidebar diklik.
 
+Prarilis seperti `v1.0.0-beta` diunduh manual dari halaman rilis GitHub.
+Versi stabil `1.0.0` menggantikan `1.0.0-beta` saat tersedia.
+
 Aset yang dipilih mengikuti platform:
 
 - Windows: `Omnix-<versi>-Windows-x64-Setup.exe`, dijalankan senyap dengan
   `/SILENT /CLOSEAPPLICATIONS /NORESTART`; installer menutup proses lama dan
   meluncurkan Omnix lagi.
-- macOS: DMG dibuka dan aplikasi menutup diri; pengguna menyeret Omnix ke
-  Applications.
+- macOS: untuk DMG yang dinotarisasi, Omnix membuka DMG lalu menutup diri.
+  Seret Omnix ke Applications. Untuk versi ad-hoc, Omnix membuka halaman
+  rilis di browser agar pengguna bisa mengunduhnya sendiri.
 - Linux: binary `Omnix-<versi>-Linux-x64` menggantikan executable yang sedang
   berjalan bila direktori itu bisa ditulis, lalu proses baru dijalankan. Kalau
   tidak (mis. `/usr/bin` milik root), paket `.deb` / `.pkg.tar.zst` dibuka lewat
   `xdg-open`.
 
-Terminal juga bisa: `omnix update --check` dan `omnix update`. Tidak ada
-signature selain TLS GitHub; paket tidak diverifikasi dengan checksum
-terpisah.
+Dari terminal, gunakan `omnix update --check` dan `omnix update`. Omnix
+memeriksa ukuran unduhan dan mencocokkan SHA-256 jika GitHub menyediakannya.
+Untuk DMG yang diunduh langsung oleh Omnix, SHA-256 wajib tersedia.
+Jika pemeriksaan gagal, pembaruan dibatalkan.
 
 ## Pertama kali dibuka dan dukungan
 
@@ -455,9 +460,14 @@ Omnix memisahkan browser yang dilihat manusia dari browser yang dipakai agent.
 Lewat CLI, engine dipilih per perintah:
 
 ```bash
+omnix browser open http://localhost:3000
 omnix browser fetch https://example.com --engine lightpanda --dump markdown
 omnix browser doctor
 ```
+
+`browser open` menampilkan URL HTTP(S) di tab Browser pada Omnix yang sedang
+berjalan. Gunakan untuk menunjukkan hasil kerja agent kepada pengguna.
+`browser fetch` dan MCP tetap memakai Lightpanda, terpisah dari sesi native.
 
 `--dump` menerima `markdown`, `html`, atau `semantic_tree_text`. `--engine
 native` di CLI sengaja ditolak: WebView native hanya hidup di dalam jendela app,
@@ -691,6 +701,7 @@ omnix agent wait ho:fix-login --until turn-done,needs-approval --timeout 300
 omnix agent send ho:fix-login --text "lanjutkan test"
 omnix agent send ho:fix-login --file brief.md
 omnix agent read ho:fix-login --lines 120
+omnix agent show hasil.png   # dari pane agent, tampilkan di tab Files
 ```
 
 `agent read` menampilkan isi layar terminal agent itu seperti yang terlihat di
@@ -699,6 +710,10 @@ log dan laporannya, jadi orchestrator tetap bisa melihat hasil worker lain.
 `omnix handoff <nama> ... --run` dari terminal orchestrator memanggil worker
 baru; kalau proyek punya tim, hanya anggota tim yang diterima (`--force` untuk
 mengecualikan).
+
+`agent show` mengaktifkan pane pemanggil dan menampilkan file di sidebar
+Files. Jalankan dari CLI agent yang dibuka Omnix. File harus berada di dalam
+folder tempat pane agent mulai berjalan. Perintah ini tidak membuka aplikasi luar.
 
 `agent send` menolak pane yang sedang `needs-approval` kecuali diberi
 `--force`. Pesan yang memuat pola di `OMNIX_HOLD` (dipisah koma) atau
@@ -779,7 +794,10 @@ Search everything, dan rail. Di macOS, `Ctrl` diganti `Cmd`.
   Status git dibaca ulang tiap 10 detik hanya selama tab Files terlihat.
   `Contents` memakai `rg` (atau `git grep` bila `rg` tidak ada), tidak peka
   huruf besar, maksimal 300 baris dan 6 detik. Klik folder membuka/menutup,
-  dobel klik atau Enter membuka file dengan aplikasi bawaan, klik kanan
+  klik file atau tekan Spasi untuk pratinjau di sidebar. Teks UTF-8 dibatasi
+  128 KiB; gambar PNG, JPEG, GIF, dan WebP dibatasi 2 MiB dan 8 megapiksel.
+  HTML dan SVG tampil sebagai kode. Escape menutup pratinjau.
+  Dobel klik atau Enter pada pohon file membuka aplikasi bawaan. Klik kanan
   memberi `Open with Default App`, `Insert Path in Terminal`,
   `New Terminal Here`, `Copy Path`, `Copy Relative Path`,
   `Reveal in File Manager`. Path tidak bisa keluar dari folder project.

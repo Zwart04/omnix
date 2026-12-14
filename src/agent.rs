@@ -80,6 +80,7 @@ impl Default for AgentConfig {
     }
 }
 
+#[cfg(feature = "gui")]
 /// App-wide launch defaults, persisted next to the per-agent settings. The
 /// permissions switch mirrors Orca: a new agent either asks or starts with the
 /// agent's own full-access flag.
@@ -114,10 +115,12 @@ pub fn settings_path(root: &Path) -> PathBuf {
     root.join(".omnix").join("agents.json")
 }
 
+#[cfg(feature = "gui")]
 pub fn defaults_path(root: &Path) -> PathBuf {
     root.join(".omnix").join("agent-defaults.json")
 }
 
+#[cfg(feature = "gui")]
 pub fn load_defaults(root: &Path) -> AgentDefaults {
     std::fs::read(defaults_path(root))
         .ok()
@@ -125,6 +128,7 @@ pub fn load_defaults(root: &Path) -> AgentDefaults {
         .unwrap_or_default()
 }
 
+#[cfg(feature = "gui")]
 pub fn save_defaults(root: &Path, defaults: &AgentDefaults) -> Result<()> {
     let path = defaults_path(root);
     if let Some(dir) = path.parent() {
@@ -134,6 +138,7 @@ pub fn save_defaults(root: &Path, defaults: &AgentDefaults) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "gui")]
 /// Full-access launch flag each CLI understands. An unknown CLI gets no flag
 /// rather than a guessed one, so enabling the default never breaks a launch.
 pub fn full_access_flag(agent: &str) -> Option<&'static str> {
@@ -154,6 +159,7 @@ pub fn load_settings(root: &Path) -> BTreeMap<String, AgentConfig> {
         .unwrap_or_default()
 }
 
+#[cfg(feature = "gui")]
 pub fn save_settings(root: &Path, map: &BTreeMap<String, AgentConfig>) -> Result<()> {
     let path = settings_path(root);
     if let Some(dir) = path.parent() {
@@ -462,6 +468,7 @@ pub fn config_for(root: &Path, agent: &str) -> AgentConfig {
     cfg
 }
 
+#[cfg(any(feature = "gui", test))]
 /// Per-agent login argv. Claude opens its TUI and gets `/login` typed for it;
 /// Codex has a real subcommand; Antigravity shows its own sign-in screen.
 pub fn login_parts(agent: &str) -> Result<(Vec<String>, bool)> {
@@ -761,6 +768,7 @@ pub fn new_session_id() -> String {
     )
 }
 
+#[cfg(any(feature = "gui", test))]
 /// Claude writes a conversation to `<config>/projects/<dir>/<id>.jsonl` only
 /// after its first message. A pane opened and closed without one leaves an id
 /// that `--resume` cannot find ("No conversation found with session ID").
@@ -1014,7 +1022,7 @@ pub fn model_env(agent: &str, model: Option<&str>) -> Vec<(String, String)> {
     let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) else {
         return Vec::new();
     };
-    if base_agent(agent) != "opencode" {
+    if !matches!(base_agent(agent), "opencode" | "opencode2") {
         return Vec::new();
     }
     vec![(
@@ -1627,6 +1635,10 @@ mod tests {
                 "OPENCODE_CONFIG_CONTENT".to_string(),
                 r#"{"model":"9router/oc/model"}"#.to_string()
             )]
+        );
+        assert_eq!(
+            model_env("opencode2:work", Some("9router/oc/model")),
+            model_env("opencode", Some("9router/oc/model"))
         );
         assert!(model_env("claude", Some("sonnet")).is_empty());
         assert!(model_env("opencode", None).is_empty());

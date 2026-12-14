@@ -27,6 +27,11 @@ SolidCompression=yes
 WizardStyle=modern
 SetupIconFile=omnix.ico
 MinVersion=10.0
+#if Ver >= 0x06030000
+ArchitecturesAllowed=x64compatible
+#else
+ArchitecturesAllowed=x64
+#endif
 CloseApplications=yes
 RestartApplications=no
 UninstallDisplayIcon={app}\{#MyAppExeName}
@@ -52,16 +57,17 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: no
 
 [Code]
 const
-  WebView2Client = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+  WebView2Key = 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
 
-function WebView2Missing: Boolean;
+function WebView2Installed: Boolean;
 var
   Version: String;
 begin
-  Result :=
-    not RegQueryStringValue(HKLM, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\' + WebView2Client, 'pv', Version) and
-    not RegQueryStringValue(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\' + WebView2Client, 'pv', Version) and
-    not RegQueryStringValue(HKCU, 'Software\Microsoft\EdgeUpdate\Clients\' + WebView2Client, 'pv', Version);
+  Result := RegQueryStringValue(HKLM32, WebView2Key, 'pv', Version) and
+            (Version <> '') and (Version <> '0.0.0.0');
+  if not Result then
+    Result := RegQueryStringValue(HKCU, WebView2Key, 'pv', Version) and
+              (Version <> '') and (Version <> '0.0.0.0');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -69,7 +75,7 @@ var
   Code: Integer;
 begin
   Result := '';
-  if WebView2Missing then
+  if not WebView2Installed then
   begin
     ExtractTemporaryFile('MicrosoftEdgeWebView2Setup.exe');
     if (not Exec(ExpandConstant('{tmp}\MicrosoftEdgeWebView2Setup.exe'),

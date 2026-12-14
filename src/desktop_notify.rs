@@ -11,21 +11,42 @@ mod imp {
     use gtk::glib;
     use gtk::glib::ToVariant;
     use std::cell::RefCell;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, VecDeque};
     use std::rc::Rc;
 
     const DEST: &str = "org.freedesktop.Notifications";
     const PATH: &str = "/org/freedesktop/Notifications";
 
+    #[derive(Default)]
+    struct Panes(VecDeque<(u32, String)>);
+
+    impl Panes {
+        fn remove(&mut self, id: u32) -> Option<String> {
+            let index = self.0.iter().position(|entry| entry.0 == id)?;
+            self.0.remove(index).map(|(_, key)| key)
+        }
+
+        fn remember(&mut self, id: u32, key: String) {
+            // A restarted daemon can reuse IDs even for notifications without a pane.
+            self.remove(id);
+            if !key.is_empty() {
+                if self.0.len() == 64 {
+                    self.0.pop_front();
+                }
+                self.0.push_back((id, key));
+            }
+        }
+    }
+
     pub struct Notifier {
         conn: Option<gio::DBusConnection>,
-        panes: Rc<RefCell<HashMap<u32, String>>>,
+        panes: Rc<RefCell<Panes>>,
     }
 
     impl Notifier {
         /// Must run on the GTK main thread; `on_click` runs there too.
         pub fn new(on_click: impl Fn(String) + 'static) -> Self {
-            let panes: Rc<RefCell<HashMap<u32, String>>> = Rc::default();
+            let panes: Rc<RefCell<Panes>> = Rc::default();
             let conn = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).ok();
             if let Some(conn) = &conn {
                 let ids = panes.clone();
@@ -43,7 +64,8 @@ mod imp {
                         if action != "default" {
                             return;
                         }
-                        if let Some(key) = ids.borrow_mut().remove(&id) {
+                        let key = ids.borrow_mut().remove(id);
+                        if let Some(key) = key {
                             on_click(key);
                         }
                     },
@@ -58,7 +80,7 @@ mod imp {
                     gio::DBusSignalFlags::NONE,
                     move |_, _, _, _, _, params| {
                         if let Some((id, _reason)) = params.get::<(u32, u32)>() {
-                            ids.borrow_mut().remove(&id);
+                            ids.borrow_mut().remove(id);
                         }
                     },
                 );
@@ -75,6 +97,10 @@ mod imp {
             hints.insert("desktop-entry".into(), "omnix".to_variant());
             hints.insert("category".into(), "im.received".to_variant());
             hints.insert("suppress-sound".into(), true.to_variant());
+            // D-Bus strings cannot contain NUL; notification bodies accept markup.
+            let title = title.split('\0').next().unwrap_or_default();
+            let body = glib::markup_escape_text(body.split('\0').next().unwrap_or_default());
+            let body = body.as_str();
             let params = ("Omnix", 0u32, "", title, body, actions, hints, -1i32).to_variant();
             let panes = self.panes.clone();
             let key = pane_key.to_string();
@@ -91,18 +117,22 @@ mod imp {
                 move |reply| {
                     let Ok(reply) = reply else { return };
                     if let Some((id,)) = reply.get::<(u32,)>() {
-                        if !key.is_empty() {
-                            let mut map = panes.borrow_mut();
-                            // Old ids pile up when a daemon never reports a close.
-                            if map.len() > 64 {
-                                map.clear();
-                            }
-                            map.insert(id, key);
-                        }
+                        panes.borrow_mut().remember(id, key);
                     }
                 },
             );
         }
+    }
+
+    #[test]
+    fn recent_notifications_keep_click_targets_and_reused_ids_forget_old_panes() {
+        let mut panes = Panes::default();
+        for id in 0..70 {
+            panes.remember(id, format!("pane-{id}"));
+        }
+        assert_eq!(panes.remove(42).as_deref(), Some("pane-42"));
+        panes.remember(69, String::new());
+        assert_eq!(panes.remove(69), None);
     }
 }
 

@@ -173,10 +173,7 @@ pub fn roots(root: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
-fn walk_jsonl(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
+fn walk_jsonl(entries: fs::ReadDir, out: &mut Vec<PathBuf>) {
     for entry in entries.flatten() {
         let path = entry.path();
         let Ok(kind) = entry.file_type() else {
@@ -186,7 +183,9 @@ fn walk_jsonl(dir: &Path, out: &mut Vec<PathBuf>) {
             if path.file_name().and_then(|s| s.to_str()) == Some("subagents") {
                 continue;
             }
-            walk_jsonl(&path, out);
+            if let Ok(entries) = fs::read_dir(&path) {
+                walk_jsonl(entries, out);
+            }
         } else if kind.is_file() && path.extension().is_some_and(|e| e == "jsonl") {
             out.push(path);
         }
@@ -550,8 +549,8 @@ fn parse_omp(path: &Path) -> Option<Parsed> {
     })
 }
 
-fn omp_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for project in fs::read_dir(dir).into_iter().flatten().flatten() {
+fn omp_files(entries: fs::ReadDir, out: &mut Vec<PathBuf>) {
+    for project in entries.flatten() {
         if !project.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
@@ -765,25 +764,26 @@ pub fn scan(conn: &mut Connection, settings_root: &Path) -> Result<ScanReport> {
     let roots = roots_for(settings_root);
     let mut sources = Vec::new();
     let mut seen = HashSet::new();
+    let mut scanned = Vec::new();
     for (label, dir, format) in &roots {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        scanned.push((label.as_str(), dir.as_path()));
         let mut found = Vec::new();
         if *format == Format::Omp {
-            omp_files(dir, &mut found);
+            omp_files(entries, &mut found);
         } else {
-            walk_jsonl(dir, &mut found);
+            walk_jsonl(entries, &mut found);
         }
         for path in found {
-            if !seen.insert(path.clone()) {
+            if !seen.insert(path.to_string_lossy().into_owned()) {
                 continue;
             }
             sources.push((path, label.clone(), *format));
         }
     }
     sources.sort_by(|a, b| a.0.cmp(&b.0));
-    let keep: HashSet<String> = seen
-        .into_iter()
-        .map(|path| path.to_string_lossy().into_owned())
-        .collect();
 
     let verbose = std::env::var_os("OMNIX_GUI_PROBE").is_some();
     if verbose {
@@ -828,16 +828,7 @@ pub fn scan(conn: &mut Connection, settings_root: &Path) -> Result<ScanReport> {
         }
     }
 
-    // Only prune agents whose roots exist here; a missing ~/.codex must not
-    // wipe the sessions of someone who never installed Codex.
-    let mut agents: Vec<String> = Vec::new();
-    for (label, dir, _) in &roots {
-        if dir.is_dir() && !agents.contains(label) {
-            agents.push(label.clone());
-        }
-    }
-    let agent_refs: Vec<&str> = agents.iter().map(String::as_str).collect();
-    report.pruned += history::prune_missing(conn, &agent_refs, &keep)?;
+    report.pruned += history::prune_missing(conn, &scanned, &seen)?;
     if report.files > 0 || report.pruned > 0 {
         history::maintain(conn)?;
     }
@@ -875,8 +866,8 @@ mod tests {
         std::fs::write(&path, data).unwrap();
         std::fs::write(dir.join("workers/task.jsonl"), data).unwrap();
         let mut files = Vec::new();
-        super::omp_files(&root, &mut files);
-        assert_eq!(files, [path.clone()]);
+        super::omp_files(std::fs::read_dir(&root).unwrap(), &mut files);
+        assert_eq!(files, std::slice::from_ref(&path));
         let parsed = super::parse_omp(&path).unwrap();
         assert_eq!(parsed.cwd.as_deref(), Some("/my_project"));
         assert_eq!(parsed.title.as_deref(), Some("Release"));
@@ -949,6 +940,48 @@ mod tests {
         let mut report = super::ScanReport::default();
         super::opencode_scan(&mut index, &path, "opencode:work", &mut report).unwrap();
         assert_eq!((report.files, report.unchanged), (0, 1));
+    }
+
+    #[test]
+    fn opencode_scan_prunes_only_its_synthetic_keys() {
+        let dir = crate::control::TestDir::new("opencode-prune");
+        let path = dir.join("opencode.db");
+        let src = rusqlite::Connection::open(&path).unwrap();
+        src.execute_batch(
+            "CREATE TABLE session_v2(id, directory, time_updated, parent_id);
+             CREATE TABLE session_message(session_id, seq, type, data, time_created);
+             INSERT INTO session_v2 VALUES ('top', '/work', 123000, NULL),
+                                           ('child', '/work', 123000, 'top');
+             INSERT INTO session_message VALUES ('top', 1, 'user', '{\"text\":\"hello\"}', 1);",
+        )
+        .unwrap();
+        let mut index = crate::history::open(&dir.join("history.db")).unwrap();
+        index
+            .execute_batch(
+                "INSERT INTO sessions(agent,session_id,file_path,title,resume_command) VALUES
+                ('opencode:work','child','/manual/child.jsonl','manual child',''),
+                ('opencode:work','child','opencode:work://child','synthetic child',''),
+                ('opencode:work','import','/manual/import.jsonl','manual import',''),
+                ('opencode:work','gone','opencode:work://gone','missing',''),
+                ('opencode:other','child','opencode:other://child','other profile','');",
+            )
+            .unwrap();
+
+        let mut report = super::ScanReport::default();
+        super::opencode_scan(&mut index, &path, "opencode:work", &mut report).unwrap();
+        assert_eq!(report.pruned, 2);
+        let rows = crate::history::list(&index, None, None, None, 10, 0, false).unwrap();
+        let mut paths: Vec<_> = rows.iter().map(|row| row.file_path.as_str()).collect();
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            [
+                "/manual/child.jsonl",
+                "/manual/import.jsonl",
+                "opencode:other://child",
+                "opencode:work://top",
+            ]
+        );
     }
 
     #[test]

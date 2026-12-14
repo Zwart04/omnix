@@ -20,6 +20,8 @@ guide explicitly (copy it to the remote workspace first if needed).
 Agent automation uses **Lightpanda**, never a bundled Chromium, Chrome,
 Playwright browser download, or Puppeteer browser download.
 
+- Show a running site to the user in Omnix: `omnix browser open http://localhost:3000` (use the actual preview URL). This opens a human-facing tab, not an automation session.
+- To show a requested local result in the Files sidebar, run `omnix agent show path/to/result.png` from your managed pane. Use only files inside your assigned workspace. This changes the user's active tab; do not interrupt them for routine progress.
 - One-shot read: `omnix browser fetch <url> --dump semantic_tree_text`
 - MCP tools: `omnix browser mcp`
 - Shared CDP: `omnix browser serve --port 9222`
@@ -125,5 +127,5 @@ orchestrator reviews the resulting diff and checks before declaring success.
 - See what another agent's terminal shows: `omnix agent read <name> --lines 120`.
 - Give another agent work or a follow-up: `omnix agent send <name> --text "..."`,
   then `omnix agent wait <name> --until turn-done,needs-approval,exited,quota`.
-- Finish a handoff with `omnix handoff report <name> --status done|blocked|failed --text "..."`.
+- Finish a handoff with `omnix handoff report <name> --status done --text "..."`. Use `blocked` or `failed` instead of `done` when appropriate.
 - Summon a helper (team members only): `omnix handoff <new-name> --repo <repo> --agent <agent> --parent <you> --prompt "..." --run`.
